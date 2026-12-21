@@ -1,0 +1,756 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>PR Storyboard</title>
+<meta name="description" content="A review inbox that shows what each agent PR did, what it touches, and the proof.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect x='1' y='3' width='14' height='10' rx='2' fill='%230b6e99'/%3E%3Cpath d='M6 3v10M10.5 3v10' stroke='white'/%3E%3C/svg%3E">
+<script>
+  try { const t = localStorage.getItem('storyboard-theme'); if (t) document.documentElement.dataset.theme = t } catch {}
+</script>
+<style>
+/* Storyboard materials: cool layout paper, white cels, graphite text,
+   non-photo-blue pencil as the only accent, grease-pencil marks for status. */
+:root {
+  color-scheme: light dark;
+  --paper: light-dark(#eceff1, #14171a);
+  --cel: light-dark(#ffffff, #1c2024);
+  --cel-inset: light-dark(#f5f7f8, #15181b);
+  --graphite: light-dark(#1b2024, #e7ebee);
+  --graphite-2: light-dark(#475159, #b3bcc3);
+  --graphite-3: light-dark(#5b666e, #909ba3);
+  --rule: light-dark(rgb(20 35 45 / .13), rgb(220 235 245 / .11));
+  --rule-strong: light-dark(rgb(20 35 45 / .26), rgb(220 235 245 / .24));
+  --hover: light-dark(rgb(20 35 45 / .05), rgb(220 235 245 / .05));
+  --pencil: light-dark(#0b6e99, #8fd3ea);
+  --on-pencil: light-dark(#ffffff, #0d2029);
+  --bad: light-dark(#b0261d, #ff9e91);
+  --bad-wash: light-dark(#fbe9e7, #3a2220);
+  --warn: light-dark(#7d4d00, #efbf6a);
+  --warn-wash: light-dark(#fbf0d9, #352a17);
+  --good: light-dark(#1b6840, #8ad4a6);
+  --good-wash: light-dark(#e3f3e9, #1a3025);
+  --sans: "Geist", "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: ui-monospace, "SFMono-Regular", "JetBrains Mono", "JetBrainsMono Nerd Font", Menlo, Consolas, monospace;
+  --ease: cubic-bezier(.23, 1, .32, 1);
+}
+:root[data-theme=light] { color-scheme: light }
+:root[data-theme=dark] { color-scheme: dark }
+
+* { box-sizing: border-box }
+html, body { height: 100% }
+body {
+  margin: 0; display: grid; grid-template-rows: auto minmax(0, 1fr); height: 100dvh; overflow: hidden;
+  background: var(--paper); color: var(--graphite);
+  font: 14px/1.5 var(--sans); -webkit-font-smoothing: antialiased; -webkit-tap-highlight-color: transparent;
+}
+h1, h2, h3, p, ul, ol, dl, dd, figure, blockquote { margin: 0; padding: 0 }
+ul, ol { list-style: none }
+button, textarea { font: inherit; color: inherit }
+button { cursor: pointer; touch-action: manipulation }
+:focus-visible { outline: 2px solid var(--pencil); outline-offset: 2px }
+[hidden] { display: none !important }
+svg { display: block }
+.ico { width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round }
+.num { font-variant-numeric: tabular-nums }
+code, .mono { font-family: var(--mono); font-size: .88em }
+kbd {
+  font: 500 11px/16px var(--mono); min-width: 18px; padding: 0 4px; text-align: center; display: inline-block;
+  border: 1px solid var(--rule-strong); border-radius: 4px; color: var(--graphite-2);
+}
+
+/* ---- Top bar ---- */
+.top { display: flex; align-items: center; gap: 24px; padding: 8px 16px; border-bottom: 1px solid var(--rule) }
+.brand { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 650; white-space: nowrap }
+.brand svg { color: var(--pencil) }
+.tabs { display: flex; gap: 4px }
+.tab {
+  display: flex; align-items: center; gap: 6px; height: 36px; padding: 0 12px; border: 0; border-radius: 8px;
+  background: none; color: var(--graphite-2); font-weight: 500; white-space: nowrap;
+}
+.tab:hover { background: var(--hover) }
+.tab[aria-pressed=true] { background: var(--cel); color: var(--graphite); box-shadow: 0 0 0 1px var(--rule) }
+.tab .num { color: var(--graphite-3); font-weight: 500 }
+.top-end { margin-left: auto; display: flex; align-items: center; gap: 4px }
+.quiet {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 36px; height: 36px; padding: 0 10px;
+  border: 0; border-radius: 8px; background: none; color: var(--graphite-2); white-space: nowrap;
+}
+.quiet:hover { background: var(--hover); color: var(--graphite) }
+
+/* ---- Layout ---- */
+.app { display: grid; grid-template-columns: 372px minmax(0, 1fr); min-height: 0 }
+.list { overflow-y: auto; border-right: 1px solid var(--rule); padding: 4px 8px 24px; overscroll-behavior: contain }
+.detail { display: grid; grid-template-rows: minmax(0, 1fr) auto; min-height: 0; min-width: 0 }
+.scroll { overflow-y: auto; overscroll-behavior: contain; container-type: inline-size; padding: 24px 32px 40px }
+.sheet { max-width: 1080px; margin: 0 auto }
+
+/* ---- Inbox rows ---- */
+.group { display: flex; gap: 6px; padding: 16px 12px 6px; font-size: 12px; font-weight: 600; color: var(--graphite-3) }
+.row {
+  display: grid; gap: 4px; width: 100%; padding: 12px; text-align: left; border: 0; border-radius: 10px; background: none;
+}
+.row:hover { background: var(--hover) }
+.row[aria-current=true] { background: var(--cel); box-shadow: 0 0 0 1px var(--rule-strong) }
+.row-title { font-weight: 600; line-height: 1.35; text-wrap: pretty }
+.row-why { font-size: 13px; line-height: 1.4; color: var(--graphite-2) }
+.row-meta { display: flex; gap: 8px; font-size: 12px; color: var(--graphite-3); min-width: 0 }
+.row-meta > :first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.row-meta > :last-child { margin-left: auto; white-space: nowrap }
+
+/* Signature: each PR as a strip of three frames */
+.strip { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; margin-top: 6px }
+.strip > span {
+  display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 3px 7px; font-size: 12px; line-height: 16px; white-space: nowrap;
+  background: var(--good-wash); color: var(--good);
+}
+.strip > :first-child { border-radius: 5px 0 0 5px }
+.strip > :last-child { border-radius: 0 5px 5px 0 }
+.strip b { font-weight: 600 }
+.strip .warn { background: var(--warn-wash); color: var(--warn) }
+.strip .bad { background: var(--bad-wash); color: var(--bad) }
+
+/* ---- Storyboard ---- */
+.back { display: none }
+.meta { display: flex; flex-wrap: wrap; gap: 2px 12px; color: var(--graphite-3); font-size: 13px }
+.meta .mono { font-size: 12px; line-height: 20px }
+.title { font-size: 15px; font-weight: 500; color: var(--graphite-2); margin-top: 8px }
+.verdict { font-size: 27px; line-height: 1.2; font-weight: 650; letter-spacing: -.018em; text-wrap: balance; max-width: 44ch }
+.also { margin-top: 8px; color: var(--graphite-2); max-width: 68ch; text-wrap: pretty }
+.frames { display: grid; gap: 16px; margin-top: 24px }
+.frame { background: var(--cel); border: 1px solid var(--rule); border-radius: 12px; padding: 20px; min-width: 0 }
+.frame > h2 { font-size: 15px; font-weight: 650; line-height: 1.35; margin-bottom: 12px }
+@container (min-width: 820px) {
+  .frames { grid-template-columns: 5fr 6fr }
+  .frame.wide { grid-column: 1 / -1 }
+}
+
+.prompt { color: var(--graphite-2); padding: 12px 14px; border-radius: 8px; background: var(--cel-inset); margin-bottom: 8px; max-width: 80ch }
+.prompt b { display: block; font-size: 12px; font-weight: 600; color: var(--graphite-3) }
+.match { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr) 116px; gap: 4px 20px; padding: 11px 0; border-top: 1px solid var(--rule); align-items: start }
+.match:first-child { border-top: 0 }
+.match .ask { color: var(--graphite-2) }
+.match .none { color: var(--graphite-3) }
+.match .got { font-weight: 500 }
+.match .file { display: block; font-weight: 400; color: var(--graphite-3); overflow-wrap: anywhere }
+.mark { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; line-height: 21px; font-weight: 600; white-space: nowrap }
+.t-good { color: var(--good) } .t-warn { color: var(--warn) } .t-bad { color: var(--bad) }
+
+.zones > li { padding: 10px 0; border-top: 1px solid var(--rule) }
+.zones > li:first-child { border-top: 0; padding-top: 0 }
+.zone { display: flex; justify-content: space-between; gap: 12px; font-weight: 600 }
+.zones p { color: var(--graphite-2) }
+.untouched { padding-top: 10px; border-top: 1px solid var(--rule); color: var(--graphite-3); font-size: 13px }
+
+.pills { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px }
+.pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px 3px 8px; border-radius: 99px; font-size: 13px; background: var(--good-wash); color: var(--good); font-weight: 550 }
+.pill.bad { background: var(--bad-wash); color: var(--bad) }
+.shots { display: grid; grid-template-columns: 1fr 1fr; gap: 12px }
+.shot { display: grid; gap: 6px; padding: 0; border: 0; background: none; text-align: left; font-size: 13px; color: var(--graphite-2); min-width: 0; align-content: start }
+.shot svg { width: 100%; height: auto; border-radius: 6px; outline: 1px solid var(--rule-strong); outline-offset: -1px }
+button.shot { cursor: zoom-in }
+button.shot:hover svg { outline-color: var(--pencil) }
+.reading { padding: 14px; border-radius: 8px; background: var(--cel-inset) }
+.reading span { display: block; font-size: 13px; color: var(--graphite-3) }
+.reading strong { display: block; font-size: 20px; line-height: 1.3; font-weight: 600; letter-spacing: -.01em }
+.slot { border: 1px dashed var(--rule-strong); border-radius: 8px; padding: 20px; display: grid; justify-items: start; gap: 4px }
+.slot p { color: var(--graphite-2) }
+.note { margin-top: 10px; font-size: 13px; color: var(--graphite-3) }
+
+.thread li { padding: 10px 0; border-top: 1px solid var(--rule) }
+.thread li:first-child { border-top: 0; padding-top: 0 }
+.thread b { font-weight: 600 }
+.thread p { color: var(--graphite-2); white-space: pre-line; overflow-wrap: anywhere; max-width: 76ch }
+
+.noise { margin-top: 16px; color: var(--graphite-2) }
+.noise summary { cursor: pointer; padding: 8px 4px; border-radius: 6px; width: fit-content }
+.noise summary:hover { color: var(--graphite) }
+.noise li { display: grid; grid-template-columns: 24px 96px minmax(0, 1fr); gap: 8px; padding: 5px 4px; font-size: 13px }
+.noise li .num { text-align: right; font-weight: 600 }
+.noise li :last-child { color: var(--graphite-3) }
+
+/* ---- Decision bar ---- */
+.decide { border-top: 1px solid var(--rule); background: var(--cel); padding: 12px 32px calc(12px + env(safe-area-inset-bottom)) }
+.decide > div { max-width: 1080px; margin: 0 auto }
+.acts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap }
+.acts .say { margin-right: auto; color: var(--graphite-2); min-width: 0; text-wrap: pretty }
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 40px; padding: 0 14px; border-radius: 8px;
+  border: 1px solid var(--rule-strong); background: var(--cel); font-weight: 600; white-space: nowrap; transition: transform .12s var(--ease);
+}
+.btn:hover { background: var(--cel-inset) }
+.btn:active { transform: scale(.98) }
+.btn.primary { background: var(--pencil); border-color: var(--pencil); color: var(--on-pencil) }
+.btn.primary:hover { background: color-mix(in oklab, var(--pencil) 88%, var(--graphite)) }
+.btn.danger { color: var(--bad); border-color: currentColor }
+.btn.primary kbd { color: inherit; border-color: color-mix(in srgb, currentColor 45%, transparent) }
+.btn:disabled { opacity: .5; cursor: not-allowed }
+.composer { display: grid; gap: 10px }
+.composer label.head { font-weight: 600 }
+.fixes { display: flex; flex-wrap: wrap; gap: 6px }
+.fix { display: inline-flex; align-items: center; gap: 7px; min-height: 32px; padding: 4px 12px; border-radius: 16px; border: 1px solid var(--rule-strong); background: none; font-size: 13px; text-align: left }
+.fix:hover { background: var(--hover) }
+.fix[aria-pressed=true] { border-color: var(--pencil); color: var(--pencil); font-weight: 550 }
+textarea { width: 100%; min-height: 96px; max-height: 34dvh; resize: vertical; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--rule-strong); background: var(--cel-inset) }
+textarea::placeholder { color: var(--graphite-3) }
+
+/* ---- Overlays ---- */
+.pop { margin: 0; inset: 56px 16px auto auto; width: min(360px, calc(100vw - 32px)); padding: 16px; border: 1px solid var(--rule-strong); border-radius: 12px; background: var(--cel); color: var(--graphite); box-shadow: 0 8px 24px rgb(0 0 0 / .14) }
+.pop h2 { font-size: 15px; font-weight: 650 }
+.pop p { color: var(--graphite-2); margin-top: 4px; text-wrap: pretty }
+.pop dl { display: grid; grid-template-columns: 1fr auto; gap: 7px 16px; margin: 12px 0 }
+.pop dd { font-weight: 600; text-align: right }
+dialog { width: min(1080px, calc(100vw - 32px)); max-width: none; padding: 20px; border: 1px solid var(--rule-strong); border-radius: 14px; background: var(--cel); color: var(--graphite) }
+dialog::backdrop { background: rgb(8 12 15 / .6) }
+.dlg-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px }
+.dlg-head h2 { font-size: 15px }
+.toast {
+  position: fixed; left: 50%; bottom: 88px; translate: -50% 0; z-index: 5; display: flex; align-items: center; gap: 12px; width: max-content; max-width: calc(100vw - 32px);
+  padding: 8px 8px 8px 16px; min-height: 48px; border-radius: 10px; background: var(--graphite); color: var(--paper); animation: rise .2s var(--ease);
+}
+.toast button { min-height: 32px; padding: 0 10px; border: 0; border-radius: 6px; background: color-mix(in srgb, var(--paper) 16%, transparent); color: inherit; font-weight: 600 }
+@keyframes rise { from { opacity: 0; transform: translateY(8px) } }
+.empty { display: grid; place-content: center; gap: 4px; padding: 64px 24px; text-align: center; height: 100% }
+.empty h2 { font-size: 18px; font-weight: 650 }
+.empty p { color: var(--graphite-2); max-width: 40ch; text-wrap: pretty }
+
+/* ---- Phone ---- */
+@media (max-width: 860px) {
+  .top { flex-wrap: wrap; gap: 4px 8px; padding: 8px 12px }
+  .tabs { order: 3; width: 100% }
+  .tab { flex: 1; justify-content: center; height: 40px; padding: 0 6px }
+  .quiet { min-width: 44px; height: 44px }
+  .app { grid-template-columns: minmax(0, 1fr) }
+  .list { border: 0 }
+  .detail { display: none }
+  body.open .detail { display: grid }
+  body.open .list, body.open .top { display: none }
+  body.open { grid-template-rows: minmax(0, 1fr) }
+  .back { display: inline-flex; margin: 0 0 4px -10px }
+  .scroll { padding: 8px 16px 32px }
+  .verdict { font-size: 23px }
+  .frame { padding: 16px }
+  .match { grid-template-columns: minmax(0, 1fr); gap: 2px }
+  .match .mark { grid-row: 1 }
+  .decide { padding: 10px 12px calc(10px + env(safe-area-inset-bottom)) }
+  .decide kbd, .keys-btn { display: none }
+  .btn { min-height: 44px; padding: 0 12px; flex: 1 }
+  .acts .btn { flex: 1 0 auto; padding: 0 8px; font-size: 13px }
+  .acts .say { flex: 1 0 100% }
+  .acts .say:empty { display: none }
+  .fix { min-height: 40px; border-radius: 20px }
+  textarea { font-size: 16px }
+  .noise li { grid-template-columns: 24px minmax(0, 1fr) }
+  .noise li :last-child { grid-column: 2 }
+  dialog .shots { grid-template-columns: 1fr }
+}
+@media (prefers-reduced-motion: reduce) { .toast { animation: none } .btn { transition: none } }
+</style>
+</head>
+<body>
+
+<header class="top">
+  <h1 class="brand">
+    <svg width="20" height="14" viewBox="0 0 20 14" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><rect x="1" y="1" width="18" height="12" rx="2.5"/><path d="M7 1v12M13 1v12"/></svg>
+    PR Storyboard
+  </h1>
+  <nav class="tabs" id="tabs" aria-label="Filter pull requests"></nav>
+  <div class="top-end">
+    <button class="quiet" id="noise-btn" popovertarget="noise-pop"></button>
+    <button class="quiet keys-btn" popovertarget="keys-pop" aria-label="Keyboard shortcuts"><kbd>?</kbd></button>
+    <button class="quiet" id="theme" aria-label="Switch between light and dark theme">
+      <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor"/></svg>
+    </button>
+  </div>
+</header>
+
+<main class="app">
+  <section class="list" id="list" aria-label="Pull requests"></section>
+  <section class="detail" id="detail" aria-label="Storyboard">
+    <div class="scroll" id="scroll" tabindex="-1"></div>
+    <div class="decide" id="decide"></div>
+  </section>
+</main>
+
+<div class="pop" id="noise-pop" popover></div>
+<div class="pop" id="keys-pop" popover>
+  <h2>Keyboard shortcuts</h2>
+  <dl>
+    <dt>Next / previous PR</dt><dd><kbd>j</kbd> <kbd>k</kbd></dd>
+    <dt>Approve and merge</dt><dd><kbd>a</kbd></dd>
+    <dt>Request changes</dt><dd><kbd>r</kbd></dd>
+    <dt>Pause or resume</dt><dd><kbd>p</kbd></dd>
+    <dt>Send request</dt><dd><kbd>Ctrl</kbd> <kbd>Enter</kbd></dd>
+    <dt>Switch filter</dt><dd><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></dd>
+    <dt>Cancel</dt><dd><kbd>Esc</kbd></dd>
+  </dl>
+</div>
+<dialog id="shots-dlg" aria-labelledby="shots-title"></dialog>
+<div id="toasts" role="status"></div>
+
+<script>
+/* ------------------------------------------------------------------ data
+   Sample PRs. Shape a real adapter would have to produce:
+   asks[]   what was requested vs what the diff does   s: done | partial | missing | extra
+   risks[]  only zones a human should care about       lvl: low | medium | high
+   checks[] CI results                                  s: pass | fail
+   proof    {shots} | {before, after} | {missing} | {none}
+   noise[]  [kind, count, example] bot comments that were filtered out
+   Any item with `req` is an open issue. head = verdict, chip = short label,
+   req = text sent to the agent, fix = what the simulated agent reports back. */
+const ZONES = ['User-facing', 'API', 'Auth', 'Database', 'Infrastructure']
+const prs = [
+  {
+    id: 482, repo: 'harbor-web', agent: 'Claude Code', age: '12 min', size: '9 files, +318 −24', rev: 1,
+    title: 'Add CSV export to invoices',
+    prompt: 'Let customers export their invoices as CSV. It should respect the filters they have on. Only people with the billing role can use it.',
+    asks: [
+      { a: 'Export invoices as CSV', r: 'Export button added to the invoices toolbar', f: 'invoices/Toolbar.tsx', s: 'done' },
+      { a: 'Respect active filters', r: 'Exports every invoice, whatever the filters say', f: 'api/invoices/export.ts:41', s: 'missing',
+        head: 'The export ignores the active filters', chip: 'Apply filters to export', req: 'Apply the active invoice filters to the CSV export. Right now it exports every invoice.', fix: 'Export uses the same filters as the table' },
+      { a: 'Billing role only', r: 'Hidden in the UI and rejected by the server', f: 'api/invoices/export.ts:18', s: 'done' },
+      { a: null, r: 'Also added a PDF export', f: 'invoices/pdf.ts', s: 'extra',
+        head: 'It adds a PDF export you didn’t ask for', chip: 'Remove PDF export', req: 'Remove the PDF export. I only asked for CSV.', fix: 'PDF export removed' },
+    ],
+    risks: [
+      { z: 'User-facing', lvl: 'medium', t: 'New button for every customer with the billing role.' },
+      { z: 'API', lvl: 'low', t: 'One new read-only endpoint. No existing route changes.' },
+    ],
+    undo: 'Safe to revert. No data changes.',
+    checks: [{ n: 'CI', d: 'passed', s: 'pass' }, { n: 'E2E', d: '14 of 14', s: 'pass' }, { n: 'Types', d: 'passed', s: 'pass' }],
+    proof: { shots: 'invoices' },
+    noise: [['Naming', 6, 'Consider renaming “rows” to “invoiceRows”'], ['Formatting', 9, 'Prefer trailing commas in multiline arrays'], ['Docs', 4, 'Add a JSDoc comment to toCsv()']],
+  },
+  {
+    id: 317, repo: 'harbor-api', agent: 'Codex', age: '34 min', size: '14 files, +402 −391', rev: 1,
+    title: 'Move sessions to Redis',
+    prompt: 'Store sessions in Redis so the API stops querying Postgres on every request.',
+    asks: [
+      { a: 'Store sessions in Redis', r: 'New sessions are written to Redis with a 30-day expiry', f: 'src/session/store.ts', s: 'done' },
+      { a: 'No Postgres query per request', r: 'Session check reads only from Redis', f: 'src/middleware/session.ts:22', s: 'done' },
+    ],
+    risks: [
+      { z: 'Auth', lvl: 'high', t: 'Existing sessions are not copied over, so every signed-in user is logged out.',
+        head: 'Deploying this signs out every user', chip: 'Keep users signed in', req: 'Keep existing users signed in: fall back to the Postgres session when Redis has none, and copy it over.', fix: 'Existing sessions are copied to Redis on first use. Nobody is signed out.' },
+      { z: 'Database', lvl: 'high', t: 'The same migration drops the sessions table. That data cannot be recovered.',
+        head: 'It permanently drops the sessions table', chip: 'Keep sessions table', req: 'Do not drop the sessions table in this PR. Leave that for a later release.', fix: 'The sessions table stays. No migration in this PR.' },
+      { z: 'Infrastructure', lvl: 'medium', t: 'Redis becomes required. If it is down, nobody can sign in.' },
+    ],
+    undo: 'Sessions created after deploy are lost on revert.',
+    checks: [{ n: 'CI', d: 'passed', s: 'pass' }, { n: 'E2E', d: '31 of 31', s: 'pass' }],
+    proof: { before: '1 query', after: '0 queries', unit: 'Postgres queries per session check', src: 'Counted in the integration test.' },
+    noise: [['Naming', 8, 'Rename “ttl” to “timeToLiveSeconds”'], ['Style', 11, 'Prefer early return over else'], ['Docs', 3, 'README does not mention this module']],
+  },
+  {
+    id: 320, repo: 'harbor-api', agent: 'Claude Code', age: '1 h', size: '6 files, +187 −12', rev: 1,
+    title: 'Retry failed webhooks',
+    prompt: 'Retry failed webhooks up to 5 times with increasing delays. Never deliver the same event twice.',
+    asks: [
+      { a: 'Retry up to 5 times', r: 'Stops after 5 attempts and marks the event failed', f: 'src/webhooks/retry.ts:30', s: 'done' },
+      { a: 'Increasing delays', r: '30 s, 2 min, 10 min, 1 h, 6 h', f: 'src/webhooks/retry.ts:8', s: 'done' },
+      { a: 'Never deliver twice', r: 'A slow receiver that times out gets the event again', f: 'src/webhooks/send.ts:57', s: 'partial',
+        head: 'A slow receiver can get the same event twice', chip: 'Prevent double delivery', req: 'Prevent double delivery when a receiver times out: send a stable event ID and do not retry an event that was already accepted.', fix: 'Accepted events are never retried, and each one carries a stable ID' },
+    ],
+    risks: [
+      { z: 'API', lvl: 'medium', t: 'Customers’ servers will receive more webhook traffic after a failure.' },
+      { z: 'Database', lvl: 'low', t: 'Adds a nullable attempts column.' },
+    ],
+    undo: 'Safe to revert. The new column can stay.',
+    checks: [{ n: 'CI', d: 'passed', s: 'pass' },
+      { n: 'E2E', d: '1 of 9 failed', s: 'fail', head: 'An end-to-end test is failing', chip: 'Fix failing E2E test', req: 'Fix the failing end-to-end test “receiver times out once”.', fix: '9 of 9' }],
+    proof: { none: 'Nothing visible changes, so no screenshots are expected.' },
+    noise: [['Naming', 3, '“cb” is not descriptive'], ['Style', 7, 'Extract magic number 5 into a constant']],
+  },
+  {
+    id: 491, repo: 'harbor-web', agent: 'Codex', age: '2 h', size: '3 files, +64 −31', rev: 1,
+    title: 'Rewrite the empty projects page',
+    prompt: 'The empty projects page is a dead end. Explain what a project is and add a button to create one.',
+    asks: [
+      { a: 'Explain what a project is', r: 'One-sentence explanation under the heading', f: 'projects/Empty.tsx:12', s: 'done' },
+      { a: 'Button to create one', r: '“Create project” opens the existing form', f: 'projects/Empty.tsx:19', s: 'done' },
+    ],
+    risks: [{ z: 'User-facing', lvl: 'low', t: 'Seen only by accounts with no projects.' }],
+    undo: 'Safe to revert.',
+    checks: [{ n: 'CI', d: 'passed', s: 'pass' }, { n: 'E2E', d: '14 of 14', s: 'pass' }],
+    proof: { missing: true, head: 'It changes a page but shows no screenshot', chip: 'Attach screenshots', req: 'Attach before and after screenshots of the empty projects page.', fix: 'empty' },
+    noise: [['Formatting', 4, 'Line exceeds 100 characters'], ['Naming', 2, 'Component name could be more specific']],
+  },
+  {
+    id: 488, repo: 'harbor-web', agent: 'Cursor', age: '26 min', size: '2 files, +19 −8', rev: 1,
+    title: 'Fix date picker cut off on phones',
+    prompt: 'On phones the date picker goes off the right edge. Make it fit.',
+    asks: [{ a: 'Date picker fits on phones', r: 'Fits every width from 320 px up', f: 'ui/DatePicker.tsx:88', s: 'done' }],
+    risks: [{ z: 'User-facing', lvl: 'low', t: 'Layout only, on screens under 480 px.' }],
+    undo: 'Safe to revert.',
+    checks: [{ n: 'CI', d: 'passed', s: 'pass' }, { n: 'E2E', d: '14 of 14', s: 'pass' }, { n: 'Visual', d: '1 expected change', s: 'pass' }],
+    proof: { shots: 'picker' },
+    noise: [['Style', 5, 'Prefer rem over px'], ['Naming', 1, '“w” is too short']],
+  },
+  {
+    id: 322, repo: 'harbor-api', agent: 'Cursor', age: '3 h', size: '2 files, +11 −3', rev: 1,
+    title: 'Speed up the invoice list',
+    prompt: 'The invoice list is slow for big accounts. Make it faster without changing the response.',
+    asks: [
+      { a: 'Faster for big accounts', r: 'New index covers the account and date lookup', f: 'migrations/0048_invoice_index.sql', s: 'done' },
+      { a: 'Same response', r: 'Response matches the recorded one exactly', f: 'test/invoices.snapshot.ts', s: 'done' },
+    ],
+    risks: [{ z: 'Database', lvl: 'low', t: 'Adds an index without locking the table.' }],
+    undo: 'Safe to revert. The index can be dropped at any time.',
+    checks: [{ n: 'CI', d: 'passed', s: 'pass' }, { n: 'E2E', d: '31 of 31', s: 'pass' }],
+    proof: { before: '840 ms', after: '95 ms', unit: 'p95 response time', src: 'Measured in CI with 50,000 invoices.' },
+    noise: [['Formatting', 3, 'SQL keywords should be uppercase'], ['Docs', 2, 'Explain why this index exists']],
+  },
+  {
+    id: 493, repo: 'harbor-web', agent: 'Claude Code', age: '4 h', size: '11 files, +140 −166', rev: 1, working: true,
+    title: 'Upgrade the charts library',
+    prompt: 'Upgrade the charts library to v5. Charts should look the same as before.',
+    asks: [
+      { a: 'Upgrade to v5', r: 'All 6 charts run on v5', f: 'package.json', s: 'done' },
+      { a: 'Charts look the same', r: 'Series colors changed to the new library defaults', f: 'charts/theme.ts', s: 'missing',
+        head: 'Chart colors changed after the upgrade', chip: 'Keep old colors', req: 'Keep the old series colors.', fix: 'Series colors match the old charts' },
+    ],
+    risks: [{ z: 'User-facing', lvl: 'medium', t: 'All charts on the reports page.' }],
+    undo: 'Safe to revert.',
+    checks: [{ n: 'CI', d: 'passed', s: 'pass' }, { n: 'E2E', d: '14 of 14', s: 'pass' }],
+    proof: { shots: 'charts' },
+    pending: ['asks.1'],
+    thread: [{ who: 'You', text: 'Keep the old series colors.' }],
+    noise: [['Naming', 2, 'Import alias is inconsistent'], ['Formatting', 6, 'Sort imports alphabetically']],
+  },
+]
+
+/* --------------------------------------------------- drawn sample screens */
+const T = (x, y, s, c = '#2a3238', size = 11, w = 400) => `<text x="${x}" y="${y}" fill="${c}" font-size="${size}" font-weight="${w}" font-family="system-ui,sans-serif">${s}</text>`
+const R = (x, y, w, h, c, r = 3, extra = '') => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${r}" fill="${c}" ${extra}/>`
+const SCREENS = {
+  invoices(after) {
+    const rows = [['INV-204', 'Northwind', '$1,240'], ['INV-203', 'Fabrikam', '$860'], ['INV-202', 'Contoso', '$2,115'], ['INV-201', 'Tailspin', '$430']]
+    return T(20, 34, 'Invoices', undefined, 16, 700) + R(20, 50, 76, 22, '#e6ebee', 11) + T(32, 65, 'Paid only') +
+      (after ? R(168, 50, 64, 22, '#275d8c') + T(178, 65, 'Export', '#fff', 11, 600) + R(238, 50, 62, 22, '#e6ebee') + T(251, 65, 'PDF') : '') +
+      rows.map((r, i) => R(20, 84 + i * 27, 280, 1, '#e1e6e9', 0) + T(20, 102 + i * 27, r[0], '#65727b') + T(100, 102 + i * 27, r[1]) + T(262, 102 + i * 27, r[2])).join('')
+  },
+  picker(after) {
+    const x = after ? 104 : 150, cell = after ? 15 : 20
+    const days = Array.from({ length: 28 }, (_, i) => T(x + 8 + (i % 7) * cell, 98 + Math.floor(i / 7) * 19, i + 1, i === 16 ? '#fff' : undefined, 9)).join('')
+    const sel = R(x + 5 + 2 * cell, 125, 15, 15, '#275d8c')
+    return `<rect width="320" height="200" fill="#d5dce0"/><clipPath id="phone-${after ? 'a' : 'b'}"><rect x="96" y="12" width="128" height="200" rx="12"/></clipPath>` +
+      `<g clip-path="url(#phone-${after ? 'a' : 'b'})">${R(96, 12, 128, 200, '#fff', 0)}${T(108, 36, 'Due date', undefined, 11, 600)}${R(108, 44, 104, 18, '#edf1f3')}${T(114, 57, 'Mar 17', undefined, 10)}` +
+      R(x, 70, cell * 7 + 6, 100, '#fff', 5, 'stroke="#b9c4ca"') + T(x + 8, 83, 'March', undefined, 9, 700) + sel + days + '</g>'
+  },
+  empty(after) {
+    return T(20, 34, 'Projects', undefined, 16, 700) + (after
+      ? T(70, 92, 'Group your work into projects', undefined, 12, 600) + T(58, 111, 'A project holds the invoices for one client.', '#65727b', 10.5) + R(110, 126, 100, 26, '#275d8c') + T(123, 143, 'Create project', '#fff', 11, 600)
+      : T(127, 106, 'No projects', '#8b979f', 12))
+  },
+  charts(after, pr) {
+    const same = pr && pr.asks[1].s === 'done'
+    const [a, b] = after && !same ? ['#d9722e', '#7a4fc0'] : ['#275d8c', '#79b8d1']
+    return T(20, 34, 'Revenue by plan', undefined, 14, 700) + R(212, 25, 9, 9, a, 2) + T(225, 33, 'Pro', undefined, 10) + R(256, 25, 9, 9, b, 2) + T(269, 33, 'Team', undefined, 10) +
+      [52, 68, 61, 84, 96, 112].map((h, i) => R(24 + i * 47, 180 - h, 16, h, a, 2) + R(42 + i * 47, 180 - h * .6, 16, h * .6, b, 2)).join('') + R(20, 180, 280, 1, '#b9c4ca', 0)
+  },
+}
+const screen = (name, after, pr) => `<svg viewBox="0 0 320 200" role="img" aria-label="Sample ${after ? 'after' : 'before'} screenshot"><rect width="320" height="200" fill="#fff"/>${SCREENS[name](after, pr)}</svg>`
+
+/* ----------------------------------------------------------------- helpers */
+const $ = s => document.querySelector(s)
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
+const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`
+const PATHS = { good: 'M3 8.5l3.2 3.2L13 4.800', bad: 'M4 4l8 8M12 4l-8 8', warn: 'M8 3v6M8 12.5v.01', extra: 'M8 3v10M3 8h10' }
+const icon = k => `<svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="${PATHS[k]}"/></svg>`
+const phone = matchMedia('(max-width: 860px)')
+const AGENT_DELAY = 6000
+
+const state = { tab: 'inbox', sel: 482, mode: null }   // mode: null | 'compose' | 'confirm'
+const get = id => prs.find(p => p.id === id)
+const current = () => get(state.sel)
+
+/* Every open issue, worst first. This list alone decides verdict and tab. */
+function issues(pr) {
+  const out = []
+  pr.risks.forEach((x, i) => x.lvl === 'high' && out.push({ key: `risks.${i}`, rank: 0, item: x }))
+  pr.asks.forEach((x, i) => x.s !== 'done' && out.push({ key: `asks.${i}`, rank: { missing: 1, partial: 1, extra: 4 }[x.s], item: x }))
+  pr.checks.forEach((x, i) => x.s === 'fail' && out.push({ key: `checks.${i}`, rank: 2, item: x }))
+  if (pr.proof.missing) out.push({ key: 'proof', rank: 3, item: pr.proof })
+  return out.sort((a, b) => a.rank - b.rank)
+}
+const status = pr => pr.merged ? 'merged' : pr.paused ? 'paused' : pr.working ? 'agent' : issues(pr).length ? 'decision' : 'ready'
+const GROUPS = [['decision', 'Needs your decision'], ['ready', 'Ready to merge'], ['agent', 'Agent working'], ['paused', 'Paused']]
+const TABS = [['inbox', 'Inbox', GROUPS.map(g => g[0])], ['decision', 'Needs decision', ['decision']], ['ready', 'Ready', ['ready']]]
+const visible = (tab = state.tab) => {
+  const allowed = TABS.find(t => t[0] === tab)[2]
+  return allowed.flatMap(s => prs.filter(p => status(p) === s))
+}
+const verdict = pr => issues(pr)[0]?.item.head ?? 'It does what you asked'
+const noiseCount = pr => pr.noise.reduce((n, x) => n + x[1], 0)
+
+function frames(pr) {
+  const asked = pr.asks.filter(x => x.a), done = asked.filter(x => x.s === 'done').length
+  const extra = pr.asks.some(x => x.s === 'extra')
+  const top = ['high', 'medium', 'low'].find(l => pr.risks.some(r => r.lvl === l))
+  const failed = pr.checks.some(c => c.s === 'fail')
+  return [
+    ['Asked', `${done}/${asked.length}`, done < asked.length ? 'bad' : extra ? 'warn' : 'good'],
+    ['Risk', top[0].toUpperCase() + top.slice(1), { high: 'bad', medium: 'warn', low: 'good' }[top]],
+    ['Proof', failed ? 'Failing' : pr.proof.missing ? 'Missing' : 'OK', failed ? 'bad' : pr.proof.missing ? 'warn' : 'good'],
+  ]
+}
+
+/* ------------------------------------------------------------------ render */
+function renderTop() {
+  $('#tabs').innerHTML = TABS.map(([id, label]) => `<button class="tab" data-tab="${id}" aria-pressed="${state.tab === id}">${label} <span class="num">${visible(id).length}</span></button>`).join('')
+  const open = visible('inbox'), total = open.reduce((n, p) => n + noiseCount(p), 0), kinds = {}
+  open.forEach(p => p.noise.forEach(([k, n]) => kinds[k] = (kinds[k] || 0) + n))
+  $('#noise-btn').innerHTML = `<svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h12M4.5 8h7M7 12h2"/></svg><span class="num">${plural(total, 'nitpick')} hidden</span>`
+  $('#noise-pop').innerHTML = `<h2>${plural(total, 'nitpick')} hidden</h2><p>Bot comments that don’t affect your decision, across ${plural(open.length, 'open PR')}.</p>
+    <dl>${Object.entries(kinds).sort((a, b) => b[1] - a[1]).map(([k, n]) => `<dt>${k}</dt><dd class="num">${n}</dd>`).join('')}</dl>
+    <p>Broken requests, risky changes and failing checks are never hidden.</p>`
+}
+
+function row(pr) {
+  const st = status(pr)
+  const why = st === 'agent' ? `${pr.agent} is working on your request` : verdict(pr)
+  return `<li><button class="row" data-pr="${pr.id}" aria-current="${pr.id === state.sel}">
+    <span class="row-title">${pr.title}</span>
+    <span class="row-why">${why}</span>
+    <span class="strip">${frames(pr).map(([k, v, tone]) => `<span class="${tone}">${k} <b class="num">${v}</b></span>`).join('')}</span>
+    <span class="row-meta"><span>${pr.repo} #${pr.id}, ${pr.agent}</span><span>${pr.age}</span></span>
+  </button></li>`
+}
+function renderList() {
+  const list = $('#list'), hadFocus = list.contains(document.activeElement), items = visible()
+  list.innerHTML = items.length
+    ? GROUPS.map(([id, label]) => {
+        const inGroup = items.filter(p => status(p) === id)
+        return inGroup.length ? `<h2 class="group">${label} <span class="num">${inGroup.length}</span></h2><ul>${inGroup.map(row).join('')}</ul>` : ''
+      }).join('')
+    : `<div class="empty"><h2>${state.tab === 'ready' ? 'Nothing ready yet' : 'No decisions waiting'}</h2><p>${state.tab === 'ready' ? 'PRs land here when they match your request and all checks pass.' : 'New PRs show up here when they need you.'}</p></div>`
+  if (hadFocus) list.querySelector('[aria-current=true]')?.focus({ preventScroll: true })
+}
+
+const MARK = { done: ['good', 'good', 'Done'], partial: ['warn', 'warn', 'Partly done'], missing: ['bad', 'bad', 'Not done'], extra: ['warn', 'extra', 'Not asked for'] }
+function proofHtml(pr) {
+  const p = pr.proof
+  if (p.missing) return `<div class="slot"><strong>No screenshots attached</strong><p>This PR changes a page people see.</p>${status(pr) === 'decision' ? '<button class="btn" data-act="ask-shots" style="margin-top:8px">Ask for screenshots</button>' : ''}</div>`
+  if (p.none) return `<p class="note">${p.none}</p>`
+  if (p.before) return `<div class="shots"><div class="reading"><span>Before</span><strong class="num">${p.before}</strong></div><div class="reading"><span>After</span><strong class="num">${p.after}</strong></div></div><p class="note">${p.unit}. ${p.src}</p>`
+  return `<div class="shots">${[false, true].map(a => `<button class="shot" data-act="zoom" aria-label="Enlarge ${a ? 'after' : 'before'} screenshot">${screen(p.shots, a, pr)}<span>${a ? 'After' : 'Before'}</span></button>`).join('')}</div>`
+}
+function renderDetail() {
+  const pr = current()
+  if (!pr) {
+    $('#scroll').innerHTML = `<div class="empty"><h2>${visible('inbox').length ? 'Nothing to show here' : 'Inbox clear'}</h2><p>${visible('inbox').length ? 'Switch to Inbox to see the other PRs.' : 'Every agent PR has been handled.'}</p></div>`
+    return renderDecide()
+  }
+  const open = issues(pr), rest = open.slice(1), untouched = ZONES.filter(z => !pr.risks.some(r => r.z === z))
+  const also = open.length
+    ? rest.length ? 'Also: ' + rest.map(i => i.item.head[0].toLowerCase() + i.item.head.slice(1)).join('; ') + '.' : 'Everything else matches your request.'
+    : 'Every request is covered, nothing high-risk is touched, and all checks pass.'
+  $('#scroll').innerHTML = `<article class="sheet">
+    <button class="quiet back" data-act="back"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3L5 8l5 5"/></svg>Inbox</button>
+    <p class="meta"><span class="mono">${pr.repo} #${pr.id}</span><span>${pr.agent}</span><span class="num">${pr.size}</span>${pr.rev > 1 ? `<span>Revision ${pr.rev}</span>` : ''}</p>
+    <p class="title">${pr.title}</p>
+    <h2 class="verdict">${verdict(pr)}</h2>
+    <p class="also">${also}</p>
+    <div class="frames">
+      <section class="frame wide"><h2>What you asked, what you got</h2>
+        <blockquote class="prompt"><b>Your request</b>${pr.prompt}</blockquote>
+        <ul>${pr.asks.map(x => { const [tone, ic, label] = MARK[x.s]; return `<li class="match">
+          <span class="ask${x.a ? '' : ' none'}">${x.a ?? 'Not in your request'}</span>
+          <span class="got">${x.r}<code class="file">${x.f}</code></span>
+          <span class="mark t-${tone}">${icon(ic)}${x.removed ? 'Removed' : label}</span></li>` }).join('')}</ul>
+      </section>
+      <section class="frame"><h2>What it touches</h2>
+        <ul class="zones">${[...pr.risks].sort((a, b) => 'hml'.indexOf(a.lvl[0]) - 'hml'.indexOf(b.lvl[0])).map(r => `<li><div class="zone">${r.z}<span class="mark t-${{ high: 'bad', medium: 'warn', low: 'good' }[r.lvl]}">${r.lvl[0].toUpperCase() + r.lvl.slice(1)} risk</span></div><p>${r.t}</p></li>`).join('')}
+        <li><div class="zone">If you change your mind</div><p>${pr.undo}</p></li></ul>
+        <p class="untouched">Not touched: ${untouched.join(', ')}</p>
+      </section>
+      <section class="frame"><h2>Proof</h2>
+        <div class="pills">${pr.checks.map(c => `<span class="pill ${c.s === 'fail' ? 'bad' : ''}">${icon(c.s === 'fail' ? 'bad' : 'good')}<span class="num">${c.n} ${c.d}</span></span>`).join('')}</div>
+        ${proofHtml(pr)}
+      </section>
+      ${pr.thread?.length ? `<section class="frame wide"><h2>Conversation with ${pr.agent}</h2><ol class="thread">${pr.thread.map(m => `<li><b>${m.who}</b><p>${esc(m.text)}</p></li>`).join('')}</ol></section>` : ''}
+    </div>
+    <details class="noise"><summary>${plural(noiseCount(pr), 'nitpick')} hidden on this PR</summary>
+      <ul>${pr.noise.map(([k, n, eg]) => `<li><span class="num">${n}</span><span>${k}</span><span>For example: ${esc(eg)}</span></li>`).join('')}</ul></details>
+  </article>`
+  renderDecide()
+}
+
+function renderDecide() {
+  const pr = current(), box = $('#decide')
+  box.hidden = !pr
+  if (!pr) return box.innerHTML = ''
+  const st = status(pr), open = issues(pr)
+  if (state.mode === 'compose') {
+    pr.draft ??= makeDraft(pr, open.map(i => i.key))
+    box.innerHTML = `<form class="composer" id="composer">
+      <label class="head" for="reply">Request changes from ${pr.agent}</label>
+      ${open.length ? `<div class="fixes" role="group" aria-label="Issues to include">${open.map(i => `<button type="button" class="fix" data-fix="${i.key}" aria-pressed="${pr.draft.keys.includes(i.key)}">${icon(pr.draft.keys.includes(i.key) ? 'good' : 'extra')}${i.item.chip}</button>`).join('')}</div>` : ''}
+      <textarea id="reply" placeholder="What should change?">${esc(pr.draft.text)}</textarea>
+      <div class="acts"><span class="say"></span><button type="button" class="btn" data-act="cancel">Cancel</button>
+      <button class="btn primary" ${pr.draft.text.trim() ? '' : 'disabled'}>Send to ${pr.agent}</button></div></form>`
+    return
+  }
+  const pause = `<button class="btn" data-act="pause">${pr.paused ? 'Resume' : 'Pause'} <kbd>p</kbd></button>`
+  let html
+  if (state.mode === 'confirm') html = `<span class="say">Merge with ${plural(open.length, 'open issue')}? ${open[0].item.head}.</span><button class="btn" data-act="cancel">Cancel</button><button class="btn danger" data-act="merge-now">Merge anyway</button>`
+  else if (st === 'paused') html = `<span class="say">Paused. ${pr.agent} won’t touch this PR until you resume it.</span>${pause}`
+  else if (st === 'agent') html = `<span class="say">${pr.agent} is working on your request.</span>${pause}`
+  else {
+    const ready = st === 'ready'
+    const buttons = [
+      `<button class="btn ${ready ? 'primary' : ''}" data-act="merge">Approve &amp; merge <kbd>a</kbd></button>`,
+      `<button class="btn ${ready ? '' : 'primary'}" data-act="compose">Request changes <kbd>r</kbd></button>`,
+    ]
+    html = (ready ? buttons : buttons.reverse()).join('') + pause
+  }
+  box.innerHTML = `<div class="acts">${html}</div>`
+}
+function render() { renderTop(); renderList(); renderDetail() }
+
+/* ----------------------------------------------------------------- actions */
+function makeDraft(pr, keys) {
+  return { keys, text: issues(pr).filter(i => keys.includes(i.key)).map(i => '- ' + i.item.req).join('\n') }
+}
+function select(id, { open = false } = {}) {
+  const changed = id !== state.sel
+  state.sel = id
+  if (changed) state.mode = null
+  if (open && phone.matches && !document.body.classList.contains('open')) {
+    document.body.classList.add('open'); history.pushState({ pr: id }, '')
+  }
+  render()
+  if (changed || open) $('#scroll').scrollTop = 0
+  if (open && phone.matches) $('#scroll').focus({ preventScroll: true })
+  $('#list [aria-current=true]')?.scrollIntoView({ block: 'nearest' })
+}
+function setTab(tab) {
+  state.tab = tab; state.mode = null
+  const items = visible()
+  if (!items.some(p => p.id === state.sel)) state.sel = items[0]?.id ?? null
+  render()
+}
+function move(step) {
+  const items = visible(); if (!items.length) return
+  const i = items.findIndex(p => p.id === state.sel)
+  select(items[Math.max(0, Math.min(items.length - 1, i + step))].id)
+}
+/* Run a change on the current PR; if it leaves this view, go to the next one. */
+function act(change) {
+  const pr = current(), at = visible().indexOf(pr)
+  change(pr); state.mode = null
+  const items = visible()
+  if (!items.includes(pr)) {
+    state.sel = items[Math.min(Math.max(at, 0), items.length - 1)]?.id ?? null
+    $('#scroll').scrollTop = 0
+    if (phone.matches && document.body.classList.contains('open')) history.back()
+  }
+  render()
+}
+function setMode(mode) {
+  state.mode = mode; renderDecide()
+  if (mode === 'compose') { const t = $('#reply'); t.focus(); t.setSelectionRange(t.value.length, t.value.length) }
+  else $(mode === 'confirm' ? '[data-act=cancel]' : '#decide .btn')?.focus()
+}
+function merge(force) {
+  const pr = current(), st = pr && status(pr)
+  if (st !== 'ready' && st !== 'decision') return
+  if (st === 'decision' && !force) return setMode('confirm')
+  act(p => { p.merged = true })
+  toast(`#${pr.id} merged`, 'Undo', () => { pr.merged = false; select(visible().includes(pr) ? pr.id : (state.tab = 'inbox', pr.id)) })
+}
+function compose() { const pr = current(); if (pr && ['ready', 'decision'].includes(status(pr))) setMode('compose') }
+function pause() {
+  const pr = current(); if (!pr) return
+  act(p => { p.paused = !p.paused; if (p.paused) clearTimeout(p.timer); else if (p.working) startAgent(p) })
+  toast(pr.paused ? `#${pr.id} paused` : `#${pr.id} resumed`)
+}
+function send() {
+  const pr = current(), text = pr.draft.text.trim()
+  if (!text) return
+  act(p => {
+    (p.thread ??= []).push({ who: 'You', text })
+    p.pending = p.draft.keys; p.draft = null; p.working = true; startAgent(p)
+  })
+  toast(`Sent to ${pr.agent}`)
+}
+
+/* Simulated agent: resolves the issues that were included in the request. */
+function startAgent(pr) { clearTimeout(pr.timer); pr.timer = setTimeout(() => finishAgent(pr), AGENT_DELAY) }
+function finishAgent(pr) {
+  const fixed = issues(pr).filter(i => pr.pending.includes(i.key))
+  fixed.forEach(({ key, item }) => {
+    if (key.startsWith('asks')) { item.removed = item.s === 'extra'; item.s = 'done'; item.r = item.fix }
+    else if (key.startsWith('risks')) { item.lvl = 'low'; item.t = item.fix }
+    else if (key.startsWith('checks')) { item.s = 'pass'; item.d = item.fix }
+    else pr.proof = { shots: item.fix }
+  })
+  pr.working = false; pr.pending = []; pr.age = 'now'
+  if (fixed.length) pr.rev++
+  pr.thread.push({ who: pr.agent, text: fixed.length ? `Revision ${pr.rev} is up:\n` + fixed.map(i => '- ' + i.item.chip).join('\n') : 'Got your note. (Simulated agent: only the suggested fixes change the PR in this prototype.)' })
+  renderTop(); renderList()
+  if (state.sel === pr.id) renderDetail()
+  else if (!current() && visible().length) select(visible()[0].id)
+  const watching = state.sel === pr.id && (!phone.matches || document.body.classList.contains('open'))
+  toast(fixed.length ? `${pr.agent} updated #${pr.id}` : `${pr.agent} replied on #${pr.id}`, watching ? '' : 'Open', () => { state.tab = 'inbox'; select(pr.id, { open: true }) })
+}
+
+let toastTimer
+function toast(text, label, fn) {
+  clearTimeout(toastTimer)
+  $('#toasts').innerHTML = `<div class="toast"><span>${text}</span>${label ? `<button>${label}</button>` : '<span></span>'}</div>`
+  if (label) $('#toasts button').onclick = () => { $('#toasts').innerHTML = ''; fn() }
+  toastTimer = setTimeout(() => $('#toasts').innerHTML = '', label ? 7000 : 2500)
+}
+function zoom() {
+  const pr = current(), d = $('#shots-dlg')
+  d.innerHTML = `<div class="dlg-head"><h2 id="shots-title">${pr.title}</h2><button class="btn" data-act="close" style="flex:none">Close</button></div><div class="shots">${[false, true].map(a => `<div class="shot">${screen(pr.proof.shots, a, pr)}<span>${a ? 'After' : 'Before'}</span></div>`).join('')}</div>`
+  d.showModal()
+}
+
+/* ------------------------------------------------------------------ events */
+const ACTIONS = {
+  merge: () => merge(), 'merge-now': () => merge(true), compose, pause, zoom,
+  cancel: () => setMode(null), close: () => $('#shots-dlg').close(), back: () => history.back(),
+  'ask-shots': () => { const pr = current(); pr.draft = makeDraft(pr, ['proof']); compose() },
+}
+document.addEventListener('click', e => {
+  if (e.target === $('#shots-dlg')) return $('#shots-dlg').close()
+  const b = e.target.closest('button'); if (!b) return
+  if (b.dataset.pr) select(+b.dataset.pr, { open: true })
+  else if (b.dataset.tab) { setTab(b.dataset.tab); $(`[data-tab=${b.dataset.tab}]`).focus() }
+  else if (b.dataset.act) ACTIONS[b.dataset.act]()
+  else if (b.dataset.fix) toggleFix(b.dataset.fix)
+})
+function toggleFix(key) {
+  const pr = current(), d = pr.draft, line = '- ' + issues(pr).find(i => i.key === key).item.req
+  if (d.keys.includes(key)) { d.keys = d.keys.filter(k => k !== key); d.text = d.text.split('\n').filter(l => l !== line).join('\n') }
+  else { d.keys = [...d.keys, key]; d.text = (d.text.trimEnd() + '\n' + line).trimStart() }
+  renderDecide(); $(`[data-fix="${key}"]`).focus()
+}
+document.addEventListener('input', e => {
+  if (e.target.id !== 'reply') return
+  current().draft.text = e.target.value
+  $('#composer .primary').disabled = !e.target.value.trim()
+})
+document.addEventListener('submit', e => { if (e.target.id === 'composer') { e.preventDefault(); send() } })
+addEventListener('popstate', () => { document.body.classList.remove('open'); state.mode = null; render(); $('#list [aria-current=true]')?.focus() })
+$('#theme').onclick = () => {
+  const dark = getComputedStyle(document.documentElement).colorScheme === 'dark' || (!document.documentElement.dataset.theme && matchMedia('(prefers-color-scheme: dark)').matches)
+  const next = dark ? 'light' : 'dark'
+  document.documentElement.dataset.theme = next
+  try { localStorage.setItem('storyboard-theme', next) } catch {}
+}
+document.addEventListener('keydown', e => {
+  if ($('#shots-dlg').open) return
+  if (e.target.id === 'reply' && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); return send() }
+  if (e.key === 'Escape' && state.mode && !document.querySelector('.pop:popover-open')) return setMode(null)
+  if (e.target.matches('textarea') || e.ctrlKey || e.metaKey || e.altKey || e.repeat && !'jk'.includes(e.key)) return
+  const keys = { j: () => move(1), k: () => move(-1), a: () => merge(), r: compose, p: pause, 1: () => setTab('inbox'), 2: () => setTab('decision'), 3: () => setTab('ready'), '?': () => $('#keys-pop').togglePopover() }
+  if (keys[e.key]) { e.preventDefault(); keys[e.key]() }
+})
+render()
+</script>
+</body>
+</html>
