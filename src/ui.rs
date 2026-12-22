@@ -15,6 +15,7 @@ pub fn status(t: &Theme, s: Status, size: f32) -> El {
     const RING: &str = "M8 1.700A6.300 6.300 0 1 1 8 14.300A6.300 6.300 0 1 1 8 1.700Z";
     let sh = Shape::new();
     let sh = match s {
+        Status::New => sh.stroke_svg(RING, 1.5, LineCap::Round, t.text_2).fill_svg("M8 5.800A2.200 2.200 0 1 1 8 10.200A2.200 2.200 0 1 1 8 5.800Z", t.text),
         Status::Decision => sh.stroke_svg(RING, 1.5, LineCap::Round, t.red).fill_svg("M8 4.800A3.200 3.200 0 1 1 8 11.200A3.200 3.200 0 1 1 8 4.800Z", t.red),
         Status::Ready => sh.fill_svg("M8 1A7 7 0 1 1 8 15A7 7 0 1 1 8 1Z", t.green).stroke_svg(CHECK, 1.6, LineCap::Round, t.panel),
         Status::Agent => sh.stroke_svg(RING, 1.5, LineCap::Round, t.text_3).fill_svg("M8 4.500A3.500 3.500 0 0 1 8 11.500Z", t.text_2),

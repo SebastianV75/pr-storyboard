@@ -64,7 +64,7 @@ fn every_finding_points_somewhere_visible() {
             s.point(f);
             assert_eq!((s.focus, s.tab), (f, finding.evidence));
             if let Evidence::Interface(c) = s.evidence() {
-                let m = capture::marks(c).iter().find(|m| m.finding == Some(f)).expect("a mark on the capture");
+                let m = capture::marks(c).iter().find(|m| m.spot == Spot::Finding(f)).expect("a mark on the capture");
                 assert!(s.split <= m.rect[0] / capture::W, "#{} finding {f} is behind the before side", p.id);
             }
         }
@@ -192,4 +192,132 @@ fn the_sidebar_toggle_always_does_something() {
         press(&mut rt, "[");
         assert_eq!(rt.presented("nav-all").is_some(), !shown);
     }
+}
+
+/// A folder of its own for a test, removed at the end.
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(name: &str) -> Dir {
+        let d = std::env::temp_dir().join(format!("pr-storyboard-test-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        Dir(d)
+    }
+
+    fn add(&self, more: &[&str]) -> Result<String, String> {
+        cli::add(&strings(&[&["--repo", "acme/shop", "--pr", "7", "--title", "Bigger button"], more].concat()), &self.0)
+    }
+
+    fn reply(&self) -> (i32, String) {
+        cli::reply(&strings(&["--repo", "acme/shop", "--pr", "7"]), &self.0).unwrap()
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn strings(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| s.to_string()).collect()
+}
+
+fn page(w: u32, h: u32, boxes: &[[u32; 4]]) -> shoot::Pixels {
+    let mut rgba = vec![255; (w * h * 4) as usize];
+    for &[x, y, bw, bh] in boxes {
+        for yy in y..y + bh {
+            for xx in x..x + bw {
+                let i = ((yy * w + xx) * 4) as usize;
+                rgba[i..i + 3].fill(30);
+            }
+        }
+    }
+    shoot::Pixels { size: [w, h], rgba }
+}
+
+#[test]
+fn comparing_finds_each_part_that_changed() {
+    let a = page(400, 300, &[[10, 10, 40, 20]]);
+    assert!(shoot::changed(&a, &a, 1.0).is_empty());
+    let b = page(400, 300, &[[10, 10, 40, 20], [200, 100, 80, 40], [20, 250, 16, 16]]);
+    assert_eq!(shoot::changed(&a, &b, 1.0), [[200.0, 96.0, 80.0, 48.0], [16.0, 248.0, 24.0, 24.0]]);
+    // A page that grew changed where it grew.
+    let c = page(400, 400, &[[10, 10, 40, 20], [100, 340, 50, 30]]);
+    assert_eq!(shoot::changed(&a, &c, 1.0).len(), 1);
+}
+
+#[test]
+fn a_repository_name_cannot_leave_the_folder() {
+    let root = PathBuf::from("/data");
+    for repo in ["../../etc", "/etc", "a/../..", ".."] {
+        assert_eq!(inbox::folder(&root, repo, 1).parent(), Some(root.as_path()), "{repo}");
+    }
+}
+
+#[test]
+fn an_answer_reaches_the_agent_and_a_new_revision_asks_again() {
+    let dir = Dir::new("answer");
+    dir.add(&["--metric", "Load,900,300,ms", "--ask", "Make it faster"]).unwrap();
+    assert_eq!(dir.reply(), (2, "waiting".into()));
+
+    let mut rt = start();
+    rt.state.root = dir.0.clone();
+    assert!(rt.state.receive(inbox::load_all(&dir.0)));
+    assert!(!rt.state.receive(inbox::load_all(&dir.0)));
+    settle(&mut rt);
+    click(&mut rt, "pr-acme/shop-7");
+    assert!(rt.presented("metric-0").is_some() && rt.presented("chart").is_none());
+
+    press(&mut rt, "a");
+    assert_eq!(dir.reply(), (0, "approved".into()));
+    press(&mut rt, "z");
+    assert_eq!(dir.reply().0, 2);
+
+    press(&mut rt, "r");
+    rt.state.note = TextEdit::new("Try 200 ms.");
+    click(&mut rt, "send");
+    assert_eq!(dir.reply(), (0, "changes\nTry 200 ms.".into()));
+    // Opening the app again remembers it.
+    let mut again = App::new();
+    again.root = dir.0.clone();
+    again.receive(inbox::load_all(&dir.0));
+    assert_eq!(again.status.last(), Some(&Status::Agent));
+    assert_eq!(again.asked.last().unwrap(), &["Try 200 ms."]);
+
+    dir.add(&["--metric", "Load,900,200,ms"]).unwrap();
+    assert_eq!(dir.reply().0, 2);
+    assert!(rt.state.receive(inbox::load_all(&dir.0)));
+    assert_eq!((rt.state.stories.len(), rt.state.status.last()), (1, Some(&Status::New)));
+}
+
+#[test]
+fn a_failed_save_keeps_the_pr_open() {
+    let dir = Dir::new("failed");
+    dir.add(&["--metric", "Load,900,300,ms"]).unwrap();
+    let mut s = App::new();
+    s.root = dir.0.clone();
+    s.receive(inbox::load_all(&dir.0));
+    s.open(PRS.len());
+    s.root = dir.0.join("gone");
+    s.merge();
+    assert_eq!(s.status[PRS.len()], Status::New);
+    assert!(s.problem.is_some());
+}
+
+#[test]
+fn wrong_input_is_refused_with_a_reason() {
+    let dir = Dir::new("wrong");
+    for (args, says) in [
+        (&["--before", "a.png"][..], "--after is missing"),
+        (&["--metric", "Load,fast"], "--metric takes"),
+        (&["--after", "x.png", "--mark", "1,2,3,label"], "--mark takes"),
+        (&["--after", "/no/such.png"], "can't read"),
+        (&["--after", "x.html", "--size", "9x9"], "--size takes"),
+        (&["--nope", "1"], "unknown option"),
+    ] {
+        let e = dir.add(args).unwrap_err();
+        assert!(e.contains(says), "{e}");
+    }
+    assert!(inbox::load_all(&dir.0).is_empty());
 }

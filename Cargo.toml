@@ -7,6 +7,8 @@ publish = false
 [dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "550ca642919196201365062962d9fa8fbc84b3e0" }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "550ca642919196201365062962d9fa8fbc84b3e0" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 # Keep dependencies fast in dev builds so animation can be judged without --release.
 [profile.dev.package."*"]

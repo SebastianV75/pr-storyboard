@@ -1,7 +1,12 @@
-//! Sample pull requests. Everything here is invented; reading real PRs is the next step.
+//! What the window shows, and sample pull requests. The samples are invented; real ones arrive
+//! through the inbox folder.
+
+use std::path::PathBuf;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Status {
+    /// Sent in with its evidence, and not looked at yet.
+    New,
     Decision,
     Ready,
     Agent,
@@ -16,11 +21,38 @@ pub enum Met {
     Extra,
 }
 
+/// What an outlined part of a capture shows.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Spot {
+    /// The finding it belongs to.
+    Finding(usize),
+    /// The change did what was asked.
+    Fine,
+    /// It changed, and nobody has judged it yet.
+    Changed,
+}
+
+/// The part of a capture worth looking at: `[x, y, w, h]` in capture units, and its label.
+pub struct Mark {
+    pub spot: Spot,
+    pub rect: [f32; 4],
+    pub label: &'static str,
+}
+
+/// Captures sent by an agent: where each image is, and its size.
+pub struct Shots {
+    /// Missing when the page is new.
+    pub before: Option<(PathBuf, [u32; 2])>,
+    pub after: (PathBuf, [u32; 2]),
+    pub marks: Vec<Mark>,
+}
+
+#[derive(Clone, Copy)]
 pub enum Capture {
     Invoices,
     DatePicker,
     Charts,
+    Shots(&'static Shots),
 }
 
 #[derive(Clone, Copy)]
@@ -51,6 +83,8 @@ pub struct Metric {
     pub unit: &'static str,
     /// The finding this number belongs to.
     pub finding: Option<usize>,
+    /// Higher is better, as with frames per second.
+    pub up: bool,
 }
 
 pub struct Perf {
@@ -80,6 +114,8 @@ pub struct Pr {
     pub repo: &'static str,
     pub agent: &'static str,
     pub age: &'static str,
+    /// When it arrived, in seconds since 1970. Samples have a fixed `age` instead.
+    pub added: Option<u64>,
     pub title: &'static str,
     /// The request in the person's own words; `false` marks the part that was not met.
     pub prompt: &'static [(&'static str, bool)],
@@ -95,6 +131,25 @@ pub struct Pr {
     pub notes: &'static [(usize, u32, usize)],
     pub nitpicks: u32,
     pub working_on: Option<&'static str>,
+    /// What the list says about it, when no one has reviewed it.
+    pub note: Option<&'static str>,
+}
+
+impl Pr {
+    /// Unique across repositories.
+    pub fn key(&self) -> String {
+        if self.added.is_some() { format!("{}-{}", self.repo, self.id) } else { self.id.to_string() }
+    }
+
+    pub fn age(&self) -> String {
+        let Some(added) = self.added else { return self.age.into() };
+        match crate::inbox::now().saturating_sub(added) / 60 {
+            0 => "now".into(),
+            m @ 1..60 => format!("{m}m"),
+            m @ 60..1440 => format!("{}h", m / 60),
+            m => format!("{}d", m / 1440),
+        }
+    }
 }
 
 pub const PRS: &[Pr] = &[
@@ -103,6 +158,7 @@ pub const PRS: &[Pr] = &[
         repo: "harbor-web",
         agent: "Claude Code",
         age: "12m",
+        added: None,
         title: "Add CSV export to invoices",
         prompt: &[
             ("Let customers export their invoices as CSV. ", true),
@@ -190,12 +246,14 @@ export async function exportInvoices(req: Request) {
         notes: &[(0, 12, 0), (1, 8, 1)],
         nitpicks: 19,
         working_on: None,
+        note: None,
     },
     Pr {
         id: 317,
         repo: "harbor-api",
         agent: "Codex",
         age: "34m",
+        added: None,
         title: "Move sessions to Redis",
         prompt: &[("Store sessions in Redis so the API stops querying Postgres on every request.", true)],
         findings: &[
@@ -243,12 +301,14 @@ export async function getSession(id: string) {
         notes: &[(0, 5, 0), (1, 1, 1)],
         nitpicks: 22,
         working_on: None,
+        note: None,
     },
     Pr {
         id: 320,
         repo: "harbor-api",
         agent: "Claude Code",
         age: "1h",
+        added: None,
         title: "Retry failed webhooks",
         prompt: &[
             ("Retry failed webhooks up to 5 times with increasing delays. ", true),
@@ -294,12 +354,14 @@ export async function send(event: Event, url: string, attempt = 0) {
         notes: &[(0, 9, 0)],
         nitpicks: 10,
         working_on: None,
+        note: None,
     },
     Pr {
         id: 491,
         repo: "harbor-web",
         agent: "Codex",
         age: "2h",
+        added: None,
         title: "Rewrite the empty projects page",
         prompt: &[("The empty projects page is a dead end. Explain what a project is and add a button to create one.", true)],
         findings: &[Finding {
@@ -335,12 +397,14 @@ export async function send(event: Event, url: string, attempt = 0) {
         notes: &[],
         nitpicks: 6,
         working_on: None,
+        note: None,
     },
     Pr {
         id: 322,
         repo: "harbor-api",
         agent: "Cursor",
         age: "3h",
+        added: None,
         title: "Speed up the invoice list",
         prompt: &[("The invoice list is slow for big accounts. Make it faster without changing the response.", true)],
         findings: &[],
@@ -361,12 +425,14 @@ export async function send(event: Event, url: string, attempt = 0) {
         notes: &[],
         nitpicks: 5,
         working_on: None,
+        note: None,
     },
     Pr {
         id: 488,
         repo: "harbor-web",
         agent: "Cursor",
         age: "26m",
+        added: None,
         title: "Fix date picker cut off on phones",
         prompt: &[("On phones the date picker goes off the right edge. Make it fit.", true)],
         findings: &[],
@@ -392,12 +458,14 @@ export async function send(event: Event, url: string, attempt = 0) {
         notes: &[],
         nitpicks: 6,
         working_on: None,
+        note: None,
     },
     Pr {
         id: 493,
         repo: "harbor-web",
         agent: "Claude Code",
         age: "4h",
+        added: None,
         title: "Upgrade the charts library",
         prompt: &[
             ("Upgrade the charts library to v5. ", true),
@@ -440,6 +508,7 @@ export async function send(event: Event, url: string, attempt = 0) {
         notes: &[(0, 2, 0)],
         nitpicks: 8,
         working_on: Some("Keep the old series colors."),
+        note: None,
     },
 ];
 
@@ -454,10 +523,10 @@ pub const INVOICES: Perf = Perf {
     budget: Some(200.0),
     source: "p95 in CI, 200 requests per size",
     metrics: &[
-        Metric { name: "Typical request", before: 410.0, after: 52.0, unit: "ms", finding: None },
-        Metric { name: "Slowest 5%", before: 840.0, after: 95.0, unit: "ms", finding: None },
-        Metric { name: "Rows read per request", before: 50_000.0, after: 50.0, unit: "", finding: None },
-        Metric { name: "Saving an invoice", before: 4.1, after: 4.6, unit: "ms", finding: None },
+        Metric { name: "Typical request", before: 410.0, after: 52.0, unit: "ms", finding: None, up: false },
+        Metric { name: "Slowest 5%", before: 840.0, after: 95.0, unit: "ms", finding: None, up: false },
+        Metric { name: "Rows read per request", before: 50_000.0, after: 50.0, unit: "", finding: None, up: false },
+        Metric { name: "Saving an invoice", before: 4.1, after: 4.6, unit: "ms", finding: None, up: false },
     ],
 };
 
@@ -472,9 +541,9 @@ pub const SESSIONS: Perf = Perf {
     budget: None,
     source: "p95 in staging, 60 s per step",
     metrics: &[
-        Metric { name: "Session check, slowest 5%", before: 71.0, after: 4.0, unit: "ms", finding: None },
-        Metric { name: "Postgres queries per request", before: 1.0, after: 0.0, unit: "", finding: None },
-        Metric { name: "People still signed in after deploy", before: 12_480.0, after: 0.0, unit: "", finding: Some(0) },
+        Metric { name: "Session check, slowest 5%", before: 71.0, after: 4.0, unit: "ms", finding: None, up: false },
+        Metric { name: "Postgres queries per request", before: 1.0, after: 0.0, unit: "", finding: None, up: false },
+        Metric { name: "People still signed in after deploy", before: 12_480.0, after: 0.0, unit: "", finding: Some(0), up: false },
     ],
 };
 
@@ -489,8 +558,8 @@ pub const CHARTS: Perf = Perf {
     budget: None,
     source: "median of 30 runs in CI",
     metrics: &[
-        Metric { name: "Draw 10k points", before: 171.0, after: 58.0, unit: "ms", finding: None },
-        Metric { name: "Reports bundle", before: 212.0, after: 264.0, unit: "kB", finding: Some(1) },
-        Metric { name: "Memory on the page", before: 48.0, after: 41.0, unit: "MB", finding: None },
+        Metric { name: "Draw 10k points", before: 171.0, after: 58.0, unit: "ms", finding: None, up: false },
+        Metric { name: "Reports bundle", before: 212.0, after: 264.0, unit: "kB", finding: Some(1), up: false },
+        Metric { name: "Memory on the page", before: 48.0, after: 41.0, unit: "MB", finding: None, up: false },
     ],
 };

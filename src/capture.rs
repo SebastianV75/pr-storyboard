@@ -1,29 +1,35 @@
-//! The sample app's screens, drawn at any scale. Real captures will be images; these stand in
-//! for them so the comparison can be judged with content in it.
+//! The sample app's screens, drawn at any scale. Captures sent by agents
+//! are images; these stand in for them in the sample pull requests.
 
-use crate::data::Capture;
+use crate::data::{Capture, Mark, Spot};
 use rune::tok::TextStyle;
-use rune::{Align, Color, El, el, text};
+use rune::{Align, Color, El, Image, el, text};
 
 pub const W: f32 = 880.0;
 pub const H: f32 = 420.0;
 
-/// The part of a capture worth looking at: `[x, y, w, h]` in capture units, and its label.
-pub struct Mark {
-    /// The finding it belongs to, or `None` where the change did what was asked.
-    pub finding: Option<usize>,
-    pub rect: [f32; 4],
-    pub label: &'static str,
+/// The size a capture is drawn at when nothing scales it.
+pub fn size(c: Capture) -> (f32, f32) {
+    let Capture::Shots(s) = c else { return (W, H) };
+    // A page that grew is still shown whole.
+    let [w, h] = s.before.as_ref().map_or(s.after.1, |b| [b.1[0].max(s.after.1[0]), b.1[1].max(s.after.1[1])]);
+    (w.max(1) as f32, h.max(1) as f32)
+}
+
+/// Whether there is a "before" to compare with.
+pub fn has_before(c: Capture) -> bool {
+    !matches!(c, Capture::Shots(s) if s.before.is_none())
 }
 
 pub fn marks(c: Capture) -> &'static [Mark] {
     match c {
         Capture::Invoices => &[
-            Mark { finding: Some(0), rect: [532.0, 362.0, 320.0, 48.0], label: "All 1,284 rows, not the 4 on screen" },
-            Mark { finding: Some(1), rect: [750.0, 22.0, 102.0, 34.0], label: "Nobody asked for this" },
+            Mark { spot: Spot::Finding(0), rect: [532.0, 362.0, 320.0, 48.0], label: "All 1,284 rows, not the 4 on screen" },
+            Mark { spot: Spot::Finding(1), rect: [750.0, 22.0, 102.0, 34.0], label: "Nobody asked for this" },
         ],
-        Capture::DatePicker => &[Mark { finding: None, rect: [300.0, 150.0, 280.0, 270.0], label: "Now fits the screen" }],
-        Capture::Charts => &[Mark { finding: Some(0), rect: [540.0, 24.0, 312.0, 30.0], label: "Different colors" }],
+        Capture::DatePicker => &[Mark { spot: Spot::Fine, rect: [300.0, 150.0, 280.0, 270.0], label: "Now fits the screen" }],
+        Capture::Charts => &[Mark { spot: Spot::Finding(0), rect: [540.0, 24.0, 312.0, 30.0], label: "Different colors" }],
+        Capture::Shots(s) => &s.marks,
     }
 }
 
@@ -70,13 +76,22 @@ impl Pen {
     }
 }
 
-pub fn draw(c: Capture, after: bool, s: f32) -> El {
-    let ground = if c == Capture::DatePicker { 0xdfe4e8 } else { 0xffffff };
+pub fn draw(shots: &[Option<Image>; 2], c: Capture, after: bool, s: f32) -> El {
+    if let Capture::Shots(p) = c {
+        let (w, h) = size(c);
+        let e = el().size(w * s, h * s).fill(Color::WHITE);
+        let side = if after { Some(&p.after) } else { p.before.as_ref() };
+        let (Some((_, [iw, ih])), Some(image)) = (side, &shots[after as usize]) else { return e };
+        let (iw, ih) = (*iw as f32 * s, *ih as f32 * s);
+        return e.child(el().size(iw, ih).pixels(image.pixels()));
+    }
+    let ground = if matches!(c, Capture::DatePicker) { 0xdfe4e8 } else { 0xffffff };
     let mut p = Pen { s, out: el().size(W * s, H * s).fill(Color::srgb(ground)) };
     match c {
         Capture::Invoices => invoices(&mut p, after),
         Capture::DatePicker => picker(&mut p, after),
         Capture::Charts => charts(&mut p, after),
+        Capture::Shots(_) => {}
     }
     p.out
 }

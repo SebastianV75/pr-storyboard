@@ -2,8 +2,8 @@
 //! findings pointed at where they happen.
 
 use crate::App;
-use crate::capture::{self, H, W};
-use crate::data::{Capture, Perf};
+use crate::capture;
+use crate::data::{Capture, Mark, Perf, Spot};
 use crate::theme::*;
 use crate::ui::*;
 use rune::tok::motion;
@@ -20,23 +20,42 @@ pub fn pin(t: &Theme, n: usize, on: bool) -> El {
 
 /// Outlines the marked part and says what about it, beside it. Without `labels` only the number
 /// stays, on the outline's corner, so a small capture isn't covered.
-fn callout(s: &App, m: &capture::Mark, k: f32, labels: bool) -> Vec<El> {
-    let [x, y, w, h] = m.rect.map(|v| v * k);
-    let on = m.finding.is_none_or(|i| s.focus == i);
-    let c = Color::srgb(if m.finding.is_some() { 0xcf3a31 } else { 0x1f7a4d });
-    let id = m.finding.map_or("ok".into(), |i| i.to_string());
+fn callout(s: &App, c: Capture, at: usize, m: &Mark, k: f32, labels: bool) -> Vec<El> {
+    let (cw, ch) = capture::size(c);
+    let (cw, ch) = (cw * k, ch * k);
+    let [mut x, mut y, mut w, mut h] = m.rect.map(|v| v * k);
+    if m.spot == Spot::Changed {
+        // Room for the outline, so it doesn't touch what it points at.
+        const AIR: f32 = 4.0;
+        let (right, bottom) = ((x + w + AIR).min(cw), (y + h + AIR).min(ch));
+        (x, y) = ((x - AIR).max(0.0), (y - AIR).max(0.0));
+        (w, h) = (right - x, bottom - y);
+    }
+    let finding = if let Spot::Finding(i) = m.spot { Some(i) } else { None };
+    let on = finding.is_none_or(|i| s.focus == i);
+    let c = Color::srgb(match m.spot {
+        Spot::Finding(_) => 0xcf3a31,
+        Spot::Fine => 0x1f7a4d,
+        Spot::Changed => 0x2864d8,
+    });
+    let id = finding.map_or(format!("spot-{at}"), |i| i.to_string());
     let mut out = vec![
         el().key(format!("mark-{id}"))
             .absolute(x, y)
             .size(w, h)
             .radius(7.0)
             .border(if on { 2.0 } else { 1.5 }, c)
-            .fill(c.alpha(if on && m.finding.is_some() { 0.10 } else { 0.0 }))
+            .fill(c.alpha(if on && finding.is_some() { 0.10 } else { 0.0 }))
             .motion(motion::SNAPPY),
     ];
-    let badge = el().size(18.0, 18.0).radius(9.0).center().fill(Color::WHITE).child(match m.finding {
-        Some(i) => text((i + 1).to_string()).font(SMALL_MEDIUM.lh(18.0)).color(c),
-        None => icon(CHECK, 16.0, c),
+    // Found by comparing: the outline already says everything there is to say.
+    if m.spot == Spot::Changed && m.label == "Changed" {
+        return out;
+    }
+    let badge = el().size(18.0, 18.0).radius(9.0).center().fill(Color::WHITE).child(match m.spot {
+        Spot::Finding(i) => text((i + 1).to_string()).font(SMALL_MEDIUM.lh(18.0)).color(c),
+        Spot::Fine => icon(CHECK, 16.0, c),
+        Spot::Changed => el().size(6.0, 6.0).radius(3.0).fill(c),
     });
     let mut chip = row()
         .key(format!("chip-{id}"))
@@ -47,19 +66,25 @@ fn callout(s: &App, m: &capture::Mark, k: f32, labels: bool) -> Vec<El> {
         .fill(c)
         .shadow(3.0, 10.0, Color::BLACK.alpha(0.18))
         .child(badge);
-    if let Some(i) = m.finding {
+    if let Some(i) = finding {
         chip = chip.role("button").on_press(move |s: &mut App| s.focus = i);
     }
     // The label sits under a mark near the top and above one near the bottom.
-    let near_top = m.rect[1] < 100.0;
+    let near_top = y < 40.0;
     if !labels {
-        out.push(chip.px(2.0).py(2.0).absolute((x + w - 8.0).min(W * k - 24.0), if near_top { y + h - 6.0 } else { y - 16.0 }));
+        out.push(chip.px(2.0).py(2.0).absolute((x + w - 8.0).min(cw - 24.0), if near_top { y + h - 6.0 } else { y - 16.0 }));
         return out;
     }
     let chip = chip.h(26.0).pl(4.0).pr(10.0).child(text(m.label).font(SMALL_MEDIUM).color(Color::WHITE).single_line());
-    let ly = if near_top { y + h + 7.0 } else { y - 33.0 };
+    let ly = if !near_top {
+        y - 33.0
+    } else if y + h + 33.0 <= ch {
+        y + h + 7.0
+    } else {
+        y + 7.0
+    };
     // Hold the chip inside the capture: marks in the right half hang from their right edge.
-    out.push(if m.rect[0] > W / 2.0 {
+    out.push(if x > cw / 2.0 {
         row().absolute(0.0, ly).w(x + w).justify_end().child(chip)
     } else {
         row().absolute(x, ly).child(chip)
@@ -68,10 +93,10 @@ fn callout(s: &App, m: &capture::Mark, k: f32, labels: bool) -> Vec<El> {
 }
 
 fn shot(s: &App, c: Capture, after: bool, k: f32, labels: bool) -> El {
-    let mut e = capture::draw(c, after, k);
+    let mut e = capture::draw(&s.shots, c, after, k);
     if after {
-        for m in capture::marks(c) {
-            e = e.children(callout(s, m, k, labels));
+        for (i, m) in capture::marks(c).iter().enumerate() {
+            e = e.children(callout(s, c, i, m, k, labels));
         }
     }
     e
@@ -84,24 +109,44 @@ fn tag(label: &str) -> El {
 }
 
 pub fn interface(s: &App, t: &Theme, c: Capture, w: f32) -> El {
+    let caption = match c {
+        Capture::Shots(p) if p.before.is_none() => "This page did not exist before.",
+        Capture::Shots(p) if p.marks.is_empty() => "Before and after look the same. The captures may not show the change.",
+        _ => return compare(s, t, c, w),
+    };
+    col().w(w).items_center().gap(10.0).child(compare(s, t, c, w)).child(text(caption).font(BODY).color(t.text_2))
+}
+
+fn compare(s: &App, t: &Theme, c: Capture, room: f32) -> El {
+    /// Tall captures are held to this, so the whole page is in view at once.
+    const TALLEST: f32 = 640.0;
+    let (cw, ch) = capture::size(c);
+    // Images are never blown up past their own pixels.
+    let most = if matches!(c, Capture::Shots(_)) { (TALLEST / ch).min(1.0) } else { f32::MAX };
+    let frame = |w: f32, h: f32, r: f32| el().absolute(0.0, 0.0).size(w, h).radius(r).border(1.0, t.line_strong);
+    if !capture::has_before(c) {
+        let k = (room / cw).min(most);
+        let (w, h) = (cw * k, ch * k);
+        return el().key("compare").size(w, h).clip_rounded(9.0).child(shot(s, c, true, k, true)).child(frame(w, h, 9.0));
+    }
     if s.side_by_side {
         let gap = 14.0;
-        let k = ((w - gap) / 2.0) / W;
+        let k = (((room - gap) / 2.0) / cw).min(most);
         let one = |after: bool| {
             col()
                 .gap(8.0)
                 .child(text(if after { "After" } else { "Before" }).font(SMALL_MEDIUM).color(t.text_2))
                 .child(
-                    el().size(W * k, H * k)
+                    el().size(cw * k, ch * k)
                         .clip_rounded(8.0)
                         .child(shot(s, c, after, k, false))
-                        .child(el().absolute(0.0, 0.0).size(W * k, H * k).radius(8.0).border(1.0, t.line_strong)),
+                        .child(frame(cw * k, ch * k, 8.0)),
                 )
         };
-        return row().key("sides").w(w).gap(gap).child(one(false)).child(one(true));
+        return row().key("sides").w(room).justify_center().gap(gap).child(one(false)).child(one(true));
     }
-    let k = w / W;
-    let h = H * k;
+    let k = (room / cw).min(most);
+    let (w, h) = (cw * k, ch * k);
     let x = (s.split * w).clamp(0.0, w);
     let edge = s.split <= 0.001 || s.split >= 0.999;
     let old = el()
@@ -143,7 +188,7 @@ pub fn interface(s: &App, t: &Theme, c: Capture, w: f32) -> El {
     if w - x > 80.0 {
         e = e.child(tag("After").key("tag-a").absolute(x + 10.0, h - 34.0));
     }
-    e.child(el().absolute(0.0, 0.0).size(w, h).radius(9.0).border(1.0, t.line_strong))
+    e.child(frame(w, h, 9.0))
 }
 
 pub fn no_capture(t: &Theme, file: &str) -> El {
@@ -202,7 +247,7 @@ pub fn performance(s: &App, t: &Theme, p: &'static Perf, w: f32) -> El {
         .w(w)
         .gap(14.0)
         .child(head)
-        .child(chart(s, t, p, w))
+        .children((p.xs.len() > 1).then(|| chart(s, t, p, w)))
         .child(metrics(s, t, p, w))
 }
 
@@ -285,7 +330,7 @@ fn metrics(s: &App, t: &Theme, p: &'static Perf, w: f32) -> El {
     for (i, m) in p.metrics.iter().enumerate() {
         let max = m.before.max(m.after).max(0.001);
         let flagged = m.finding.is_some();
-        let better = m.after < m.before && !flagged;
+        let better = if m.up { m.after > m.before } else { m.after < m.before } && !flagged;
         let tone = if flagged { t.red } else if better { t.green } else { t.text_2 };
         // Two thin bars on one scale: before above, after below.
         let bars = col()

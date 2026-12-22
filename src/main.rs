@@ -3,18 +3,25 @@
 #![forbid(unsafe_code)]
 
 mod capture;
+mod cli;
 mod data;
 mod evidence;
+mod inbox;
+mod shoot;
 mod theme;
 mod ui;
 mod view;
 
-use data::{Capture, Evidence, PRS, Pr, Status};
+use data::{Capture, Evidence, PRS, Pr, Spot, Status};
+use inbox::{Story, Verdict};
 use rune::tok::motion;
-use rune::{App as RuneApp, AppSpec, Key, KeyEvent, TextEdit, Tx};
+use rune::{App as RuneApp, AppSpec, Image, ImageCache, Key, KeyEvent, TextEdit, Tx, Waker};
 use rune_kit::Kit;
 use rune_kit::diff::{Annotation, DiffMode, DiffState, FileDiff, LineRef, Side};
 use std::cell::Cell;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, channel};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Filter {
@@ -23,6 +30,17 @@ pub enum Filter {
 }
 
 pub struct App {
+    /// The samples, then the stories agents sent.
+    pub prs: Vec<&'static Pr>,
+    pub stories: Vec<Story>,
+    /// The folder shared with agents.
+    pub root: PathBuf,
+    arrivals: Option<Receiver<Vec<Story>>>,
+    images: ImageCache,
+    /// The open PR's captures, before and after. Letting go of one frees it.
+    pub shots: [Option<Image>; 2],
+    /// Something that went wrong, said once.
+    pub problem: Option<String>,
     pub status: Vec<Status>,
     /// What was asked of the agent, per PR.
     pub asked: Vec<Vec<String>>,
@@ -63,6 +81,13 @@ impl App {
             })
             .collect();
         let mut s = App {
+            prs: PRS.iter().collect(),
+            stories: Vec::new(),
+            root: inbox::root(),
+            arrivals: None,
+            images: ImageCache::new(Arc::new(|| {})),
+            shots: [None, None],
+            problem: None,
             status,
             asked: PRS.iter().map(|p| p.working_on.iter().map(|w| w.to_string()).collect()).collect(),
             filter: Filter::All,
@@ -89,7 +114,7 @@ impl App {
     }
 
     pub fn pr(&self) -> &'static Pr {
-        &PRS[self.sel]
+        self.prs[self.sel]
     }
 
     pub fn evidence(&self) -> Evidence {
@@ -98,11 +123,11 @@ impl App {
 
     /// The PRs in view, grouped the way the list shows them.
     pub fn visible(&self) -> Vec<usize> {
-        [Status::Decision, Status::Ready, Status::Agent]
+        [Status::New, Status::Decision, Status::Ready, Status::Agent]
             .into_iter()
             .filter(|g| self.filter == Filter::All || self.filter == Filter::Only(*g))
-            .flat_map(|g| (0..PRS.len()).filter(move |&i| self.status[i] == g))
-            .filter(|&i| self.repo.is_none_or(|r| PRS[i].repo == r))
+            .flat_map(|g| (0..self.prs.len()).filter(move |&i| self.status[i] == g))
+            .filter(|&i| self.repo.is_none_or(|r| self.prs[i].repo == r))
             .collect()
     }
 
@@ -110,19 +135,109 @@ impl App {
         self.status.iter().filter(|&&s| s != Status::Merged && st.is_none_or(|w| w == s)).count()
     }
 
+    pub fn repos(&self) -> Vec<&'static str> {
+        let mut v = Vec::new();
+        for p in &self.prs {
+            if !v.contains(&p.repo) {
+                v.push(p.repo);
+            }
+        }
+        v
+    }
+
+    /// Takes in what the shared folder holds now. Returns whether anything changed.
+    pub fn receive(&mut self, now: Vec<Story>) -> bool {
+        let mut changed = false;
+        for i in 0..self.stories.len() {
+            let old = &self.stories[i];
+            let at = PRS.len() + i;
+            if old.revision > 0 && !now.iter().any(|n| (n.pr, &n.repo) == (old.pr, &old.repo)) {
+                // Its folder is gone. Revision 0 lets it come back later.
+                self.stories[i].revision = 0;
+                self.status[at] = Status::Merged;
+                self.undo.take_if(|u| u.0 == at);
+                changed = true;
+            }
+        }
+        for n in now {
+            let known = self.stories.iter().position(|o| (o.pr, &o.repo) == (n.pr, &n.repo));
+            if known.is_some_and(|i| self.stories[i] == n) {
+                continue;
+            }
+            changed = true;
+            let pr = n.to_pr(&self.root);
+            let (status, asked) = match n.decision(&self.root) {
+                None => (Status::New, Vec::new()),
+                Some(d) if d.verdict == Verdict::Approved => (Status::Merged, Vec::new()),
+                Some(d) => (Status::Agent, d.requests),
+            };
+            if let Some(i) = known {
+                let at = PRS.len() + i;
+                self.stories[i] = n;
+                self.prs[at] = pr;
+                self.status[at] = status;
+                self.asked[at] = asked;
+                self.undo.take_if(|u| u.0 == at);
+                if self.sel == at {
+                    // A note being written stays.
+                    self.load_shots();
+                    self.show(0);
+                }
+            } else {
+                self.stories.push(n);
+                self.prs.push(pr);
+                self.status.push(status);
+                self.asked.push(asked);
+                self.diffs.push(diff_of(pr));
+            }
+        }
+        if changed {
+            self.settle_selection();
+        }
+        changed
+    }
+
+    /// Writes the answer where the agent reads it. Samples have nowhere to write it.
+    fn record(&mut self, i: usize, answer: Option<(Verdict, Vec<String>)>) -> bool {
+        let Some(story) = i.checked_sub(PRS.len()).map(|n| &self.stories[n]) else { return true };
+        let done = story.decide(&self.root, answer);
+        self.problem = done.as_ref().err().map(|e| format!("Your answer was not saved: {e}"));
+        done.is_ok()
+    }
+
     pub fn open(&mut self, i: usize) {
         self.sel = i;
+        self.load_shots();
         self.focus = 0;
         self.show(0);
         self.composing = false;
         self.confirming = false;
     }
 
+    fn load_shots(&mut self) {
+        let shots = self.pr().evidence.iter().find_map(|e| match e {
+            Evidence::Interface(Capture::Shots(s)) => Some(*s),
+            _ => None,
+        });
+        let load = |(path, size): &(PathBuf, [u32; 2])| self.images.file(path, size[0].max(size[1]) as f32, 1.0);
+        self.shots = shots.map_or([None, None], |s| [s.before.as_ref().map(load), Some(load(&s.after))]);
+    }
+
     pub fn show(&mut self, tab: usize) {
         self.tab = tab;
         self.hover = None;
         self.split = 0.5;
-        self.side_by_side = matches!(self.evidence(), Evidence::Interface(Capture::DatePicker));
+        if let Evidence::Interface(c @ Capture::Shots(_)) = self.evidence() {
+            // Every change starts uncovered; dragging right brings the old page back over it.
+            let first = capture::marks(c).iter().map(|m| m.rect[0]).fold(f32::MAX, f32::min);
+            self.split = self.split.min((first / capture::size(c).0 - 0.03).max(0.0));
+        }
+        self.side_by_side = match self.evidence() {
+            Evidence::Interface(Capture::DatePicker) => true,
+            // Portrait captures fit next to each other.
+            Evidence::Interface(c) => capture::size(c).0 < capture::size(c).1,
+            _ => false,
+        };
     }
 
     /// Points at a finding, opening the evidence that shows it.
@@ -134,9 +249,9 @@ impl App {
         self.focus = f;
         // Uncover the spot if the "before" side is over it.
         if let Evidence::Interface(c) = self.evidence()
-            && let Some(m) = capture::marks(c).iter().find(|m| m.finding == Some(f))
+            && let Some(m) = capture::marks(c).iter().find(|m| m.spot == Spot::Finding(f))
         {
-            self.split = self.split.min((m.rect[0] / capture::W - 0.04).max(0.0));
+            self.split = self.split.min((m.rect[0] / capture::size(c).0 - 0.04).max(0.0));
         }
     }
 
@@ -185,7 +300,7 @@ impl App {
     }
 
     pub fn merge(&mut self) {
-        if !matches!(self.status[self.sel], Status::Decision | Status::Ready) {
+        if !matches!(self.status[self.sel], Status::New | Status::Decision | Status::Ready) {
             return;
         }
         if self.status[self.sel] == Status::Decision && !self.confirming {
@@ -193,11 +308,14 @@ impl App {
             self.composing = false;
             return;
         }
-        self.leave_with(Status::Merged, format!("Merged #{}", self.pr().id));
+        if self.record(self.sel, Some((Verdict::Approved, Vec::new()))) {
+            let did = if self.status[self.sel] == Status::New { "Approved" } else { "Merged" };
+            self.leave_with(Status::Merged, format!("{did} #{}", self.pr().id));
+        }
     }
 
     pub fn compose(&mut self, tx: &mut Tx) {
-        if !matches!(self.status[self.sel], Status::Decision | Status::Ready) {
+        if !matches!(self.status[self.sel], Status::New | Status::Decision | Status::Ready) {
             return;
         }
         self.composing = true;
@@ -222,12 +340,20 @@ impl App {
         if !note.is_empty() {
             said.push(note);
         }
+        if !self.record(self.sel, Some((Verdict::Changes, said.clone()))) {
+            return;
+        }
         self.asked[self.sel] = said;
-        self.leave_with(Status::Agent, format!("Sent to {}", pr.agent));
+        let to = if pr.added.is_some() { "Ready for" } else { "Sent to" };
+        self.leave_with(Status::Agent, format!("{to} {}", pr.agent));
     }
 
     pub fn undo(&mut self) {
-        if let Some((i, st, _)) = self.undo.take() {
+        if let Some((i, st, said)) = self.undo.take() {
+            if !self.record(i, None) {
+                self.undo = Some((i, st, said));
+                return;
+            }
             if self.status[i] == Status::Agent {
                 self.asked[i].clear();
             }
@@ -245,7 +371,7 @@ impl App {
     }
 
     fn flip(&mut self) {
-        if matches!(self.evidence(), Evidence::Interface(_)) {
+        if matches!(self.evidence(), Evidence::Interface(c) if capture::has_before(c)) {
             self.side_by_side = false;
             self.split = if self.split < 0.5 { 1.0 } else { 0.0 };
         }
@@ -268,7 +394,8 @@ fn diff_of(p: &Pr) -> DiffState {
 
 fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.key == Key::Escape {
-        let had = s.composing || s.confirming || s.undo.is_some();
+        let had = s.composing || s.confirming || s.undo.is_some() || s.problem.is_some();
+        s.problem = None;
         if s.composing || s.confirming {
             s.composing = false;
             s.confirming = false;
@@ -289,7 +416,8 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             "k" => s.step(-1),
             "b" => s.flip(),
             "s" => s.side_by_side = !s.side_by_side,
-            "m" => s.merge(),
+            "a" if s.status[s.sel] == Status::New => s.merge(),
+            "m" if s.status[s.sel] != Status::New => s.merge(),
             "r" => s.compose(tx),
             "z" => s.undo(),
             "[" => s.toggle_sidebar(),
@@ -312,7 +440,49 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
+/// Opens on what agents already sent, then listens for more.
+fn setup(s: &mut App, wake: Waker) {
+    s.images = ImageCache::new(wake.clone());
+    let fresh = s.stories.is_empty();
+    s.receive(inbox::load_all(&s.root));
+    if fresh
+        && s.count(Some(Status::New)) > 0
+        && let Some(&first) = s.visible().first()
+    {
+        s.open(first);
+    }
+    let (tx, rx) = channel();
+    s.arrivals = Some(rx);
+    inbox::watch(s.root.clone(), move |v| {
+        let sent = tx.send(v).is_ok();
+        wake();
+        sent
+    });
+}
+
+fn poll(s: &mut App, _: f64, _: &mut Tx) -> bool {
+    match s.arrivals.as_ref().and_then(|r| r.try_iter().last()) {
+        Some(v) => s.receive(v),
+        None => false,
+    }
+}
+
+/// For pictures: opens a story without waiting for the folder to be read.
+fn story(s: &mut App, n: usize) {
+    s.receive(inbox::load_all(&s.root));
+    if PRS.len() + n < s.prs.len() {
+        s.open(PRS.len() + n);
+        for i in s.shots.iter().flatten() {
+            let _ = i.wait();
+        }
+    }
+}
+
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(code) = cli::run(&args) {
+        std::process::exit(code);
+    }
     let spec = AppSpec {
         min_size: Some((960.0, 600.0)),
         fonts: &[
@@ -322,7 +492,18 @@ fn main() {
         ],
         families: ("Inter", "IBM Plex Mono"),
         on_key: Some(on_key),
+        setup: Some(setup),
+        poll: Some(poll),
         scenes: &[
+            // The nth story in the inbox folder.
+            ("story-1", |s| story(s, 0)),
+            ("story-2", |s| story(s, 1)),
+            ("story-3", |s| story(s, 2)),
+            ("story-4", |s| story(s, 3)),
+            ("story-3-speed", |s| {
+                story(s, 2);
+                s.show(1);
+            }),
             ("sides", |s| s.side_by_side = true),
             ("code", |s| s.show(1)),
             ("sessions", |s| s.open(1)),
