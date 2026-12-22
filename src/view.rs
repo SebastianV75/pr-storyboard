@@ -742,7 +742,7 @@ fn composer(s: &App, t: &Theme, k: &Kit, w: f32) -> El {
                 .child(text(f.request).font(BODY).color(if on { t.text } else { t.text_3 }).wrap().shrink()),
         );
     }
-    let send = button(t, "send", "Send", Some("Ctrl ↵"), true);
+    let send = button(t, "send", "Send", Some(if cfg!(target_os = "macos") { "⌘ ↵" } else { "Ctrl ↵" }), true);
     let send = if s.can_send() { send.on_press(send_it) } else { send.disabled(true).opacity(0.4) };
     let field = TextArea::new(&s.note)
         .plain()

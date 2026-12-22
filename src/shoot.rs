@@ -8,7 +8,17 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
+#[cfg(not(target_os = "macos"))]
 const BROWSERS: &[&str] = &["chromium", "chromium-browser", "google-chrome-stable", "google-chrome", "brave", "microsoft-edge-stable"];
+/// macOS apps are not on `PATH`, so they are started from where they get installed.
+#[cfg(target_os = "macos")]
+const BROWSERS: &[&str] = &[
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+    "chromium",
+];
 const LIMIT: Duration = Duration::from_secs(45);
 /// Pages are captured at twice their size so they stay sharp.
 pub const SCALE: f32 = 2.0;

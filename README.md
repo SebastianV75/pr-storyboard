@@ -20,7 +20,7 @@ It needs Rust 1.99.1, which `rustup` installs from `rust-toolchain.toml`. The fi
 | `s` | Slider or side by side |
 | `1` `2` `3` | Switch evidence: interface, performance, behavior, code |
 | `r` | Request changes, prefilled with the findings |
-| `Ctrl` + `Enter` | Send the request |
+| `Ctrl` + `Enter` (`⌘` + `Enter` on macOS) | Send the request |
 | `a` | Approve a PR an agent sent |
 | `m` | Merge a sample PR (asks first if there are findings) |
 | `z` | Undo the last merge or request |
