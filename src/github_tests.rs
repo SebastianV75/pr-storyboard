@@ -472,6 +472,62 @@ fn asking_again_reads_github_at_once_and_says_how_it_went() {
 }
 
 #[test]
+fn asking_again_about_one_pull_request_answers_too() {
+    let fake = Fake::new("again-one");
+    fake.set("check-runs.json", "not json");
+    let bin = fake.0.join("gh");
+    let mut s = fake.app();
+    s.github.line = Some(watch(&fake.0, move || Some(Gh::at(bin.clone())), Arc::new(|| {})));
+    let mut rt = window(s, (1440.0, 900.0));
+    let wait = |rt: &mut Rt, done: &dyn Fn(&App) -> bool| {
+        for _ in 0..400 {
+            settled(rt);
+            if done(&rt.state) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("no answer");
+    };
+    let failed = |s: &App| s.github.details.get(&s.sel).is_some_and(|d| d.trouble.is_some());
+    wait(&mut rt, &failed);
+    rt.update(|s, _| s.try_again());
+    assert!(rt.state.trying());
+    wait(&mut rt, &|s| !s.trying());
+    assert!(rt.state.news.as_deref().is_some_and(|n| n.starts_with("Tried again. ")), "{:?}", rt.state.news);
+    assert!(failed(&rt.state));
+
+    // GitHub's limit: nothing is read until then, so it says so instead of trying forever.
+    rt.update(|s, _| {
+        s.hear(News::Trouble(Trouble::Limited(now() + 600)));
+        s.news = None;
+        s.try_again();
+    });
+    assert_eq!((rt.state.trying(), rt.state.news.clone()), (false, Some(Trouble::Limited(now() + 600).say())));
+}
+
+#[test]
+fn the_empty_page_fits_whoever_it_is_for() {
+    let fake = Fake::new("long-login");
+    let mut s = fake.app();
+    s.hear(News::Inbox(Inbox { login: "a-very-long-company-name-robot-account".into(), ..Inbox::default() }));
+    let rt = window(s, (960.0, 600.0));
+    let [x, _, w, h] = rt.presented("empty-said").unwrap().0;
+    assert!(x > 260.0 && x + w <= 960.0 - 24.0 && h > 30.0, "{x} {w} {h}");
+}
+
+#[test]
+fn the_examples_give_way_to_evidence_from_an_agent() {
+    let fake = Fake::new("examples-evidence");
+    let mut s = fake.app();
+    s.hear(News::Inbox(Inbox { login: "me".into(), ..Inbox::default() }));
+    s.examples(true);
+    crate::cli::add(&["--repo", "acme/shop", "--pr", "9", "--title", "Move it", "--ask", "Move it"].map(str::to_owned), &fake.0).unwrap();
+    s.receive(crate::inbox::load_all(&fake.0));
+    assert_eq!((s.samples, s.count(None), s.pr().id), (false, 1, 9));
+}
+
+#[test]
 fn asking_again_waits_for_the_limit_of_github() {
     let mut p = Pace { tried: 1000, until: Some(1500), ..Pace::default() };
     p.hear(Look::Again);

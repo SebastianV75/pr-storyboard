@@ -80,6 +80,8 @@ pub struct Github {
     pub trouble: Option<Trouble>,
     /// The person asked to read it again, and there is no answer yet.
     pub trying: bool,
+    /// The same, for a PR that could not be read: the list answers first.
+    trying_pull: Option<usize>,
     /// The person asked for the samples, having nothing of their own.
     pub examples: bool,
     /// What only an open PR needs, for each one opened. The code is in `App::diffs`.
@@ -547,6 +549,10 @@ impl App {
                 self.add(pr, status, asked);
             }
         }
+        if self.github.examples && self.stories.iter().any(|s| s.revision > 0) {
+            // As when a pull request comes from GitHub: there is something real to look at.
+            self.examples(false);
+        }
         if changed {
             self.check_orders();
             self.age_due = 0;
@@ -851,14 +857,32 @@ impl App {
 
     /// Reads GitHub now, because the person asked.
     pub fn try_again(&mut self) {
+        if self.trying() {
+            return;
+        }
+        if let Some(limited @ Trouble::Limited(_)) = &self.github.trouble {
+            // Nothing is read until then, so there would be no answer.
+            self.news = Some(limited.say());
+            return;
+        }
         let Some(line) = &self.github.line else { return };
         self.github.trying = line.look.send(Look::Again).is_ok();
+        self.github.trying_pull = self.github.details.get(&self.sel).is_some_and(|d| d.trouble.is_some()).then_some(self.sel);
         self.github.version += 1;
+    }
+
+    /// The person asked to read GitHub again, and what they are looking at has no answer yet.
+    pub fn trying(&self) -> bool {
+        self.github.trying || self.github.trying_pull == Some(self.sel)
     }
 
     /// The samples, for someone who has nothing of their own to look at yet.
     pub fn examples(&mut self, on: bool) {
         self.github.examples = on;
+        if on {
+            // They are from repositories of their own.
+            self.repo = None;
+        }
         self.show_samples(on);
         self.settle_selection();
     }
@@ -881,7 +905,7 @@ impl App {
             News::Trouble(t) => {
                 self.github.connecting = false;
                 // The same words as before would look as if nothing had been tried.
-                if std::mem::take(&mut self.github.trying) {
+                if std::mem::take(&mut self.github.trying) | self.github.trying_pull.take().is_some() {
                     self.news = Some(format!("Tried again. {}", t.say()));
                 }
                 self.github.trouble = Some(t);
@@ -897,7 +921,11 @@ impl App {
             News::Pull { pull, detail, trouble } => {
                 let Some(at) = (0..self.prs.len()).find(|&at| self.on_github(at).is_some_and(|g| g.same(&pull))) else { return false };
                 let d = self.github.details.entry(at).or_default();
-                let same = d.trouble == trouble && detail.is_none();
+                let asked = self.github.trying_pull.take_if(|p| *p == at).is_some();
+                if let Some(t) = trouble.as_ref().filter(|_| asked && at == self.sel) {
+                    self.news = Some(format!("Tried again. {}", t.say()));
+                }
+                let same = !asked && d.trouble == trouble && detail.is_none();
                 d.trouble = trouble;
                 if let Some(new) = detail {
                     (d.checks, d.checked, d.notes) = (new.checks, new.checked, new.notes);
@@ -919,7 +947,7 @@ impl App {
         self.github.connecting = false;
         self.github.trouble = None;
         if std::mem::take(&mut self.github.trying) && now.pulls.is_empty() {
-            self.news = Some("Still nothing for you on GitHub".into());
+            self.news = Some(now.refused.as_ref().map_or("Still nothing for you on GitHub".into(), |r| format!("Tried again. GitHub left some out: {r}")));
         }
         let read = (self.sel, self.listed());
         self.github.examples &= now.pulls.is_empty();
