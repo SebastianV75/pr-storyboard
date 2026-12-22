@@ -24,6 +24,8 @@ use std::time::{Duration, SystemTime};
 const IDLE: Duration = Duration::from_secs(30);
 /// How long the first line may take.
 const FIRST: Duration = Duration::from_secs(10);
+/// How long a window may take to read the last things it is told.
+const LAST: Duration = Duration::from_secs(3);
 /// More windows than anybody has.
 const WINDOWS: usize = 32;
 /// What may wait for a window that doesn't read. It is let go of after that, and connects again.
@@ -96,6 +98,8 @@ struct Waiting {
     size: usize,
     /// The one asked for last goes first: it is the one on screen.
     shots: Vec<Name>,
+    /// It ends once what was said to it is written.
+    last: bool,
     over: bool,
 }
 
@@ -124,13 +128,19 @@ impl Out {
         let _ = self.stream.shutdown(Shutdown::Both);
     }
 
+    /// Says what is left to say, and ends.
+    fn finish(&self) {
+        lock(&self.line).last = true;
+        self.bell.notify_one();
+    }
+
     /// Writes until the connection ends. Between two pieces of a capture goes everything else.
     fn write(&self, root: &Path) -> io::Result<()> {
         let mut to = &self.stream;
         let mut shot: Option<(Name, File, u64)> = None;
         loop {
             let mut l = lock(&self.line);
-            while !l.over && l.said.is_empty() && l.shots.is_empty() && shot.is_none() {
+            while !l.over && !l.last && l.said.is_empty() && l.shots.is_empty() && shot.is_none() {
                 l = self.bell.wait(l).unwrap_or_else(PoisonError::into_inner);
             }
             if l.over {
@@ -141,6 +151,9 @@ impl Out {
                 drop(l);
                 to.write_all(&f)?;
                 continue;
+            }
+            if l.last {
+                return Ok(());
             }
             let Some((name, file, left)) = &mut shot else {
                 let Some(name) = l.shots.pop() else { continue };
@@ -529,6 +542,11 @@ impl Service {
                 }
             }
             st.closing = true;
+            for w in &st.windows {
+                w.out.finish();
+            }
+            // They should hear what came of the last thing sent. One that doesn't read is told by the next service.
+            let (st, _) = self.bell.wait_timeout_while(st, LAST, |st| !st.windows.is_empty()).unwrap_or_else(PoisonError::into_inner);
             for w in &st.windows {
                 w.out.end();
             }
