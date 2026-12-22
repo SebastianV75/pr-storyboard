@@ -33,13 +33,13 @@ Two optional variables, read when building:
 
 ## When a release is out
 
-In `src/config.ts`, change `release` from `null` to `{ version: "0.1.0" }`. The buttons then download the files that `scripts/package.sh` builds. Check both links before deploying.
+In `src/config.ts`, change `release` from `null` to `{ version: "0.1.0" }`. The main button then leads to the downloads in the install section, which are the files that `scripts/package.sh` builds. Check both links before deploying.
 
 ## Where things are
 
 - `src/pages/index.astro`: the page and its words. What it says works should match [What works today](../README.md#what-works-today).
 - `src/components/demo.tsx`: the demo. Its pull request is the app's first sample: the words are in `src/lib/sample.ts` (from the app's `src/data.rs`) and `capture.tsx` draws its page with the coordinates of the app's `src/capture.rs`.
 - `src/styles/global.css`: the colors in [docs/DESIGN.md](../docs/DESIGN.md).
-- `src/assets/fonts/`: the app's Inter and IBM Plex Mono, cut down to the characters the page uses. A character outside that set falls back to a system font.
+- `src/assets/fonts/`: the app's Inter, cut down to the characters the page uses, and IBM's own Latin file of Plex Mono, whose license reserves the name for unmodified files. Other characters fall back to a system font.
 - `src/assets/shots/`: `docs/images/agent-*.webp`, resized.
 - `public/og.png`: made from the page with `npm run og`, after a build.

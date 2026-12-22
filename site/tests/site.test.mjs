@@ -92,6 +92,41 @@ describe("site", { concurrency: 4 }, () => {
     });
   });
 
+  test("the ends of the seam keep everything in place and in view", async () => {
+    await visit({}, async (page) => {
+      const stage = page.locator("[data-stage]");
+      for (const [end, name] of [
+        ["End", "After"],
+        ["Home", "Before"],
+      ]) {
+        await page.locator("input[type=range]").focus();
+        await page.keyboard.press(end);
+        await tabTo(page, name);
+        assert.equal(await stage.evaluate((e) => e.scrollLeft), 0);
+        const [box, tag] = [await stage.boundingBox(), await page.locator(":focus").boundingBox()];
+        assert.ok(tag.x >= box.x && tag.x + tag.width <= box.x + box.width, `${name} is in view`);
+      }
+    });
+  });
+
+  test("shortcuts work after dragging, and a held key counts once", async () => {
+    await visit({ viewport: { width: 1440, height: 1200 } }, async (page) => {
+      const box = await page.getByText("Nobody asked for this").first().boundingBox();
+      await page.mouse.move(box.x + 60, box.y + 8);
+      await page.mouse.down();
+      await page.mouse.move(box.x - 200, box.y + 200, { steps: 4 });
+      await page.mouse.up();
+      assert.equal(await page.evaluate(() => getSelection().toString()), "");
+      await page.keyboard.down("r");
+      await page.waitForFunction(() => document.activeElement?.tagName === "TEXTAREA");
+      await page.keyboard.down("r");
+      await page.keyboard.down("r");
+      await page.keyboard.up("r");
+      await page.keyboard.type("rr");
+      assert.equal(await page.locator("textarea").inputValue(), "rr");
+    });
+  });
+
   test("the seam follows the mouse", async () => {
     await visit({ viewport: { width: 1440, height: 1200 } }, async (page) => {
       const box = await page.locator("[data-stage]").boundingBox();

@@ -1,5 +1,6 @@
 // Draws public/og.png from the built page, so the preview always matches the site.
 // npm run build && npm run og && npm run build
+import { fileURLToPath } from "node:url";
 import { open } from "../tests/browser.mjs";
 
 const { page, close } = await open({
@@ -12,5 +13,5 @@ await page.addStyleTag({
     [data-hero] > div:nth-child(2) { padding-bottom: 44px }`,
 });
 await page.waitForTimeout(200);
-await page.screenshot({ path: new URL("../public/og.png", import.meta.url).pathname });
+await page.screenshot({ path: fileURLToPath(new URL("../public/og.png", import.meta.url)) });
 await close();

@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 
 // Serves the built site and opens it. CHROME takes the path of the browser if it isn't in the
@@ -13,7 +14,7 @@ const chrome = [
 
 export async function serve() {
   const server = spawn(process.execPath, ["node_modules/astro/bin/astro.mjs", "preview", "--port", "0"], {
-    cwd: new URL("..", import.meta.url).pathname,
+    cwd: fileURLToPath(new URL("..", import.meta.url)),
     env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0" },
   });
   const url = await new Promise((ok, fail) => {

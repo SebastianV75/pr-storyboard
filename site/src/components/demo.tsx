@@ -31,6 +31,8 @@ export function Demo() {
   const ask = useRef<HTMLButtonElement>(null);
   const answer = useRef<HTMLDivElement>(null);
   const split = useRef(START);
+  /** The shortcut that ran last, to tell when it is only being held. */
+  const held = useRef("");
   const moving = useRef(0);
   /** Where a finger landed, until it moves sideways. */
   const touch = useRef<[number, number] | null>(null);
@@ -121,6 +123,10 @@ export function Demo() {
   ];
 
   function onKeyDown(e: TargetedKeyboardEvent<HTMLDivElement>) {
+    if (e.isComposing) return;
+    // A key held down counts once: the `r` that opens the request must not end up written in it.
+    if (e.repeat && held.current === e.key) return e.preventDefault();
+    held.current = "";
     if (step === "compose") {
       if (e.key === "Escape") review();
       else if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && requests.length) decide("changes");
@@ -128,7 +134,7 @@ export function Demo() {
       e.preventDefault();
       return;
     }
-    if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
     const open = step === "review";
     const key = e.key.toLowerCase();
     if (key === "b") flip();
@@ -137,6 +143,7 @@ export function Demo() {
     else if (key === "a" && open) decide("approved");
     else if (key === "z" && !open) undo();
     else return;
+    held.current = e.key;
     e.preventDefault();
   }
 
@@ -155,15 +162,18 @@ export function Demo() {
       <div
         ref={stage}
         data-stage
-        className="relative h-101 cursor-ew-resize touch-pan-y overflow-hidden rounded-xl bg-white sm:aspect-[880/420] sm:h-auto"
+        className="relative h-101 cursor-ew-resize touch-pan-y overflow-clip select-none rounded-xl bg-white sm:aspect-[880/420] sm:h-auto"
         onPointerDown={(e) => {
           if (e.button !== 0 || (e.target as Element).closest("button")) return;
           settle();
+          // So the shortcuts work after dragging too.
+          range.current?.focus({ preventScroll: true });
           e.currentTarget.setPointerCapture(e.pointerId);
           // On touch, wait for a sideways move: the first contact may be the start of a scroll.
           touch.current = e.pointerType === "touch" ? [e.clientX, e.clientY] : null;
           if (!touch.current) drag(e);
         }}
+        onMouseDown={(e) => (e.target as Element).closest("button") || e.preventDefault()}
         onPointerMove={(e) => {
           if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
           if (touch.current) {
@@ -208,7 +218,7 @@ export function Demo() {
           }}
         />
         <div
-          className="pointer-events-none absolute inset-y-0 left-(--split) w-[3px] -translate-x-1/2 bg-seam peer-focus-visible:[&>span]:ring-[3px]"
+          className="pointer-events-none absolute inset-y-0 left-(--split) w-[3px] -translate-x-1/2 bg-seam forced-color-adjust-none peer-focus-visible:[&>span]:ring-[3px]"
           aria-hidden="true"
         >
           <span className="absolute top-1/2 left-1/2 grid size-10 -translate-1/2 place-items-center rounded-full bg-seam text-[#171817] ring-blue-700 ring-offset-2 ring-offset-white">
@@ -324,7 +334,7 @@ export function Demo() {
                     Cancel <Key>Esc</Key>
                   </Button>
                   <Button type="submit" size="lg" disabled={!requests.length}>
-                    Send <Key>Ctrl ↵</Key>
+                    Send <Key>Ctrl Enter</Key>
                   </Button>
                 </div>
               </form>
@@ -335,6 +345,7 @@ export function Demo() {
                 ref={answer}
                 tabIndex={-1}
                 className="rounded-lg outline-none"
+                role="group"
                 aria-label="What the agent reads"
               >
                 <p className="text-sm text-soft">
@@ -440,14 +451,17 @@ function Mark({ n, on }: { n: number; on: boolean }) {
 function Tag({ side, onClick }: { side: "before" | "after"; onClick: () => void }) {
   const before = side === "before";
   return (
-    // Held to the seam, and cut by the stage when there is no room left on that side.
+    // Held to the seam, and cut by the stage when there is no room left on that side. With the
+    // keyboard on it, it comes back into view.
     <button
       type="button"
       onClick={onClick}
       aria-label={before ? "Show all of before" : "Show all of after"}
       className={cn(
-        "absolute bottom-3 left-(--split) flex h-7 cursor-pointer items-center rounded-md bg-[#2c2c2a] px-2.5 text-xs font-medium text-white outline-none hover:bg-[#171817] focus-visible:ring-3 focus-visible:ring-blue-700",
-        before ? "-translate-x-[calc(100%+12px)]" : "translate-x-3",
+        "absolute bottom-3 left-(--split) flex h-7 cursor-pointer items-center rounded-md bg-[#2c2c2a] px-2.5 text-xs font-medium text-white outline-none hover:bg-[#171817] focus-visible:z-10 focus-visible:ring-3 focus-visible:ring-blue-700",
+        before
+          ? "-translate-x-[calc(100%+12px)] focus-visible:left-[max(var(--split),84px)]"
+          : "translate-x-3 focus-visible:left-[min(var(--split),calc(100%-76px))]",
       )}
     >
       {before ? "Before" : "After"}
