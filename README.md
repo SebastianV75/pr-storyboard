@@ -106,12 +106,10 @@ twoup
 twoup guide >> AGENTS.md   # or CLAUDE.md
 ```
 
-**2. It sends its work.** The agent runs this when it opens or updates a PR:
+**2. It sends its work.** The agent runs this on the branch of the PR, when it opens or updates it:
 
 ```sh
-twoup add --repo harbor-web --pr 512 \
-  --title "Show the total on the pay button" \
-  --ask "Show the final total before people pay." --agent "Claude Code" \
+twoup add --ask "Show the final total before people pay." \
   --before http://localhost:3000/cart --after http://localhost:3001/cart \
   --metric "Page load,840,310,ms"
 ```
@@ -126,14 +124,16 @@ twoup add --repo harbor-web --pr 512 \
 **4. It reads your answer.**
 
 ```sh
-twoup reply --repo harbor-web --pr 512 --wait 600
+twoup reply --wait 600
 ```
 
 A few details:
 
+- **Which PR.** The repository, the number and the title come from the branch, with [GitHub CLI](https://cli.github.com). Without it, or from another folder, say them: `--repo harbor/harbor-web --pr 512 --title "Show the total on the pay button"`. `--pr` also takes the address of the PR.
 - **Captures.** `--before` and `--after` take a PNG the agent made, an HTML file, or a page address. For the last two the app takes the screenshot itself with an installed Chromium-based browser and an empty profile, so a page behind a login needs a PNG.
-- **What changed.** The two captures are compared and the parts that differ get an outline. An agent can name them instead with `--mark X,Y,W,H,LABEL`. If the captures look the same, both the agent and you are told.
-- **Your answer.** `reply` prints `waiting`, `approved`, `merged`, or `changes` followed by your requests, one per line (further lines of the same request are indented). `merged` means you merged it on GitHub from Twoup; after `approved` it is still open there. Running `add` again sends a new revision and asks you again.
+- **What changed.** The two captures are compared and the parts that differ get an outline. An agent can name them instead with `--mark X,Y,W,H,LABEL`. If the captures look the same, both the agent and you are told. The agent is also told when it marks a part where nothing changed.
+- **Your answer.** `reply` prints `waiting`, `approved`, `merged`, or `changes` followed by your requests, one per line (further lines of the same request are indented). `merged` means you merged it on GitHub from Twoup; after `approved` it is still open there. Running `add` again sends a new revision and asks you again. The title, the request, the agent and the capture from before stay as they were unless they are sent again. Sending exactly the same before you answer changes nothing, so a retry is safe.
+- **For scripts.** `--json` makes `add` and `reply` print JSON. The exit code is 0 when it is done or answered, 2 while nobody has answered, and 1 for an error, with the reason on stderr.
 
 `twoup help` lists every option.
 

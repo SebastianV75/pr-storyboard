@@ -271,7 +271,7 @@ fn every_no_from_github_has_its_reason_and_can_be_tried_again() {
                 send_all(&mut rt);
                 assert!(why(&rt, at).contains(said), "{how}: {}", why(&rt, at));
                 assert_eq!((sent(&f).len(), rt.state.group(at)), (1, Some(Group::Decide)), "{how}");
-                assert_eq!(reply(&f, "SebastianV75/twoup", "4"), "SebastianV75/twoup #4 is not in the inbox");
+                assert_eq!(reply(&f, "SebastianV75/twoup", "4"), "SebastianV75/twoup #4 is not in the inbox; send it first with twoup add");
                 // Once that is solved, deciding again works.
                 f.set("write", "");
                 rt.update(move |s, _| s.open(at));

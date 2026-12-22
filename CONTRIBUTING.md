@@ -48,6 +48,7 @@ cargo run -- --list-scenes
 | `src/update.rs` | Finding a newer version, downloading it, checking it and putting it in place |
 | `src/update_view.rs` | When the app looks for updates, the panel about them and the restart |
 | `src/cli.rs` | The `add`, `reply` and `guide` commands |
+| `src/here.rs` | What the folder an agent works in says: its repository, the PR of its branch and which agent it is |
 | `src/shoot.rs` | Taking screenshots and finding what changed |
 | `src/theme.rs`, `src/ui.rs` | Colors, type and shared controls |
 
