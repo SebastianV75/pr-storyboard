@@ -58,6 +58,8 @@ pub struct App {
     images: ImageCache,
     /// The open PR's captures, before and after. Letting go of one frees it.
     pub shots: [Option<Image>; 2],
+    /// The captures wait for the first frame, which tells the scale to decode them at.
+    shots_wait: bool,
     /// Something that went wrong, said once.
     pub problem: Option<String>,
     pub status: Vec<Status>,
@@ -92,7 +94,8 @@ pub struct App {
     pub list_top: Cell<bool>,
     /// Came in while the window was open and hasn't been opened yet.
     pub arrived: HashSet<usize>,
-    /// Last observed window scale factor, used to decode captures at display resolution.
+    /// Last observed window scale factor, used to decode captures at display resolution. Zero
+    /// until the first frame.
     pub scale: Cell<f32>,
     pub list_cache: RefCell<ListCache>,
     pub kits: [Kit; 2],
@@ -116,6 +119,7 @@ impl App {
             loaded: false,
             images: ImageCache::new(Arc::new(|| {})).with_default_limits(ImageLimits::default().with_gpu_only(true)),
             shots: [None, None],
+            shots_wait: false,
             problem: None,
             status,
             asked: PRS.iter().map(|p| p.working_on.iter().map(|w| w.to_string()).collect()).collect(),
@@ -139,7 +143,7 @@ impl App {
             wide: Cell::new(true),
             list_top: Cell::new(true),
             arrived: HashSet::new(),
-            scale: Cell::new(2.0),
+            scale: Cell::new(0.0),
             list_cache: RefCell::new(ListCache::default()),
             kits: [theme::kit(false), theme::kit(true)],
         };
@@ -351,6 +355,11 @@ impl App {
             Evidence::Interface(Capture::Shots(s)) => Some(*s),
             _ => None,
         });
+        // Guessing it would decode a big capture at up to four times the pixels it shows.
+        self.shots_wait = shots.is_some() && self.scale.get() == 0.0;
+        if self.shots_wait {
+            return;
+        }
         let scale = self.scale.get().clamp(1.0, 4.0);
         // Captures never render wider than 1320 pt or taller than 640 pt (`evidence::compare`).
         let load = |(path, _): &(PathBuf, [u32; 2])| self.images.file_resized(path, [1320.0, 640.0], scale, SurfaceFit::Fit);
@@ -597,6 +606,19 @@ fn setup(s: &mut App, wake: Waker) {
 }
 
 fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
+    let late = s.shots_wait && s.scale.get() > 0.0;
+    if late {
+        s.load_shots();
+    }
+    let changed = take_in(s, tx);
+    if s.shots_wait {
+        tx.wake_after(std::time::Duration::ZERO);
+    }
+    late || changed
+}
+
+/// What the watcher found since the last frame.
+fn take_in(s: &mut App, tx: &mut Tx) -> bool {
     let Some(v) = s.arrivals.as_ref().and_then(|r| r.try_iter().last()) else { return false };
     // Only what was already waiting at launch opens by itself. Later arrivals wait in the list.
     let fresh = !std::mem::replace(&mut s.loaded, true) && s.stories.is_empty();
@@ -621,6 +643,7 @@ fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
 
 /// For pictures: opens a story without waiting for the folder to be read.
 fn story(s: &mut App, n: usize) {
+    s.scale.set(2.0);
     s.receive(inbox::load_all(&s.root));
     if PRS.len() + n < s.prs.len() {
         s.open(PRS.len() + n);

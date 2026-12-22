@@ -696,3 +696,28 @@ fn the_page_has_landmarks_and_headings() {
     let t = tree(&rt);
     assert!(has(by_key(&told(&t), "toast"), "live-polite"));
 }
+
+#[test]
+fn captures_waiting_at_launch_are_decoded_at_the_size_of_the_window() {
+    let dir = Dir::new("launch");
+    let png = dir.0.join("wide.png");
+    let (w, h) = (2880, 1800);
+    std::fs::write(&png, rune::encode_png_rgba8(w, h, &page(w, h, &[]).rgba).unwrap()).unwrap();
+    let png = png.to_str().unwrap();
+    dir.add(&["--before", png, "--after", png]).unwrap();
+
+    let mut app = App::new();
+    app.root = dir.0.clone();
+    let (tx, rx) = channel();
+    app.arrivals = Some(rx);
+    tx.send(inbox::load_all(&dir.0)).unwrap();
+    // The folder is read before anything is drawn, so nobody knows the scale yet.
+    let mut rt = Runtime::new(app, view::view, (1440.0, 900.0), Env::new(true, 1.0));
+    rt.poll = Some(poll);
+    settle(&mut rt);
+    assert_eq!((rt.state.pr().id, rt.state.scale.get()), (7, 1.0));
+    for i in rt.state.shots.iter().map(|i| i.as_ref().expect("a capture")) {
+        i.wait().unwrap();
+        assert_eq!(i.with_mip(0, |w, h, _| (w, h)), Some((1024, 640)));
+    }
+}
