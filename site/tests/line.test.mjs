@@ -219,8 +219,13 @@ describe("the line", { concurrency: 4 }, () => {
   test("a wipe that is left behind changes at once and doesn't cross the next section", () =>
     visit({}, async (page) => {
       await ready(page);
-      await page.getByRole("button", { name: "Request changes" }).click();
-      await scrollTo(page, "#queue");
+      // Asked for and left in one go: on a busy machine the line would be across before a second call.
+      await page.getByRole("button", { name: "Request changes" }).evaluate((button) => {
+        button.click();
+        const next = document.querySelector("#queue");
+        scrollTo(0, scrollY + next.getBoundingClientRect().top - innerHeight * 0.2);
+      });
+      await frames(page);
       await page.evaluate(() => (window.path = []));
       await page.getByRole("button", { name: "Start over" }).waitFor({ state: "attached" });
       await page.waitForTimeout(900);
