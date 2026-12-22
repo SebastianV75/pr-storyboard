@@ -1130,3 +1130,23 @@ fn long_words_never_push_the_evidence_out() {
     settled(&mut rt);
     assert!(rt.state.whole && words(&mut rt).contains("Show less"));
 }
+
+#[test]
+fn a_request_of_many_short_lines_is_held_too() {
+    let list: &'static str = "- one thing\n".repeat(25).leak();
+    for (ask, held) in [(list, true), ("Дата выходит за край. ".repeat(12).leak(), false), ("日期超出了右边缘。".repeat(40).leak(), true)] {
+        let mut s = App::new();
+        s.prs[s.sel] = Box::leak(Box::new(crate::data::Pr { prompt: vec![(ask, true)].leak(), ..*s.prs[s.sel] }));
+        let mut rt = window(s, (960.0, 600.0));
+        assert_eq!(rt.presented("request-more").is_some(), held, "{ask}");
+        let tab = |rt: &Rt| rt.presented("tab-0").expect("no tab-0").0[1];
+        let before = tab(&rt);
+        assert!(before < 420.0, "{before}");
+        if held {
+            rt.click("request-more");
+            settled(&mut rt);
+            // The button always has something to show.
+            assert!(tab(&rt) > before + 10.0, "{ask}");
+        }
+    }
+}
