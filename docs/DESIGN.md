@@ -16,7 +16,7 @@
 
 Everything in the window is two sides and what is between them.
 
-- The page of a pull request starts as a before and after: what was asked on the left, what came back on the right. In a small window they stack, in that order.
+- The page of a pull request starts with what was asked. With findings, it starts as a before and after: what was asked on the left, what came back on the right. In a small window they stack, in that order. Without findings, the evidence itself is what came back.
 - The evidence is the largest thing in the window. In the window the app opens with, all of a capture is in sight without scrolling. What goes above it earns its line.
 - Nothing opens empty. Without captures or measurements, the page starts on the checks if they fail, and on the code if they don't.
 - The list is a contact sheet. Each row carries a small before and after with the seam in the same place in every row: the part of the capture that changed, the first measurement, or the code taken away and added, drawn as in the logo (before in outline, after solid). A small window leaves them out so the words fit.
