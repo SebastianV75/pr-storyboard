@@ -202,28 +202,46 @@ pub fn load_all(root: &Path) -> Vec<Story> {
     v
 }
 
-/// When each story was last written, without reading any of them.
-fn stamps(root: &Path) -> Vec<(PathBuf, SystemTime)> {
-    let Ok(dir) = fs::read_dir(root) else { return Vec::new() };
-    let mut v: Vec<_> = dir
-        .flatten()
-        .filter_map(|e| {
-            let p = e.path().join("story.json");
-            Some((p.clone(), fs::metadata(p).ok()?.modified().ok()?))
-        })
-        .collect();
-    v.sort();
-    v
+/// Order-independent fingerprint of every `story.json` in `root`, reusing `buf` to avoid
+/// per-poll heap allocations.
+fn stamps(root: &Path, buf: &mut PathBuf) -> (u64, u64, usize) {
+    let Ok(dir) = fs::read_dir(root) else { return (0, 0, 0) };
+    let (mut h1, mut h2, mut count) = (0u64, 0u64, 0usize);
+    for entry in dir.flatten() {
+        let name = entry.file_name();
+        buf.clear();
+        buf.push(root);
+        buf.push(&name);
+        buf.push("story.json");
+        let Ok(meta) = fs::metadata(&*buf) else { continue };
+        let Ok(mtime) = meta.modified() else { continue };
+        let dur = mtime.duration_since(UNIX_EPOCH).unwrap_or_default();
+        let mut a: u64 = 0xcbf29ce484222325;
+        let mut b: u64 = 0x9e3779b97f4a7c15;
+        for &byte in name.as_encoded_bytes() {
+            a = (a ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+            b = b.rotate_left(7) ^ u64::from(byte).wrapping_mul(0x517cc1b727220a95);
+        }
+        for v in [dur.as_secs(), u64::from(dur.subsec_nanos()), meta.len()] {
+            a = (a ^ v).wrapping_mul(0x100000001b3);
+            b = (b ^ v.rotate_left(19)).wrapping_mul(0x94d049bb133111eb);
+        }
+        h1 = h1.wrapping_add(a);
+        h2 ^= b;
+        count += 1;
+    }
+    (h1, h2, count)
 }
 
 /// Calls `on` with every story whenever one arrives or changes, until it returns false.
 pub fn watch(root: PathBuf, mut on: impl FnMut(Vec<Story>) -> bool + Send + 'static) {
     thread::spawn(move || {
-        let mut last = Vec::new();
+        let mut buf = PathBuf::with_capacity(root.as_os_str().len() + 64);
+        let mut last = None;
         loop {
-            let s = stamps(&root);
-            if s != last {
-                last = s;
+            let s = stamps(&root, &mut buf);
+            if last != Some(s) {
+                last = Some(s);
                 if !on(load_all(&root)) {
                     return;
                 }

@@ -558,17 +558,9 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
-/// Opens on what agents already sent, then listens for more.
+/// Starts watching the shared folder off the UI thread so frame 1 does no disk I/O.
 fn setup(s: &mut App, wake: Waker) {
     s.images = ImageCache::new(wake.clone()).with_default_limits(ImageLimits::default().with_gpu_only(true));
-    let fresh = s.stories.is_empty();
-    s.receive(inbox::load_all(&s.root));
-    if fresh
-        && s.count(Some(Status::New)) > 0
-        && let Some(&first) = s.visible().first()
-    {
-        s.open(first);
-    }
     let (tx, rx) = channel();
     s.arrivals = Some(rx);
     inbox::watch(s.root.clone(), move |v| {
@@ -578,11 +570,18 @@ fn setup(s: &mut App, wake: Waker) {
     });
 }
 
-fn poll(s: &mut App, _: f64, _: &mut Tx) -> bool {
-    match s.arrivals.as_ref().and_then(|r| r.try_iter().last()) {
-        Some(v) => s.receive(v),
-        None => false,
+fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
+    let Some(v) = s.arrivals.as_ref().and_then(|r| r.try_iter().last()) else { return false };
+    let fresh = s.stories.is_empty();
+    let changed = s.receive(v);
+    if fresh
+        && s.count(Some(Status::New)) > 0
+        && let Some(&first) = s.visible().first()
+    {
+        tx.instant();
+        s.open(first);
     }
+    changed
 }
 
 /// For pictures: opens a story without waiting for the folder to be read.
