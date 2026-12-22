@@ -28,6 +28,8 @@ pub struct Theme {
     pub button: Color,
     pub button_hover: Color,
     pub on_button: Color,
+    /// Around what the keyboard is on.
+    pub ring: Color,
 }
 
 pub fn theme(dark: bool) -> Theme {
@@ -44,14 +46,15 @@ pub fn theme(dark: bool) -> Theme {
             hover: c(0x17181a),
             active: c(0x1e2023),
             text: c(0xf4f5f6),
-            text_2: c(0xa3a7ae),
-            text_3: c(0x7a7e87),
+            text_2: c(0xb0b4bb),
+            text_3: c(0x8b909a),
             red: c(0xf2655c),
             red_soft: c(0xf2655c).alpha(0.13),
             green: c(0x58b884),
             button: c(0xe9eaec),
             button_hover: Color::WHITE,
             on_button: c(0x0f1011),
+            ring: c(0x5aa7ff),
         }
     } else {
         Theme {
@@ -65,14 +68,15 @@ pub fn theme(dark: bool) -> Theme {
             hover: c(0xf5f5f6),
             active: c(0xececee),
             text: c(0x17181a),
-            text_2: c(0x5b5f67),
-            text_3: c(0x6f737b),
-            red: c(0xcf3a31),
-            red_soft: c(0xcf3a31).alpha(0.09),
-            green: c(0x1f7d4c),
+            text_2: c(0x4a4e56),
+            text_3: c(0x61656d),
+            red: c(0xc43129),
+            red_soft: c(0xc43129).alpha(0.09),
+            green: c(0x1b7646),
             button: c(0x1b1c1f),
             button_hover: c(0x33353a),
             on_button: Color::WHITE,
+            ring: c(0x0060df),
         }
     }
 }
