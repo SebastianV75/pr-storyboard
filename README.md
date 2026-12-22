@@ -36,7 +36,7 @@ Twoup puts the result first. Your agent sends the captures and numbers, you comp
 - **Keep your request in view.** What you asked for sits above the evidence, in your own words.
 - **Decide from the keyboard.** Merge, approve or ask for changes, with ten seconds to undo, and move to the next one.
 - **Any agent.** If it can run a command, it can use Twoup: Claude Code, Codex, Cursor or your own script.
-- **Private and native.** No account, no server, no telemetry. The app only asks GitHub for new versions, once a day, and you can [turn that off](#update). What agents send stays in a folder on your machine. Written in Rust, without Electron.
+- **Private and native.** No account, no server, no telemetry. The app only asks GitHub for new versions, about once a day, and you can [turn that off](#update). What agents send stays in a folder on your machine. Written in Rust, without Electron.
 
 ## What works today
 
@@ -81,7 +81,7 @@ sudo ln -s "/Applications/Twoup.app/Contents/MacOS/twoup" /usr/local/bin/twoup
 
 Press `u`, or the arrow over the list. Twoup looks for a new version, shows its notes and installs it when you say so. Then it offers to restart. It never installs or restarts by itself, and what you decided and what you were writing is still there afterwards.
 
-- **Once a day** it also looks by itself, and a row under the list says when there is something new. That sends GitHub a request for the latest release, with nothing about you or your pull requests. To turn it off, untick **Check once a day** in the same panel.
+- **Once a day** it also looks by itself, and a row under the list says when there is something new. While a new version waits to be installed, it also looks each time you open the app. That sends GitHub a request for the latest release, with nothing about you or your pull requests. To turn it off, untick **Check once a day** in the same panel.
 - **Before installing**, the download is compared with the checksum published next to it, and it has to start on your system. If anything fails, the version you have stays as it was.
 - **When it can't replace itself** it says why and links the download: a copy built from source, a folder you can't write to, or an app opened from its disk image. Then update by hand: on Linux run `./install.sh` from the newer download, on macOS replace the app in Applications.
 

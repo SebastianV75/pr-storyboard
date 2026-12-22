@@ -267,6 +267,11 @@ impl Outbox {
         self.orders.iter().any(Order::active)
     }
 
+    /// One came back, and only its card says so.
+    pub fn failed(&self) -> bool {
+        self.orders.iter().any(|o| matches!(o.stage, Stage::Failed(_)))
+    }
+
     /// Nothing that waits is sent anymore.
     pub fn close(&mut self) {
         self.orders.retain(|o| o.stage != Stage::Waiting);

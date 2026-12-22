@@ -78,6 +78,8 @@ pub struct Updates {
     work: Option<Receiver<Event>>,
     /// The look that is going on was not asked for, so only good news is told.
     quiet: bool,
+    /// Until when "Restart now" does nothing: it shows up where "Cancel" was.
+    calm: f64,
     wake: Waker,
 }
 
@@ -96,6 +98,7 @@ impl Default for Updates {
             due: 0,
             work: None,
             quiet: false,
+            calm: 0.0,
             wake: Arc::new(|| {}),
         }
     }
@@ -107,6 +110,13 @@ impl Updates {
         std::fs::create_dir_all(dir)?;
         let found = self.release.as_ref().map(|r| r.version.to_string());
         inbox::keep(dir, "updates.json", &Kept { auto: self.auto, looked: self.looked, found })
+    }
+
+    /// Another window may have turned it on or off since. Only pressing it here changes it.
+    fn choice(&mut self) {
+        if let Some(k) = self.dir.as_ref().and_then(|d| inbox::read::<Kept>(&d.join("updates.json"))) {
+            self.auto = k.auto;
+        }
     }
 
     /// Whether it can look by itself. A copy built from source is updated by whoever builds it.
@@ -153,9 +163,10 @@ impl Updates {
         });
     }
 
-    /// Installs the version that is on screen, and no other.
+    /// Installs the version that is on screen, and no other. If it was looking by itself, that is
+    /// dropped: this asks again anyway.
     fn install(&mut self) {
-        let Some(release) = self.release.clone().filter(|_| self.from.is_some() && self.work.is_none()) else { return };
+        let Some(release) = self.release.clone().filter(|_| self.from.is_some()) else { return };
         self.phase = Phase::Getting(Step::Download(0.0));
         self.quiet = false;
         let this = self.this;
@@ -216,6 +227,7 @@ impl Updates {
                                 (None, true) => Phase::Current,
                                 (None, false) => Phase::NoReleases,
                             };
+                            self.choice();
                             // Without it, it only looks again sooner than it has to.
                             let _ = self.keep();
                         }
@@ -272,7 +284,10 @@ pub fn setup(s: &mut App, wake: Waker) {
         // A picture, which has everything already.
         return;
     }
-    (u.wake, u.dir, u.from) = (wake, Some(s.root.clone()), Some((Source::github(), Place::find())));
+    let place = Place::find();
+    let mine = place.clone();
+    thread::spawn(move || mine.sweep());
+    (u.wake, u.dir, u.from) = (wake, Some(s.root.clone()), Some((Source::github(), place)));
     let now = inbox::now();
     u.due = now + SOON;
     if let Some(k) = inbox::read::<Kept>(&s.root.join("updates.json")) {
@@ -294,6 +309,9 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let u = &mut s.updates;
     let shown = u.news().is_some();
     let changed = u.take();
+    if changed && u.phase == Phase::Ready {
+        u.calm = tx.clock() + crate::CALM;
+    }
     if changed && u.open {
         let step = |p: &Phase| matches!(p, Phase::Getting(Step::Download(_)));
         // The numbers are not read out one by one.
@@ -309,7 +327,10 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         if inbox::now() < u.due {
             tx.wake_at_wall_time_key(WAKE, UNIX_EPOCH + Duration::from_secs(u.due));
         } else if tx.window_visible() && !u.open {
-            u.look(true);
+            u.choice();
+            if u.auto {
+                u.look(true);
+            }
         } else {
             tx.wake_after_key(WAKE, Duration::from_secs(60));
         }
@@ -335,6 +356,7 @@ fn land(u: &Updates, tx: &mut Tx) {
 pub fn show(s: &mut App, tx: &mut Tx) {
     let u = &mut s.updates;
     u.open = true;
+    u.choice();
     if matches!(u.phase, Phase::Idle | Phase::Current | Phase::NoReleases | Phase::Failed { installing: false, .. }) {
         u.look(false);
     }
@@ -353,6 +375,7 @@ fn go(s: &mut App, tx: &mut Tx) {
     match u.phase {
         Phase::Found(None) | Phase::Failed { installing: true, .. } => u.install(),
         Phase::Failed { .. } => u.look(false),
+        Phase::Ready if tx.clock() < u.calm => return,
         Phase::Ready => return restart(s, tx),
         _ => return,
     }
@@ -402,7 +425,6 @@ fn restart(s: &mut App, tx: &mut Tx) {
         Ok(()) => tx.quit(),
         Err(e) => {
             // It stays open, with what was being written in it.
-            s.take_drafts();
             s.updates.open = false;
             s.problem = Some(e);
         }
@@ -455,6 +477,13 @@ pub fn panel(s: &App, t: &Theme) -> Option<El> {
         return None;
     }
     let busy = s.outbox.busy();
+    let ready = if busy {
+        "A decision is on its way to GitHub. You can restart once it has arrived."
+    } else if s.outbox.failed() {
+        "A decision did not reach GitHub, and its notice goes away when Twoup restarts. Look at it first."
+    } else {
+        "Restart to use it. What you decided and what you were writing is kept."
+    };
     let new = u.release.as_ref().map_or(u.this, |r| r.version);
     let kept = "This version was not changed and works as before.";
     let (title, said) = match &u.phase {
@@ -465,7 +494,7 @@ pub fn panel(s: &App, t: &Theme) -> Option<El> {
         Phase::Found(Some(stuck)) => (format!("Twoup {new} is available"), Some(stuck.say())),
         Phase::Getting(Step::Download(_)) => (format!("Downloading Twoup {new}"), Some("You can keep working. Nothing changes until it is complete.".into())),
         Phase::Getting(_) => (format!("Installing Twoup {new}"), None),
-        Phase::Ready => (format!("Twoup {new} is installed"), Some(if busy { "A decision is on its way to GitHub. You can restart once it has arrived.".into() } else { "Restart to use it. What you decided and what you were writing is kept.".into() })),
+        Phase::Ready => (format!("Twoup {new} is installed"), Some(ready.into())),
         Phase::Failed { installing: true, why } => (format!("Twoup {new} was not installed"), Some(format!("{} {kept}", why.say()))),
         Phase::Failed { why, .. } => ("Could not look for a new version".into(), Some(why.say())),
     };

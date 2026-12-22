@@ -21,6 +21,9 @@ const REPO: &str = "SebastianV75/twoup";
 /// The most a download, and what GitHub says about it, may take.
 const MOST: u64 = 300 << 20;
 const MOST_SAID: u64 = 2 << 20;
+/// The most the program in a download may take once it is out.
+#[cfg(not(target_os = "macos"))]
+const MOST_OUT: u64 = 1 << 30;
 /// Between two looks at a program that is running.
 const BEAT: Duration = Duration::from_millis(50);
 /// How long a new version may take to say which one it is. macOS checks it first.
@@ -210,9 +213,11 @@ impl Source {
         c.arg("-q").args(["--silent", "--location", "--max-redirs", "5", "--proto", only, "--proto-redir", only]);
         c.args(["--connect-timeout", "15", "--speed-limit", "1", "--speed-time", "30", "--max-filesize", &most.to_string()]);
         c.args(["--user-agent", "twoup", "--header", "X-GitHub-Api-Version: 2026-03-10", "--write-out", "\n%{http_code}"]);
-        if let Some(to) = to {
-            c.arg("--output").arg(to);
-        }
+        match to {
+            Some(to) => c.arg("--output").arg(to),
+            // A few lines of text. Without this, somebody would wait for as long as they trickle in.
+            None => c.args(["--max-time", "30"]),
+        };
         c.args(["--url", url]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
         let mut child = c.spawn().map_err(|e| if e.kind() == ErrorKind::NotFound { Trouble::NoCurl } else { Trouble::Other(format!("curl did not start: {e}")) })?;
         let out = drain(&mut child);
@@ -354,6 +359,15 @@ impl Place {
         }
     }
 
+    /// Clears what an update left behind when the app was closed halfway through it.
+    pub fn sweep(&self) {
+        if let Ok(app) = &self.app
+            && fs::symlink_metadata(app.with_file_name(STAGE)).is_ok()
+        {
+            drop(Stage::open(app));
+        }
+    }
+
     /// Starts what is installed now, which goes on once this process is gone.
     #[cfg(not(target_os = "macos"))]
     pub fn reopen(&self) -> io::Result<()> {
@@ -446,7 +460,7 @@ fn unpack(pack: &Path, v: Version, dir: &Path) -> Result<PathBuf, Trouble> {
     let inside = format!("{}/twoup", file_name(v).trim_end_matches(".tar.gz"));
     let mut c = Command::new("tar");
     c.arg("-xzOf").arg(pack).arg(inside).stdout(to.try_clone().map_err(broke)?);
-    run(c, "tar")?;
+    run_while(c, "tar", || if fs::metadata(&fresh).is_ok_and(|m| m.len() > MOST_OUT) { Err(Trouble::Damaged) } else { Ok(()) })?;
     // Whatever the umask is.
     to.set_permissions(fs::Permissions::from_mode(0o755)).and_then(|()| to.sync_all()).map_err(broke)?;
     Ok(fresh)
@@ -551,9 +565,14 @@ fn version_of(program: &Path) -> Option<Version> {
     Version::read(std::str::from_utf8(&said).ok()?.trim().strip_prefix("twoup ")?).filter(|_| done.success())
 }
 
-fn run(mut c: Command, name: &str) -> Result<(), Trouble> {
+#[cfg(target_os = "macos")]
+fn run(c: Command, name: &str) -> Result<(), Trouble> {
+    run_while(c, name, || Ok(()))
+}
+
+fn run_while(mut c: Command, name: &str, beat: impl FnMut() -> Result<(), Trouble>) -> Result<(), Trouble> {
     let mut child = c.stdin(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| Trouble::Other(format!("{name} did not start: {e}.")))?;
-    let done = wait(&mut child, Some(TOOL), || Ok(()))?;
+    let done = wait(&mut child, Some(TOOL), beat)?;
     if done.success() { Ok(()) } else { Err(Trouble::Other(format!("The download could not be opened ({name})."))) }
 }
 

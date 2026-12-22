@@ -560,6 +560,71 @@ fn it_looks_once_a_day_and_only_if_it_may() {
 }
 
 #[test]
+fn turning_it_off_counts_for_the_windows_that_are_open_too() {
+    let w = World::new("two");
+    w.publish("0.1.0");
+    let (mut one, mut other) = (w.window(), w.window());
+    press(&mut one, Key::Text("u".into()));
+    wait(&mut one);
+    click(&mut one, "update-auto");
+    let so_far = w.times_asked();
+    inbox::LATER.set(3 * DAY);
+    frames(&mut other);
+    wait(&mut other);
+    assert!(!other.state.updates.auto);
+    assert_eq!(w.times_asked(), so_far);
+    // Nor does an answer that was already on its way turn it on again.
+    other.state.updates.auto = true;
+    other.update(|s, _| s.updates.look(true));
+    wait(&mut other);
+    assert!(!w.window().state.updates.auto);
+}
+
+#[test]
+fn installing_does_not_wait_for_a_look_nobody_asked_for() {
+    let w = World::new("busy");
+    w.publish("0.2.0");
+    let mut rt = w.window();
+    press(&mut rt, Key::Text("u".into()));
+    wait(&mut rt);
+    rt.update(|s, _| s.updates.look(true));
+    click(&mut rt, "update-go");
+    assert!(matches!(rt.state.updates.phase, Phase::Getting(_)));
+    wait(&mut rt);
+    assert_eq!((rt.state.updates.phase.clone(), w.installed()), (Phase::Ready, "0.2.0".into()));
+}
+
+#[test]
+fn restarting_ignores_a_press_meant_for_cancel() {
+    let w = World::new("late");
+    w.publish("0.2.0");
+    let mut rt = w.window();
+    press(&mut rt, Key::Text("u".into()));
+    wait(&mut rt);
+    click(&mut rt, "update-go");
+    while rt.state.updates.work.is_some() {
+        thread::sleep(Duration::from_millis(5));
+        rt.frame(1.0 / 60.0);
+    }
+    // Restarting closes the composer, so this tells whether it began to.
+    rt.state.composing = true;
+    rt.update(|s, tx| go(s, tx));
+    assert!(rt.state.composing);
+}
+
+#[test]
+fn what_a_closed_window_left_behind_is_cleared() {
+    let w = World::new("sweep");
+    let place = Place::at(&w.app);
+    place.sweep();
+    w.untouched();
+    fs::create_dir(w.dir.join("bin/.twoup-update")).unwrap();
+    fs::write(w.dir.join("bin/.twoup-update/half"), "x").unwrap();
+    place.sweep();
+    w.untouched();
+}
+
+#[test]
 fn what_was_being_written_is_there_after_the_restart() {
     let w = World::new("drafts");
     let mut rt = w.window();
@@ -569,9 +634,12 @@ fn what_was_being_written_is_there_after_the_restart() {
         s.put_away();
         s.keep_drafts().unwrap();
     });
+    // Opening it and closing it again without getting to that one changes nothing.
+    drop(w.window());
     let mut rt = w.window();
     press(&mut rt, Key::Text("r".into()));
     assert_eq!(rt.state.note.text.to_string(), "Keep this");
+    // It was only written down until it was opened.
     assert!(!w.dir.join("inbox/drafts.json").exists());
 }
 

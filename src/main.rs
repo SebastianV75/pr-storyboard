@@ -985,13 +985,17 @@ impl App {
         if self.left.is_empty() { Ok(()) } else { inbox::keep(&self.root, "drafts.json", &self.left) }
     }
 
-    /// Takes them back, once.
+    /// Takes them back. Each stays written down until it is opened.
     fn take_drafts(&mut self) {
-        let at = self.root.join("drafts.json");
-        if let Some(left) = inbox::read(&at) {
-            self.left = left;
-            let _ = std::fs::remove_file(at);
-        }
+        self.left = inbox::read(&self.root.join("drafts.json")).unwrap_or_default();
+    }
+
+    /// The one for the open PR, which from here on is in the composer.
+    fn take_draft(&mut self) -> Option<(Vec<bool>, String)> {
+        let left = self.left.remove(&self.pr().key())?;
+        // If it can't be changed, it only offers the same words again another day.
+        let _ = if self.left.is_empty() { std::fs::remove_file(self.root.join("drafts.json")) } else { inbox::keep(&self.root, "drafts.json", &self.left) };
+        Some(left)
     }
 
     fn load_shots(&mut self) {
@@ -1300,7 +1304,7 @@ impl App {
             self.composing = true;
             self.confirming = false;
             self.asking = self.version();
-            let left = self.left.remove(&self.pr().key());
+            let left = self.take_draft();
             let (include, note) = self.drafts.remove(&self.sel).or(left).unwrap_or_default();
             let known = self.on_github(self.sel).map(|g| flow::fix(g, &self.failed(self.sel)));
             let note = if note.trim().is_empty() { known.unwrap_or_default() } else { note };
@@ -1483,6 +1487,15 @@ fn diff_of(p: &Pr) -> DiffState {
 fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // It covers what the shortcuts are about.
     if s.updates.open {
+        // Except a decision that is about to leave: there are only seconds to take it back.
+        let z = matches!(&ev.key, Key::Text(k) if k.eq_ignore_ascii_case("z"));
+        let plain = !(ev.is_command_chord() || ev.mods.alt || ev.mods.logo || tx.key_repeat());
+        if z && plain && !s.composing && s.outbox.last_waiting().is_some() {
+            s.updates.open = false;
+            tx.motion(motion::SNAPPY);
+            view::undo(s, tx);
+            return true;
+        }
         return false;
     }
     if ev.key == Key::Escape {
