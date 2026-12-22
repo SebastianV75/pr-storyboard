@@ -10,8 +10,9 @@ const { code, label } = Astro.props;
 const parts = code.split(/(--[\w-]+(?: \d+)?)/);
 ---
 
-<div class="relative flex min-w-0 items-start self-start rounded-block bg-raised">
+{/* On a phone Copy goes above, so the command takes the whole width. */}
+<div class="relative flex min-w-0 items-start self-start rounded-block bg-raised max-sm:flex-col-reverse max-sm:items-stretch">
   {/* Long lines wrap, so a phone shows the whole command. Copying keeps it as it was written. */}
-  <pre class="min-w-0 flex-1 p-4 type-code wrap-break-word whitespace-pre-wrap"><code>{parts.map((part) => (part.startsWith("--") ? <span class="whitespace-nowrap">{part}</span> : part))}</code></pre>
-  <CopyButton client:idle value={code} label={label} className="my-2 mr-2" />
+  <pre class="min-w-0 flex-1 p-4 max-sm:pt-0 type-code wrap-break-word whitespace-pre-wrap"><code>{parts.map((part) => (part.startsWith("--") ? <span class="whitespace-nowrap">{part}</span> : part))}</code></pre>
+  <CopyButton client:idle value={code} label={label} className="my-2 mr-2 max-sm:mt-1 max-sm:mb-0 max-sm:self-end" />
 </div>
