@@ -943,7 +943,7 @@ fn detail(s: &App, t: &Theme, k: &Kit, w: f32, inner: f32) -> El {
     let mut request = col().key("asked").gap(12.0);
     if let Some(g) = described {
         request = request.child(
-            col().w_full().gap(4.0).child(text("Description").role("heading").level(2).font(SMALL).color(t.text_3)).child(long(s, t, "description", g.body.len(), inner, |lines| text(g.body.as_str()).font(BODY).color(t.text_2).wrap().max_lines(lines))),
+            col().w_full().gap(4.0).child(text("Description").role("heading").level(2).font(SMALL).color(t.text_3)).child(long(s, t, "description", lines(&g.body, inner), |lines| text(g.body.as_str()).font(BODY).color(t.text_2).wrap().max_lines(lines))),
         );
     }
     if asked {
@@ -1087,11 +1087,17 @@ fn meta(s: &App, t: &Theme) -> El {
     e
 }
 
+/// About how many lines some words take: each line they came with, and the ones it folds into.
+fn lines(words: &str, w: f32) -> usize {
+    let wide = |c: char| matches!(c, '\u{1100}'..='\u{115f}' | '\u{2e80}'..='\u{ffdc}' | '\u{1f300}'..);
+    let one = |l: &str| l.chars().map(|c| if wide(c) { 13.2 } else { 6.6 }).sum::<f32>() / w.min(760.0);
+    words.lines().map(|l| (one(l).ceil() as usize).max(1)).sum()
+}
+
 /// Words somebody else wrote, held to a few lines so they never push the evidence out of sight.
-fn long(s: &App, t: &Theme, key: &str, len: usize, w: f32, words: impl FnOnce(usize) -> El) -> El {
+fn long(s: &App, t: &Theme, key: &str, lines: usize, words: impl FnOnce(usize) -> El) -> El {
     const LINES: usize = 4;
-    // About what fits. A little less than a line over is not worth a button.
-    let more = len as f32 > w.min(760.0) / 6.6 * LINES as f32;
+    let more = lines > LINES;
     let label = if s.whole { "Show less" } else { "Show all" };
     let e = col().w_full().max_w(760.0).gap(6.0).items_start().child(words(if more && !s.whole { LINES } else { usize::MAX }));
     e.children(more.then(|| button(t, &format!("{key}-more"), label, None, false).expanded(s.whole).on_press(|s: &mut App, _: &mut Tx| s.whole = !s.whole)))
@@ -1110,7 +1116,7 @@ fn ask(s: &App, t: &Theme, w: f32) -> El {
     }
     let mut e = col().w_full().gap(8.0);
     if !full.is_empty() {
-        e = e.child(long(s, t, "request", full.len(), w, |lines| rich(full, spans).font(LEAD).color(t.text_2).max_lines(lines)));
+        e = e.child(long(s, t, "request", lines(&full, w), |lines| rich(full, spans).font(LEAD).color(t.text_2).max_lines(lines)));
     }
     if s.status[s.sel] == Status::Agent {
         for a in &s.asked[s.sel] {
