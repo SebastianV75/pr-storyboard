@@ -6,7 +6,7 @@ use crate::github::tests::{Fake, Rt, press, row, settled, window};
 use crate::inbox::{self, Story};
 
 fn blank() -> Story {
-    serde_json::from_str(r#"{"repo":"","pr":0,"title":"","ask":"","agent":"","revision":0,"added":0}"#).unwrap()
+    serde_json::from_str(r#"{"repo":"","pr":0,"title":"","ask":"","agent":"","revision":0,"added":0,"metrics":[{"name":"Load","before":2,"after":1,"unit":"s","up":false}]}"#).unwrap()
 }
 
 struct Desk {
