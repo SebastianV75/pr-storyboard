@@ -255,7 +255,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .child(list(s, &t))
         .child(detail(s, &t, k, detail_w, inner));
     let framed = row().grow(1.0).min_w(0.0).h_full().radius(10.0).border(1.0, t.line).child(panel);
-    let mut body = row().w_full().h_full().fill(t.ground);
+    let mut body = row().w_full().h_full().fill(t.ground).on_window_focus(|s: &mut App, on, tx| s.look(tx.window_visible(), !on));
     if side {
         let side_fp = s.list_fingerprint();
         let stories = (s.stories.len(), s.samples, s.github.version);
@@ -780,7 +780,7 @@ fn meta(s: &App, t: &Theme) -> El {
         e = e.child(row().gap(6.0).child(small(format!("+{a}"))).child(small(format!("−{r}"))));
     }
     if let Some(g) = p.github {
-        let checks = s.github.details.get(&s.sel).map_or(&[][..], |d| &d.checks);
+        let checks = s.github.details.get(&s.sel).filter(|d| d.checked == g.head_sha).map_or(&[][..], |d| &d.checks);
         let (mark, c, said) = match g.ci {
             Ci::None => (None, t.text_2, "No checks".into()),
             Ci::Running => (None, t.text_2, "Checks are running".into()),

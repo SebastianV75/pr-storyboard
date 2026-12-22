@@ -27,6 +27,11 @@ impl Fake {
         fs::write(self.0.join(name), v).unwrap();
     }
 
+    /// The files of a PR come from this commit from now on.
+    fn files_of(&self, sha: &str) {
+        self.set("files.json", &include_str!("fixtures/github/files.json").replace("8abb6d5e8866b2bf7c26886b873765e17d4b16c0", sha));
+    }
+
     fn calls(&self) -> Vec<String> {
         fs::read_to_string(self.0.join("calls")).unwrap_or_default().lines().map(str::to_owned).collect()
     }
@@ -81,6 +86,7 @@ fn row(s: &App, number: u32) -> usize {
 /// What the background would send after reading a PR.
 fn read_pull(fake: &Fake, p: &Pull) -> News {
     let mut k = Kept::default();
+    fake.files_of(&p.head_sha);
     let (_, _, trouble) = k.refresh(&fake.gh(), p);
     News::Pull { pull: Box::new(p.clone()), detail: Some(k.detail()), trouble }
 }
@@ -152,17 +158,31 @@ fn asking_again_sends_the_tags_and_only_takes_what_changed() {
     assert_eq!(said[3].0, "coderabbitai");
     assert!(said[3].1.starts_with("This repository does not receive automatic reviews"), "{said:?}");
 
-    // From disk, as after closing the window: six questions, six "nothing new".
+    // From disk, as after closing the window. The list says nothing changed, so nothing is asked.
     keep(&fake.0, "kept.json", &k).unwrap();
     let mut k: Kept = read(&fake.0.join("kept.json")).unwrap();
-    let before = fake.calls().len();
-    assert_eq!(k.refresh(&fake.gh(), &p), (false, None, None));
-    let calls = fake.calls().split_off(before);
-    assert!(calls.len() == 6 && calls.iter().all(|c| c.contains("If-None-Match: W/")), "{calls:#?}");
+    let asked = |k: &mut Kept, p: &Pull| {
+        let before = fake.calls().len();
+        let (changed, _, trouble) = k.refresh(&fake.gh(), p);
+        assert_eq!(trouble, None);
+        let calls = fake.calls().split_off(before);
+        assert!(calls.iter().all(|c| c.contains("If-None-Match: W/")), "{calls:#?}");
+        (changed, calls.len(), calls.iter().filter(|c| c.contains("/commits/")).count())
+    };
+    assert_eq!(asked(&mut k, &p), (false, 0, 0));
     assert_eq!(k.detail().files.len(), 2);
 
+    // While checks run only they are asked about, and once more when they end.
+    let runs = Pull { ci: Ci::Running, ..p.clone() };
+    assert_eq!(asked(&mut k, &runs), (false, 2, 2));
+    assert_eq!(asked(&mut k, &runs), (false, 2, 2));
+    assert_eq!(asked(&mut k, &p), (false, 2, 2));
+    assert_eq!(asked(&mut k, &p), (false, 0, 0));
+
+    // Someone wrote something: the checks are still the same ones.
     fake.set("issue-comments.json", "[]");
-    assert!(k.refresh(&fake.gh(), &p).0);
+    let p = Pull { updated: p.updated + 1, ..p };
+    assert_eq!(asked(&mut k, &p), (true, 4, 0));
     assert_eq!(k.detail().notes.len(), 2);
 
     // After a push the checks are other ones, and what fails keeps the code that was there.
@@ -170,7 +190,16 @@ fn asking_again_sends_the_tags_and_only_takes_what_changed() {
     let next = Pull { head_sha: "abc123".into(), ..p.clone() };
     assert_eq!(k.refresh(&fake.gh(), &next), (true, None, Some(Trouble::Offline)));
     let d = k.detail();
-    assert_eq!((d.head, d.files.len(), d.checks.len()), (p.head_sha, 2, 0));
+    assert_eq!((d.head, d.files.len(), d.checks.len()), (p.head_sha.clone(), 2, 0));
+    // What failed is asked for again.
+    fake.set("mode", "");
+    assert_eq!(k.old(&next), (true, true));
+    // GitHub still gives the code of the commit before: it says so, and is asked again.
+    assert_eq!(k.refresh(&fake.gh(), &next).2, None);
+    assert_eq!((k.detail().head, k.old(&next)), (p.head_sha.clone(), (true, false)));
+    fake.files_of("abc123");
+    assert_eq!(k.refresh(&fake.gh(), &next).2, None);
+    assert_eq!((k.detail().checks.len(), k.old(&next)), (4, (false, false)));
 }
 
 #[test]
@@ -199,8 +228,105 @@ fn the_last_tenth_of_the_allowance_is_left_alone() {
     fake.set("left", "500");
     let until = fake.gh().inbox().unwrap().1;
     assert_eq!(until, Some(4_102_444_800));
-    assert_eq!(pause(0, until), 3600);
-    assert_eq!([0, 1, 2, 3, 40].map(pace), [60, 120, 240, 300, 300]);
+    let p = Pace { tried: 1000, until, ..Pace::default() };
+    assert_eq!(p.wait(1000), Some(3600));
+}
+
+#[test]
+fn it_looks_less_the_less_there_is_to_see() {
+    assert_eq!([0, 1, 2, 3, 4, 40].map(pace), [60, 120, 240, 480, 900, 900]);
+    let mut p = Pace { tried: 1000, quiet: 9, ..Pace::default() };
+    assert_eq!(p.wait(1000), Some(900));
+    p.running = true;
+    assert_eq!(p.wait(1000), Some(120));
+    p.hear(Look::Aside);
+    assert_eq!(p.wait(1000), Some(300));
+    p.hear(Look::Away);
+    assert_eq!(p.wait(9000), None);
+
+    // Coming back looks at once, unless it was a moment ago.
+    p.hear(Look::Here);
+    assert_eq!((p.wait(1020), p.wait(9000)), (Some(40), Some(0)));
+    // The clock was set back.
+    assert_eq!(p.wait(10), Some(60));
+    // After a failure it tries again right away, but only when coming back.
+    p.failed = true;
+    p.hear(Look::Here);
+    assert_eq!(p.wait(1020), Some(40));
+    p.hear(Look::Aside);
+    p.hear(Look::Here);
+    assert_eq!(p.wait(1020), Some(0));
+}
+
+/// Makes what is on disk old enough to be read again.
+fn age(fake: &Fake) {
+    let dir = fake.0.join("github");
+    let i: Inbox = read(&dir.join("inbox.json")).unwrap();
+    keep(&dir, "inbox.json", &Inbox { read: i.read - 3600, ..i }).unwrap();
+}
+
+#[test]
+fn nothing_is_asked_without_a_reason() {
+    let fake = Fake::new("idle");
+    let start = || {
+        let bin = fake.0.join("gh");
+        watch(&fake.0, move || Some(Gh::at(bin.clone())), Arc::new(|| {}))
+    };
+    let still = |line: &Line, calls: usize| {
+        assert!(line.news.recv_timeout(Duration::from_millis(700)).is_err());
+        assert_eq!(fake.calls().len(), calls);
+    };
+    let line = start();
+    let News::Inbox(i) = next(&line.news) else { panic!("no list") };
+    line.want.send(i.pulls[0].clone()).unwrap();
+    next(&line.news);
+    assert_eq!(fake.calls().len(), 7);
+    // The same PR again, as after each look at the list.
+    line.want.send(i.pulls[0].clone()).unwrap();
+    still(&line, 7);
+    drop(line);
+
+    // Closed and opened again: all of it comes from disk.
+    let line = start();
+    next(&line.news);
+    line.want.send(i.pulls[0].clone()).unwrap();
+    assert!(matches!(next(&line.news), News::Pull { detail: Some(_), trouble: None, .. }));
+    still(&line, 7);
+    drop(line);
+
+    // An hour later it is read again, and not while nobody sees the window.
+    age(&fake);
+    let line = start();
+    next(&line.news);
+    assert!(matches!(next(&line.news), News::Inbox(_)));
+    line.look.send(Look::Away).unwrap();
+    still(&line, 8);
+}
+
+#[test]
+fn the_window_says_when_it_is_looked_at() {
+    let fake = Fake::new("look");
+    let (want, _wanted) = channel();
+    let (look, looks) = channel();
+    let (_news, news) = channel();
+    let mut s = fake.app();
+    s.github.line = Some(Line { want, look, news });
+    let mut rt = window(s, (1440.0, 900.0));
+    let said = || looks.try_iter().collect::<Vec<_>>();
+    said();
+    rt.window_focus(false);
+    settled(&mut rt);
+    assert_eq!(said(), [Look::Aside]);
+    rt.set_live_visible(false);
+    settled(&mut rt);
+    assert_eq!(said(), [Look::Away]);
+    rt.set_live_visible(true);
+    settled(&mut rt);
+    rt.window_focus(true);
+    settled(&mut rt);
+    assert_eq!(said(), [Look::Aside, Look::Here]);
+    press(&mut rt, "j");
+    assert_eq!(said(), [Look::Here], "opening a PR counts as using the window");
 }
 
 /// Waits for the background to say something.
@@ -215,14 +341,15 @@ fn it_opens_from_disk_without_network() {
         let bin = fake.0.join("gh");
         watch(&fake.0, move || Some(Gh::at(bin.clone())), Arc::new(|| {}))
     };
-    let (want, rx) = start();
+    let Line { want, news: rx, look } = start();
     let News::Inbox(i) = next(&rx) else { panic!("no list") };
     want.send(i.pulls[0].clone()).unwrap();
     assert!(matches!(next(&rx), News::Pull { detail: Some(_), trouble: None, .. }));
-    drop((want, rx));
+    drop((want, rx, look));
 
+    age(&fake);
     fake.set("mode", "offline");
-    let (want, rx) = start();
+    let Line { want, news: rx, look: _look } = start();
     let mut s = fake.app();
     s.github.connecting = true;
     let mut seen = Vec::new();
@@ -239,7 +366,7 @@ fn it_opens_from_disk_without_network() {
     assert_eq!(s.diffs[at].files().len(), 2);
     let mut rt = window(s, (1440.0, 900.0));
     let said = words(&mut rt);
-    assert!(said.contains("Can't reach GitHub. Read just now") && !said.contains("Sample data"), "{said}");
+    assert!(said.contains("Can't reach GitHub. Read 1h ago") && !said.contains("Sample data"), "{said}");
 
     #[cfg(unix)]
     {
@@ -429,6 +556,84 @@ fn evidence_that_could_be_about_two_prs_joins_neither() {
 }
 
 #[test]
+fn a_short_name_joins_nothing_when_one_of_two_is_taken() {
+    let fake = Fake::new("taken");
+    send(&fake, "SebastianV75/twoup", "4");
+    let mut i = fake.inbox();
+    i.pulls.push(Pull { repo: "someone/twoup".into(), ..i.pulls[0].clone() });
+    let mut s = fake.app();
+    s.hear(News::Inbox(i));
+    s.receive(inbox::load_all(&fake.0));
+    let at = row(&s, 4);
+    assert!(s.story(at).is_some());
+    send(&fake, "twoup", "4");
+    s.receive(inbox::load_all(&fake.0));
+    assert_eq!((s.stories.len(), s.count(None)), (2, 5), "it could be about the other one");
+}
+
+#[test]
+fn an_answer_goes_to_the_story_that_is_shown() {
+    let fake = Fake::new("answer");
+    let mut s = fake.app();
+    s.hear(News::Inbox(fake.inbox()));
+    send(&fake, "SebastianV75/twoup", "4");
+    let mut now = inbox::load_all(&fake.0);
+    s.receive(now.clone());
+    s.receive(Vec::new());
+    now[0].repo = "twoup".into();
+    s.receive(now);
+    let at = row(&s, 4);
+    assert_eq!((s.stories.len(), s.story(at).unwrap().repo.as_str()), (2, "twoup"));
+    s.open(at);
+    // The folder of that name is the one it writes to.
+    send(&fake, "twoup", "4");
+    s.merge();
+    assert_eq!(s.problem, None);
+    assert!(s.story(at).unwrap().decision(&fake.0).is_some());
+    assert!(inbox::load_all(&fake.0).iter().find(|t| t.repo != "twoup").unwrap().decision(&fake.0).is_none());
+}
+
+#[test]
+fn what_is_kept_is_only_for_who_read_it() {
+    // A file where the folder should be: nothing is written.
+    let fake = Fake::new("private");
+    fake.set("github", "");
+    assert!(private(&fake.0.join("github")).is_err());
+
+    let p = |repo: &str| Pull { repo: repo.into(), ..fake.inbox().pulls.remove(0) }.file(&fake.0);
+    assert_ne!(p("acme/ui.kit"), p("acme/ui_kit"));
+    assert!(p("acme/ui.kit").ends_with("acme,ui.kit-4.json"));
+
+    // Someone else signed in.
+    let fake = Fake::new("account");
+    let bin = fake.0.join("gh");
+    let dir = fake.0.join("github");
+    let i = fake.inbox();
+    private(&dir).unwrap();
+    keep(&dir, "inbox.json", &Inbox { login: "octocat".into(), read: 0, ..i.clone() }).unwrap();
+    let theirs = i.pulls[0].file(&dir);
+    fs::write(&theirs, "{}").unwrap();
+    let line = watch(&fake.0, move || Some(Gh::at(bin.clone())), Arc::new(|| {}));
+    next(&line.news);
+    next(&line.news);
+    assert!(!theirs.exists());
+}
+
+#[test]
+fn a_moved_base_leaves_open_whether_it_fits() {
+    let fake = Fake::new("base");
+    let old = fake.inbox();
+    let mut new = old.clone();
+    new.pulls[0].fits = Fits::Unknown;
+    let mut moved = new.clone();
+    settle(&mut new, Some(&old));
+    assert_eq!(new.pulls[0].fits, old.pulls[0].fits);
+    moved.pulls[0].base_sha = "abc".into();
+    settle(&mut moved, Some(&old));
+    assert_eq!(moved.pulls[0].fits, Fits::Unknown);
+}
+
+#[test]
 fn news_never_moves_what_is_being_read() {
     let fake = Fake::new("still");
     let mut s = fake.app();
@@ -442,7 +647,7 @@ fn news_never_moves_what_is_being_read() {
     assert_eq!((s.sel, s.count(None), s.news.as_deref()), (at, 4, Some("New commits on #6")));
     i.pulls.remove(2);
     s.hear(News::Inbox(i));
-    assert!(s.sel != at && s.news.as_deref() == Some("#6 was closed on GitHub"));
+    assert!(s.sel != at && s.news.as_deref() == Some("#6 left your GitHub list"));
 }
 
 #[test]
@@ -451,7 +656,7 @@ fn dates_and_odd_files_are_read_right() {
     assert_eq!(seconds("2024-02-29T12:30:05Z"), Some(1_709_209_805));
     assert_eq!(seconds("2026-12-22T04:09:35Z"), Some(1_797_912_575));
     assert_eq!((seconds("soon"), seconds("2024-13-01T00:00:00Z")), (None, None));
-    let raw = |name: &str, status: &str, patch: Option<&str>| RawFile { filename: name.into(), previous_filename: None, status: status.into(), patch: patch.map(Into::into) };
+    let raw = |name: &str, status: &str, patch: Option<&str>| RawFile { filename: name.into(), previous_filename: None, status: status.into(), patch: patch.map(Into::into), contents_url: String::new() };
     let f = file(&raw("a b/ü.ts", "added", Some("@@ -0,0 +1,2 @@\n+--- a/x\n+two")));
     assert_eq!((f.old_path.as_deref(), f.new_path.as_deref(), f.additions()), (None, Some("a b/ü.ts"), 2));
     // A picture has no lines to show.

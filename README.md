@@ -45,7 +45,7 @@ Twoup is young. This is what to expect before you install it.
 | | |
 | --- | --- |
 | **Works** | Agents send captures, marks and measurements. You approve or request changes, and they read your answer. Your open GitHub PRs, and the ones waiting for your review, show up with their code, checks and comments. |
-| **Samples only** | Findings, request against result, behavior timelines, code view and merging. Without GitHub, the app opens with seven sample PRs that show where it is going. |
+| **Samples only** | Findings, request against result, behavior timelines and merging. Without GitHub, the app opens with seven sample PRs that show where it is going. |
 | **Not yet** | Writing to GitHub. Approving in Twoup tells your agent; it does not touch GitHub. |
 
 ## Install
@@ -131,9 +131,9 @@ Everything stays on this machine, in `~/.local/share/twoup/inbox` (or `TWOUP_DIR
 
 Install [GitHub CLI](https://cli.github.com) and sign in once with `gh auth login`. Twoup then lists your open PRs and the ones waiting for your review. `gh` keeps the login: Twoup never sees a token, and it only reads.
 
-- **Evidence.** What an agent sends with `twoup add` joins the PR with the same repository and number. `--repo` takes `owner/name`, or just `name`.
+- **Evidence.** What an agent sends with `twoup add` joins the PR with the same repository and number. `--repo` takes `owner/name`, or just `name` if only one listed repository is called that: when two are, it joins neither.
 - **Offline.** What was read last is kept in the `github` folder of the inbox, readable only by you, so the window opens with it. It includes code from private repositories. Delete the folder to remove it.
-- **Limits.** It looks every one to five minutes, and stops when a tenth of your hourly GitHub allowance is left.
+- **Limits.** It looks at most once a minute while you use the window, less and less often when nothing changes, and not at all while the window is hidden. A PR is only read again when something in it changed. It stops when a tenth of your hourly GitHub allowance is left.
 - **Turning it off.** Set `TWOUP_GH=off` to use only the local inbox. `TWOUP_GH` also takes the path of `gh` if it is somewhere unusual.
 
 ## Shortcuts

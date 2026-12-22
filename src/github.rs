@@ -25,7 +25,11 @@ const PLACES: &[&str] = &["/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/opt/loc
 const LIMIT: Duration = Duration::from_secs(30);
 /// Seconds between two looks at GitHub: the least, and the most when nothing changes.
 const SOON: u64 = 60;
-const LATE: u64 = 300;
+const LATE: u64 = 900;
+/// The most while checks run.
+const RUNNING: u64 = 120;
+/// The least while another window is being used, and the most after a failure.
+const ASIDE: u64 = 300;
 /// Going down the list with `j` asks only for the one it stops at.
 const REST: Duration = Duration::from_millis(250);
 /// The description is cut here, in characters, so the evidence stays in the window.
@@ -42,9 +46,10 @@ fragment found on SearchResultItemConnection {
   issueCount
   nodes {
     ... on PullRequest {
-      number title bodyText url isDraft createdAt headRefOid additions deletions changedFiles mergeable reviewDecision
+      number title bodyText url isDraft createdAt updatedAt headRefOid additions deletions changedFiles mergeable reviewDecision
       author { login }
       repository { nameWithOwner }
+      baseRef { target { oid } }
       commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
     }
   }
@@ -106,6 +111,9 @@ pub struct Pull {
     pub number: u32,
     /// The commit all of this is about.
     pub head_sha: String,
+    /// The newest commit of the branch it goes into.
+    #[serde(default)]
+    pub base_sha: String,
     pub title: String,
     pub body: String,
     pub author: String,
@@ -115,6 +123,9 @@ pub struct Pull {
     pub url: String,
     /// Seconds since 1970.
     pub opened: u64,
+    /// When it last changed, in seconds since 1970. Pushes, reviews and comments count; checks don't.
+    #[serde(default)]
+    pub updated: u64,
     pub additions: u32,
     pub deletions: u32,
     pub files: u32,
@@ -203,7 +214,8 @@ impl Pull {
     }
 
     fn file(&self, dir: &Path) -> PathBuf {
-        let safe: String = self.repo.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
+        // A comma can't be in a name, so no two repositories share a file.
+        let safe: String = self.repo.chars().map(|c| if c.is_ascii_alphanumeric() || "-_.".contains(c) { c } else { ',' }).collect();
         dir.join(format!("{safe}-{}.json", self.number))
     }
 }
@@ -238,8 +250,9 @@ pub struct Note {
 
 /// What only the open PR needs.
 pub struct Detail {
-    /// The commit `files` is about.
+    /// The commit `files` is about, and the one the checks are.
     pub head: String,
+    pub checked: String,
     pub files: Vec<FileDiff>,
     pub checks: Vec<Check>,
     /// Newest first.
@@ -443,6 +456,7 @@ fn pull(v: &Value, login: &str) -> Option<Pull> {
         repo: v["repository"]["nameWithOwner"].as_str()?.into(),
         number: v["number"].as_u64()?.try_into().ok()?,
         head_sha: v["headRefOid"].as_str()?.into(),
+        base_sha: v["baseRef"]["target"]["oid"].as_str().unwrap_or_default().into(),
         title: text("title"),
         // Templates and tables leave mostly empty lines.
         body: short(&text("bodyText").split_whitespace().collect::<Vec<_>>().join(" "), LONG),
@@ -451,6 +465,7 @@ fn pull(v: &Value, login: &str) -> Option<Pull> {
         draft: v["isDraft"].as_bool().unwrap_or(false),
         url: text("url"),
         opened: v["createdAt"].as_str().and_then(seconds).unwrap_or_else(now),
+        updated: v["updatedAt"].as_str().and_then(seconds).unwrap_or(0),
         additions: count("additions"),
         deletions: count("deletions"),
         files: count("changedFiles"),
@@ -511,6 +526,9 @@ struct RawFile {
     /// Missing for binary and very large files.
     #[serde(default)]
     patch: Option<String>,
+    /// Ends in the commit it was read from.
+    #[serde(default)]
+    contents_url: String,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -557,7 +575,8 @@ struct RawNote {
     submitted_at: Option<String>,
 }
 
-/// Everything read about one PR, as it is kept on disk.
+/// Everything read about one PR, as it is kept on disk. The list tells when it is out of date, so
+/// GitHub is only asked about a PR that changed.
 #[derive(Default, Serialize, Deserialize)]
 struct Kept {
     repo: String,
@@ -565,6 +584,11 @@ struct Kept {
     /// The commit `files` is about, and the one the checks are.
     head: String,
     checked: String,
+    /// The [`Pull::updated`] and [`Pull::ci`] these are good for. Nothing until all of it was read.
+    #[serde(default)]
+    updated: Option<u64>,
+    #[serde(default)]
+    ci: Option<Ci>,
     files: Page<Vec<RawFile>>,
     runs: Page<RawRuns>,
     statuses: Page<RawStatuses>,
@@ -578,9 +602,16 @@ impl Kept {
         read(&p.file(dir)).filter(|k: &Kept| (k.number, &k.repo) == (p.number, &p.repo))
     }
 
-    /// Asks for what changed. Returns whether anything did, until when to stop, and what failed.
+    /// Whether the code and comments, and the checks, may be other ones by now.
+    fn old(&self, p: &Pull) -> (bool, bool) {
+        let pushed = self.checked != p.head_sha;
+        (pushed || self.updated != Some(p.updated), pushed || p.ci == Ci::Running || self.ci != Some(p.ci))
+    }
+
+    /// Asks for what may have changed. Returns whether anything did, until when to stop, and what failed.
     fn refresh(&mut self, gh: &Gh, p: &Pull) -> (bool, Option<u64>, Option<Trouble>) {
         let Some(at) = p.api() else { return (false, None, Some(Trouble::Other("unexpected repository name".into()))) };
+        let (talk, checks) = self.old(p);
         (self.repo, self.number) = (p.repo.clone(), p.number);
         let mut changed = false;
         if self.checked != p.head_sha {
@@ -590,38 +621,47 @@ impl Kept {
         }
         let (n, sha) = (p.number, &p.head_sha);
         let (mut until, mut trouble) = (None, None);
-        let (files, rest) = thread::scope(|s| {
+        let (files, said, ran) = thread::scope(|s| {
             macro_rules! ask {
-                ($page:ident, $path:expr) => {{
+                ($when:ident, $page:ident, $path:expr) => {{
                     let page = &mut self.$page;
                     let path = $path;
-                    s.spawn(move || {
-                        gh.get(&path, page.etag.as_deref()).map(|(new, until)| {
-                            let changed = new.is_some();
-                            if let Some(new) = new {
-                                *page = new;
-                            }
-                            (changed, until)
+                    $when.then(|| {
+                        s.spawn(move || {
+                            gh.get(&path, page.etag.as_deref()).map(|(new, until)| {
+                                let changed = new.is_some();
+                                if let Some(new) = new {
+                                    *page = new;
+                                }
+                                (changed, until)
+                            })
                         })
                     })
                 }};
             }
-            let files = ask!(files, format!("{at}/pulls/{n}/files?per_page=100"));
-            let rest = [
-                ask!(runs, format!("{at}/commits/{sha}/check-runs?per_page=100")),
-                ask!(statuses, format!("{at}/commits/{sha}/status?per_page=100")),
-                ask!(reviews, format!("{at}/pulls/{n}/reviews?per_page=100")),
-                ask!(lines, format!("{at}/pulls/{n}/comments?per_page=100&sort=created&direction=desc")),
-                ask!(comments, format!("{at}/issues/{n}/comments?per_page=100")),
+            let files = ask!(talk, files, format!("{at}/pulls/{n}/files?per_page=100"));
+            let said = [
+                ask!(talk, reviews, format!("{at}/pulls/{n}/reviews?per_page=100")),
+                ask!(talk, lines, format!("{at}/pulls/{n}/comments?per_page=100&sort=created&direction=desc")),
+                ask!(talk, comments, format!("{at}/issues/{n}/comments?per_page=100")),
             ];
-            let done = |h: thread::ScopedJoinHandle<_>| h.join().unwrap_or(Err(Trouble::Other("the request failed".into())));
-            (done(files), rest.map(done))
+            let ran = [
+                ask!(checks, runs, format!("{at}/commits/{sha}/check-runs?per_page=100")),
+                ask!(checks, statuses, format!("{at}/commits/{sha}/status?per_page=100")),
+            ];
+            // One that was not asked for is as good as one that said "nothing new".
+            let done = |h: Option<thread::ScopedJoinHandle<_>>| h.map_or(Ok((false, None)), |h| h.join().unwrap_or(Err(Trouble::Other("the request failed".into()))));
+            (done(files), said.map(done), ran.map(done))
         });
-        if files.is_ok() && self.head != p.head_sha {
-            self.head.clone_from(&p.head_sha);
-            changed = true;
+        if files.is_ok() {
+            // A push since the list was read makes these the files of another commit.
+            let of = self.files.body.first().and_then(|f| f.contents_url.rsplit_once("?ref=")).map_or(p.head_sha.as_str(), |(_, sha)| sha);
+            changed |= self.head != of;
+            self.head = of.to_owned();
         }
-        for r in [files].into_iter().chain(rest) {
+        self.updated = (files.is_ok() && self.head == p.head_sha && said.iter().all(Result::is_ok)).then_some(p.updated);
+        self.ci = ran.iter().all(Result::is_ok).then_some(p.ci);
+        for r in [files].into_iter().chain(said).chain(ran) {
             match r {
                 Ok((c, u)) => {
                     changed |= c;
@@ -649,7 +689,7 @@ impl Kept {
         checks.extend(self.statuses.body.statuses.iter().map(|s| Check { name: s.context.clone(), passed: (s.state != "pending").then_some(s.state == "success") }));
         let mut notes: Vec<Note> = [&self.reviews, &self.lines, &self.comments].iter().flat_map(|p| &p.body).filter_map(note).collect();
         notes.sort_by_key(|n| std::cmp::Reverse(n.at));
-        Detail { head: self.head.clone(), files: self.files.body.iter().map(file).collect(), checks, notes }
+        Detail { head: self.head.clone(), checked: self.checked.clone(), files: self.files.body.iter().map(file).collect(), checks, notes }
     }
 }
 
@@ -707,36 +747,59 @@ fn file(r: &RawFile) -> FileDiff {
 
 /// Seconds to wait before looking again, after this many looks that found nothing new.
 fn pace(quiet: u32) -> u64 {
-    (SOON << quiet.min(3)).min(LATE)
+    (SOON << quiet.min(4)).min(LATE)
 }
 
-/// Keeps to itself what it holds: private code ends up here.
-fn private(dir: &Path) {
-    let _ = fs::create_dir_all(dir);
+/// Makes the folder readable only by its owner: private code ends up here. Nothing may be written
+/// if that fails.
+fn private(dir: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(dir)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
     }
+    Ok(())
 }
 
-/// Reads GitHub in the background: the list by itself, and the PRs sent through what it returns.
-/// `wake` is called whenever there is news.
-pub fn watch(root: &Path, gh: impl Fn() -> Option<Gh> + Clone + Send + 'static, wake: Waker) -> (Sender<Pull>, Receiver<News>) {
+/// How much the window is being looked at.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Look {
+    /// Nobody can see it, so GitHub is left alone.
+    Away,
+    /// It can be seen, and another window is being used.
+    Aside,
+    #[default]
+    Here,
+}
+
+/// The window's side of [`watch`].
+pub struct Line {
+    /// Asks for what only an open PR needs, if what is kept of it is out of date.
+    pub want: Sender<Pull>,
+    /// Says how the window is looked at. Saying it again means it is being used.
+    pub look: Sender<Look>,
+    pub news: Receiver<News>,
+}
+
+/// Reads GitHub in the background: the list while someone looks at the window, and the PRs asked
+/// for. `wake` is called whenever there is news.
+pub fn watch(root: &Path, gh: impl Fn() -> Option<Gh> + Clone + Send + 'static, wake: Waker) -> Line {
     let dir = root.join("github");
-    let (news, inbox) = channel();
+    let (tx, news) = channel();
     let (want, wanted) = channel();
+    let (look, looks) = channel();
     let tell = move |n| {
-        let sent = news.send(n).is_ok();
+        let sent = tx.send(n).is_ok();
         wake();
         sent
     };
     thread::spawn({
         let (dir, gh, tell) = (dir.clone(), gh.clone(), tell.clone());
-        move || watch_list(&dir, gh, tell)
+        move || watch_list(&dir, gh, &looks, tell)
     });
     thread::spawn(move || watch_open(&dir, gh, &wanted, tell));
-    (want, inbox)
+    Line { want, look, news }
 }
 
 /// What is on disk, without asking anyone: the list and the `n`th PR in it.
@@ -747,53 +810,121 @@ pub fn kept(root: &Path, n: usize) -> Vec<News> {
     [News::Inbox(i)].into_iter().chain(pull).collect()
 }
 
-fn watch_list(dir: &Path, gh: impl Fn() -> Option<Gh>, tell: impl Fn(News) -> bool) {
-    let mut last: Option<Inbox> = read(&dir.join("inbox.json"));
-    if let Some(i) = &last
-        && !tell(News::Inbox(i.clone()))
-    {
-        return;
+const NEVER: Duration = Duration::from_secs(86_400);
+
+/// When to read the list next.
+#[derive(Default)]
+struct Pace {
+    look: Look,
+    /// The last time it was tried, in seconds since 1970, and whether that failed.
+    tried: u64,
+    failed: bool,
+    /// How many times in a row there was nothing new.
+    quiet: u32,
+    /// Checks are running on some PR.
+    running: bool,
+    /// GitHub must be left alone until then.
+    until: Option<u64>,
+}
+
+impl Pace {
+    fn hear(&mut self, look: Look) {
+        if look == Look::Here {
+            self.quiet = 0;
+            if self.look != look && self.failed {
+                // Back from signing in, perhaps.
+                self.tried = 0;
+            }
+        }
+        self.look = look;
     }
-    let mut quiet = 0;
+
+    /// Seconds from `now`, or nothing while nobody looks.
+    fn wait(&self, now: u64) -> Option<u64> {
+        let most = if self.running { RUNNING } else if self.failed { ASIDE } else { LATE };
+        let calm = pace(self.quiet).min(most);
+        let gap = match self.look {
+            Look::Away => return None,
+            Look::Aside => calm.max(ASIDE),
+            Look::Here => calm,
+        };
+        // Never longer than the gap, in case the clock was set back.
+        let next = (self.tried + gap).saturating_sub(now).min(gap);
+        Some(next.max(self.until.map_or(0, |u| u.saturating_sub(now).min(3600))))
+    }
+}
+
+fn watch_list(dir: &Path, gh: impl Fn() -> Option<Gh>, looks: &Receiver<Look>, tell: impl Fn(News) -> bool) {
+    let mut last: Option<Inbox> = read(&dir.join("inbox.json"));
+    let mut pace = Pace::default();
+    let running = |i: &Inbox| i.pulls.iter().any(|p| p.ci == Ci::Running);
+    if let Some(i) = &last {
+        // Opening the window again right away asks nothing.
+        (pace.tried, pace.running) = (i.read, running(i));
+        if !tell(News::Inbox(i.clone())) {
+            return;
+        }
+    }
     loop {
-        let (news, until) = match gh().ok_or(Trouble::Missing).and_then(|gh| gh.inbox()) {
+        match pace.wait(now()) {
+            Some(0) => {}
+            wait => {
+                match looks.recv_timeout(wait.map_or(NEVER, Duration::from_secs)) {
+                    Ok(look) => pace.hear(look),
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => return,
+                }
+                continue;
+            }
+        }
+        // What was said in the meantime, so one look at the window is not taken for several.
+        for look in looks.try_iter() {
+            pace.hear(look);
+        }
+        if pace.look == Look::Away {
+            continue;
+        }
+        let got = gh().ok_or(Trouble::Missing).and_then(|gh| gh.inbox());
+        (pace.tried, pace.failed) = (now(), got.is_err());
+        let news = match got {
             Ok((mut i, until)) => {
                 settle(&mut i, last.as_ref());
                 let same = last.as_ref().is_some_and(|l| (&l.pulls, &l.login) == (&i.pulls, &i.login));
-                quiet = if same { quiet + 1 } else { 0 };
-                private(dir);
-                let _ = keep(dir, "inbox.json", &i);
+                pace.quiet = if same { pace.quiet + 1 } else { 0 };
+                (pace.running, pace.until) = (running(&i), until);
+                if last.as_ref().is_some_and(|l| l.login != i.login) {
+                    // Another account may not be allowed to read what this one was.
+                    forget(dir, &Inbox::default());
+                }
+                if private(dir).is_ok() {
+                    let _ = keep(dir, "inbox.json", &i);
+                }
                 forget(dir, &i);
                 last = Some(i.clone());
-                (News::Inbox(i), until)
+                News::Inbox(i)
             }
             Err(e) => {
-                quiet += 1;
-                let until = if let Trouble::Limited(u) = e { Some(u) } else { None };
-                (News::Trouble(e), until)
+                pace.quiet += 1;
+                pace.until = if let Trouble::Limited(u) = e { Some(u) } else { None };
+                News::Trouble(e)
             }
         };
         if !tell(news) {
             return;
         }
-        if let Some(u) = until
+        if let Some(u) = pace.until
             && !tell(News::Trouble(Trouble::Limited(u)))
         {
             return;
         }
-        thread::sleep(Duration::from_secs(pause(quiet, until)));
     }
 }
 
-fn pause(quiet: u32, until: Option<u64>) -> u64 {
-    until.map_or(0, |u| u.saturating_sub(now()).min(3600)).max(pace(quiet))
-}
-
 /// After each push GitHub takes a while to say whether it can be merged, and it asks itself again
-/// now and then. What it said about the same commit stands until then.
+/// now and then. What it said about the same two commits stands until then.
 fn settle(i: &mut Inbox, last: Option<&Inbox>) {
     for p in i.pulls.iter_mut().filter(|p| p.fits == Fits::Unknown) {
-        if let Some(old) = last.and_then(|l| l.pulls.iter().find(|o| o.same(p) && o.head_sha == p.head_sha)) {
+        if let Some(old) = last.and_then(|l| l.pulls.iter().find(|o| o.same(p) && (&o.head_sha, &o.base_sha) == (&p.head_sha, &p.base_sha))) {
             p.fits = old.fits;
         }
     }
@@ -810,47 +941,48 @@ fn forget(dir: &Path, i: &Inbox) {
     }
 }
 
+/// Has no clock of its own: the window asks again after each look at the list.
 fn watch_open(dir: &Path, gh: impl Fn() -> Option<Gh>, wanted: &Receiver<Pull>, tell: impl Fn(News) -> bool) {
-    const NEVER: Duration = Duration::from_secs(86_400);
     let mut open: Option<(Pull, Kept)> = None;
     let mut wait = NEVER;
-    let (mut quiet, mut paused) = (0, 0);
+    let mut paused = 0;
     loop {
         match wanted.recv_timeout(wait) {
             Ok(p) => {
-                let kept = Kept::load(dir, &p);
-                if let Some(k) = &kept
-                    && !tell(News::Pull { pull: Box::new(p.clone()), detail: Some(k.detail()), trouble: None })
-                {
-                    return;
-                }
-                open = Some((p, kept.unwrap_or_default()));
-                (wait, quiet) = (REST, 0);
+                let kept = match open.take() {
+                    Some((was, kept)) if was.same(&p) => kept,
+                    _ => {
+                        let kept = Kept::load(dir, &p);
+                        if let Some(k) = &kept
+                            && !tell(News::Pull { pull: Box::new(p.clone()), detail: Some(k.detail()), trouble: None })
+                        {
+                            return;
+                        }
+                        kept.unwrap_or_default()
+                    }
+                };
+                wait = if kept.old(&p) == (false, false) { NEVER } else { REST };
+                open = Some((p, kept));
                 continue;
             }
-            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Timeout) => wait = NEVER,
             Err(RecvTimeoutError::Disconnected) => return,
         }
-        let Some((p, kept)) = &mut open else {
-            wait = NEVER;
-            continue;
-        };
+        let Some((p, kept)) = &mut open else { continue };
         let (changed, until, trouble) = match gh() {
             _ if paused > now() => (false, Some(paused), Some(Trouble::Limited(paused))),
             None => (false, None, Some(Trouble::Missing)),
             Some(gh) => kept.refresh(&gh, p),
         };
-        if changed {
-            private(dir);
+        // Also when nothing came: it says what it is good for now.
+        if (changed || trouble.is_none()) && private(dir).is_ok() {
             let _ = keep(dir, p.file(dir).file_name().and_then(|n| n.to_str()).unwrap_or("pull.json"), kept);
         }
         // Without this, a PR nothing was ever read about would say it is loading forever.
         if !tell(News::Pull { pull: Box::new(p.clone()), detail: changed.then(|| kept.detail()), trouble }) {
             return;
         }
-        quiet = if changed { 0 } else { quiet + 1 };
         paused = until.unwrap_or(0);
-        wait = Duration::from_secs(pause(quiet, until));
     }
 }
 
