@@ -38,6 +38,13 @@ describe("hero", { concurrency: 4 }, () => {
   const near = (value, expected, room = 0.6) =>
     assert.ok(Math.abs(value - expected) <= room, `${value} should be about ${expected}`);
   const opened = (page) => page.waitForTimeout(1600);
+  /** Slows what CSS moves, so a busy machine still finds the opening under way. */
+  const slowed = async (page) => {
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Animation.enable");
+    await cdp.send("Animation.setPlaybackRate", { playbackRate: 0.1 });
+    await page.reload({ waitUntil: "load" });
+  };
 
   test("the whole comparison is in the first screen at 1440 x 900", () =>
     visit({}, async (page) => {
@@ -91,7 +98,7 @@ describe("hero", { concurrency: 4 }, () => {
 
   test("the line opens from the right once, and a scroll takes over from where it is", () =>
     visit({}, async (page) => {
-      await page.reload({ waitUntil: "load" });
+      await slowed(page);
       assert.ok((await at(page)) > 60);
       await page.mouse.wheel(0, 30);
       await page.waitForTimeout(100);
@@ -105,7 +112,8 @@ describe("hero", { concurrency: 4 }, () => {
 
   test("a drag during the opening takes the line, and it stays there", () =>
     visit({}, async (page) => {
-      await page.reload({ waitUntil: "load" });
+      await slowed(page);
+      assert.ok((await at(page)) > 60);
       const box = await page.locator("#hero [data-stage]").boundingBox();
       await page.mouse.click(box.width * 0.2, box.y + 100);
       await opened(page);
@@ -188,7 +196,7 @@ describe("hero", { concurrency: 4 }, () => {
       near(await at(page), 50);
       await scrollTo(page, 200);
       near(await at(page), 50);
-      await page.getByRole("slider").press("ArrowRight");
+      await page.locator("#hero").getByRole("slider").press("ArrowRight");
       await frames(page);
       near(await at(page), 54);
     }));
