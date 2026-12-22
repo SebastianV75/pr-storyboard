@@ -21,6 +21,7 @@ use rune_kit::diff::{Annotation, DiffMode, DiffState, FileDiff, LineRef, Side};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 
@@ -41,6 +42,8 @@ pub struct ListCache {
     fingerprint: u64,
     valid: bool,
     entries: Vec<ListEntry>,
+    /// Which PR of the list each entry is, from 1. Headings are none.
+    positions: Rc<[Option<usize>]>,
 }
 
 pub struct App {
@@ -207,10 +210,25 @@ impl App {
                     cache.entries.push(ListEntry::Pr(i));
                 }
             }
+            let mut n = 0;
+            cache.positions = cache
+                .entries
+                .iter()
+                .map(|e| {
+                    matches!(e, ListEntry::Pr(_)).then(|| {
+                        n += 1;
+                        n
+                    })
+                })
+                .collect();
             cache.fingerprint = fp;
             cache.valid = true;
         }
         (fp, cache.entries.len())
+    }
+
+    pub fn list_positions(&self) -> Rc<[Option<usize>]> {
+        self.list_cache.borrow().positions.clone()
     }
 
     pub fn list_entry(&self, idx: usize) -> ListEntry {

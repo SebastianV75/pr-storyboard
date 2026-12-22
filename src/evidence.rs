@@ -22,6 +22,7 @@ pub fn pin(t: &Theme, n: usize, on: bool) -> El {
         .fill(if on { t.red } else { t.red.alpha(0.0) })
         .border(1.25, if on { t.red } else { t.red.alpha(0.7) })
         .child(text((n + 1).to_string()).font(SMALL_MEDIUM.lh(18.0)).color(ink))
+        .a11y_hidden()
 }
 
 /// How far the outline steps out when its finding is pointed at.
@@ -66,7 +67,7 @@ fn callout(s: &App, c: Capture, at: usize, m: &Mark, k: f32, labels: bool) -> Ve
     if m.spot == Spot::Changed && m.label == "Changed" {
         return vec![outline];
     }
-    let badge = el().key("badge").size(18.0, 18.0).radius(9.0).center().fill(if on { Color::WHITE } else { c }).child(match m.spot {
+    let badge = el().key("badge").a11y_hidden().size(18.0, 18.0).radius(9.0).center().fill(if on { Color::WHITE } else { c }).child(match m.spot {
         Spot::Finding(i) => text((i + 1).to_string()).font(SMALL_MEDIUM.lh(18.0)).color(if on { c } else { Color::WHITE }),
         Spot::Fine => icon(CHECK, 16.0, c),
         Spot::Changed => el().size(6.0, 6.0).radius(3.0).fill(c),
@@ -123,20 +124,39 @@ fn picture(s: &App, c: Capture, after: bool, k: f32) -> El {
 }
 
 fn tag(label: &str) -> El {
-    row().h(24.0).px(9.0).items_center().radius(6.0).fill(Color::srgb(0x101214).alpha(0.82)).child(
+    row().a11y_hidden().h(24.0).px(9.0).items_center().radius(6.0).fill(Color::srgb(0x101214).alpha(0.82)).child(
         text(label).font(SMALL_MEDIUM).color(Color::WHITE),
     )
+}
+
+/// What the outlines on the capture point at, in words.
+fn marked(c: Capture) -> String {
+    let (mut said, mut changed) = (Vec::new(), 0);
+    for m in capture::marks(c) {
+        match m.spot {
+            Spot::Finding(i) => said.push(format!("Finding {}: {}.", i + 1, m.label)),
+            Spot::Changed if m.label == "Changed" => changed += 1,
+            Spot::Fine | Spot::Changed => said.push(format!("{}.", m.label)),
+        }
+    }
+    match changed {
+        0 => {}
+        1 => said.push("1 part changed.".into()),
+        n => said.push(format!("{n} parts changed.")),
+    }
+    said.join(" ")
 }
 
 /// The two captures, one over the other with a divider or next to each other. Both are always the
 /// same two frames, so changing mode moves them instead of replacing them.
 pub fn interface(s: &App, t: &Theme, c: Capture, w: f32) -> El {
+    let figure = || col().key("interface").role("figure").label(if capture::has_before(c) { "Captures before and after" } else { "Capture" });
     let caption = match c {
         Capture::Shots(p) if p.before.is_none() => "This page did not exist before.",
         Capture::Shots(p) if p.marks.is_empty() => "Before and after look the same. The captures may not show the change.",
-        _ => return compare(s, t, c, w),
+        _ => return figure().description(marked(c)).w(w).child(compare(s, t, c, w)),
     };
-    col().w(w).items_center().gap(10.0).child(compare(s, t, c, w)).child(text(caption).font(BODY).color(t.text_2))
+    figure().description(marked(c)).w(w).items_center().gap(10.0).child(compare(s, t, c, w)).child(text(caption).font(BODY).color(t.text_2))
 }
 
 fn compare(s: &App, t: &Theme, c: Capture, room: f32) -> El {
@@ -159,7 +179,7 @@ fn compare(s: &App, t: &Theme, c: Capture, room: f32) -> El {
     let left = if sides { from + fw + GAP } else { from };
 
     // Drawn once at full size and scaled, so the picture grows and shrinks as one.
-    let shot = |after: bool| el().key("shot").absolute(0.0, 0.0).size(w, h).origin(0.0, 0.0).scale(z).child(picture(s, c, after, k));
+    let shot = |after: bool| el().key("shot").absolute(0.0, 0.0).size(w, h).origin(0.0, 0.0).scale(z).a11y_hidden().child(picture(s, c, after, k));
     let edge = || el().key("edge").absolute(0.0, 0.0).size(fw, fh).radius(9.0).border(1.0, t.line_strong);
     let mut new = el().key("frame-after").absolute(left, top).size(fw, fh).clip_rounded(9.0).child(shot(true));
     let mut old = el()
@@ -327,13 +347,19 @@ fn chart(s: &App, t: &Theme, p: &'static Perf, w: f32) -> El {
     let (before, after) = (pts(p.before), pts(p.after));
 
     let mut grid = Shape::new();
-    let mut e = el().key("chart").w(w).h(PH + 36.0);
+    // The points can be read one at a time below. This is the shape of it.
+    let went = |v: &[f32]| format!("{} to {}", number(v[0]), with_unit(v[n - 1], p.unit));
+    let mut about = format!("Over {} to {} {}. Before: {}. After: {}.", p.xs[0], p.xs[n - 1], p.x_label, went(p.before), went(p.after));
+    if let Some(b) = p.budget {
+        about += &format!(" Target: {}.", with_unit(b, p.unit));
+    }
+    let mut e = el().key("chart").role("figure").label(p.title).description(about).w(w).h(PH + 36.0);
     // Whichever split gives round numbers.
     let steps = if p.top % 3.0 == 0.0 { 3 } else { 4 };
     for i in 0..=steps {
         let v = p.top * i as f32 / steps as f32;
         grid = grid.line([left, py(v)], [left + pw, py(v)], 1.0, LineCap::Butt, t.line);
-        e = e.child(text(number(v)).font(SMALL).color(t.text_3).align(Align::End).w(left - 10.0).absolute(0.0, py(v) - 8.0));
+        e = e.child(text(number(v)).font(SMALL).color(t.text_3).align(Align::End).w(left - 10.0).absolute(0.0, py(v) - 8.0).a11y_hidden());
     }
     // The gained area, faintly, so the difference reads before any number does.
     let mut area = before.clone();
@@ -345,7 +371,7 @@ fn chart(s: &App, t: &Theme, p: &'static Perf, w: f32) -> El {
             grid = grid.line([x, py(b)], [(x + 4.0).min(left + pw), py(b)], 1.0, LineCap::Butt, t.text_3);
             x += 8.0;
         }
-        e = e.child(text(format!("Target {}", with_unit(b, p.unit))).font(SMALL).color(t.text_2).absolute(left + 8.0, py(b) - 20.0));
+        e = e.child(text(format!("Target {}", with_unit(b, p.unit))).font(SMALL).color(t.text_2).absolute(left + 8.0, py(b) - 20.0).a11y_hidden());
     }
     if let Some(i) = s.hover {
         grid = grid.line([px(i), 8.0], [px(i), 8.0 + PH], 1.0, LineCap::Butt, t.line_strong);
@@ -356,7 +382,7 @@ fn chart(s: &App, t: &Theme, p: &'static Perf, w: f32) -> El {
     let at = s.hover.unwrap_or(n - 1).min(n - 1);
     let dots = dot(dot(Shape::new(), before[at], t.text_3), after[at], t.green);
     // How it was, then how it is, then what that gained. Moving to a PR with the keyboard skips it.
-    let layer = |key: &str, sh: Shape| canvas(sh).key(key.to_owned()).absolute(0.0, 0.0).size(w, PH + 16.0);
+    let layer = |key: &str, sh: Shape| canvas(sh).key(key.to_owned()).a11y_hidden().absolute(0.0, 0.0).size(w, PH + 16.0);
     let line = |key: &str, pts: Vec<[f32; 2]>, width: f32, c: Color, wait: f32| {
         layer(key, Shape::new().stroke(pts, width, c))
             .transition(Transition::draw())
@@ -377,12 +403,13 @@ fn chart(s: &App, t: &Theme, p: &'static Perf, w: f32) -> El {
     for (i, x) in p.xs.iter().enumerate() {
         let label = if i == n - 1 { format!("{x} {}", p.x_label) } else { x.to_string() };
         let c = if s.hover == Some(i) { t.text } else { t.text_3 };
-        let l = text(label).font(SMALL).color(c).single_line();
+        let l = text(label).font(SMALL).color(c).single_line().a11y_hidden();
         e = e.child(if i == n - 1 { l.absolute(px(i) - 14.0, PH + 18.0) } else { l.align(Align::Center).w(60.0).absolute(px(i) - 30.0, PH + 18.0) });
     }
     // The lines are named at their ends, so there is no legend to match up.
     let end = |label: &str, v: f32, c: Color, y: f32| {
         col()
+            .a11y_hidden()
             .absolute(left + pw + 14.0, y)
             .child(text(label).font(SMALL).color(t.text_2))
             .child(text(with_unit(v, p.unit)).font(NUMBER).color(c))
@@ -447,7 +474,7 @@ fn metrics(s: &App, t: &Theme, p: &'static Perf, w: f32) -> El {
             .child(num(m.after, t.text))
             .child(text(change(m.before, m.after)).font(SMALL_MEDIUM).color(tone).align(Align::End).w(74.0).single_line());
         if let Some(f) = m.finding {
-            r = r.role("button").label(format!("{}, {} to {}", m.name, with_unit(m.before, m.unit), with_unit(m.after, m.unit))).focusable(true).on_press(move |s: &mut App, tx: &mut Tx| crate::view::point(s, f, tx));
+            r = r.role("button").label(format!("{}, {} to {}, {}", m.name, with_unit(m.before, m.unit), with_unit(m.after, m.unit), change(m.before, m.after))).description(format!("Finding {}", f + 1)).focusable(true).on_press(move |s: &mut App, tx: &mut Tx| crate::view::point(s, f, tx));
         }
         table = table.child(r);
     }
@@ -467,7 +494,20 @@ pub fn behavior(s: &App, t: &Theme, w: f32) -> El {
             .line([left, ys], [left + pw, ys], 1.0, LineCap::Butt, t.line_strong)
             .line([left, yr], [left + pw, yr], 1.0, LineCap::Butt, t.line_strong);
         let sends: &[f32] = if after { &[0.0, 30.0] } else { &[0.0] };
-        let mut e = el().key(if after { "lane-after" } else { "lane-before" }).w(w).h(h).radius(9.0).fill(t.raised).border(1.0, t.line);
+        let mut e = el()
+            .key(if after { "lane-after" } else { "lane-before" })
+            .role("figure")
+            .label(if after { "After: retried after 30 s" } else { "Before: no retry" })
+            .description(if after {
+                "Harbor sends the webhook and gives up at 10 s. The receiver accepts it at 12 s. Harbor sends it again at 30 s and the receiver accepts it again, so the customer is charged twice. This is finding 1."
+            } else {
+                "Harbor sends the webhook and gives up at 10 s. The receiver accepts it at 12 s. Nothing is sent again."
+            })
+            .w(w)
+            .h(h)
+            .radius(9.0)
+            .fill(t.raised)
+            .border(1.0, t.line);
         for (i, &at) in sends.iter().enumerate() {
             let dup = i == 1;
             let c = if dup { t.red } else { t.text_2 };
@@ -483,10 +523,11 @@ pub fn behavior(s: &App, t: &Theme, w: f32) -> El {
                 .line([gx - 3.5, ys - 3.5], [gx + 3.5, ys + 3.5], 1.5, LineCap::Round, t.text_2)
                 .line([gx - 3.5, ys + 3.5], [gx + 3.5, ys - 3.5], 1.5, LineCap::Round, t.text_2);
             e = e
-                .child(text(if dup { "Retry" } else { "Send" }).font(SMALL_MEDIUM).color(if dup { t.red } else { t.text }).absolute(x(at) - 4.0, ys - 27.0))
-                .child(text(if dup { "Gives up" } else { "Gives up at 10 s" }).font(SMALL).color(t.text_2).absolute(gx - 4.0, ys - 27.0).single_line());
+                .child(text(if dup { "Retry" } else { "Send" }).a11y_hidden().font(SMALL_MEDIUM).color(if dup { t.red } else { t.text }).absolute(x(at) - 4.0, ys - 27.0))
+                .child(text(if dup { "Gives up" } else { "Gives up at 10 s" }).a11y_hidden().font(SMALL).color(t.text_2).absolute(gx - 4.0, ys - 27.0).single_line());
             e = e.child(if dup {
                 row()
+                    .a11y_hidden()
                     .absolute(0.0, yr + 17.0 + low)
                     .w(x(at + 12.0))
                     .justify_end()
@@ -495,13 +536,14 @@ pub fn behavior(s: &App, t: &Theme, w: f32) -> El {
                     .child(pin(t, 0, s.focus == 0))
                     .child(text("Accepted again, so the customer is charged twice").font(SMALL_MEDIUM).color(t.red).single_line())
             } else {
-                text("Accepted at 12 s").font(SMALL).color(t.text_2).single_line().absolute(x(at), yr + 14.0)
+                text("Accepted at 12 s").a11y_hidden().font(SMALL).color(t.text_2).single_line().absolute(x(at), yr + 14.0)
             });
         }
         for (y, l) in [(ys, "Harbor"), (yr, "Receiver")] {
-            e = e.child(text(l).font(SMALL).color(t.text_2).absolute(16.0, y - 8.0));
+            e = e.child(text(l).a11y_hidden().font(SMALL).color(t.text_2).absolute(16.0, y - 8.0));
         }
-        e.child(canvas(g).absolute(0.0, 0.0).size(w, h))
+        // Placed by time, the words only make sense seen. The description tells it in order.
+        e.child(canvas(g).absolute(0.0, 0.0).size(w, h).a11y_hidden())
     };
     let title = |l: &str, d: &str| {
         row().gap(10.0).child(text(l).font(SMALL_MEDIUM).color(t.text)).child(text(d).font(SMALL).color(t.text_3))

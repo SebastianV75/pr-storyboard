@@ -6,7 +6,7 @@ use crate::theme::*;
 use crate::ui::*;
 use crate::{App, Filter, ListEntry, evidence, group_label};
 use rune::tok::motion;
-use rune::{Align, Anim, Curve, Cx, Edge, Effect, El, FocusGroupAxis, FocusGroupMove, GrowthSpec, Key, KeyEvent, LiveRegion, ScrollSpec, Span, Spring, Transition, Tx, col, el, memo, rich, row, text};
+use rune::{Align, Anim, Current, Curve, Cx, Edge, Effect, El, FocusGroupAxis, FocusGroupMove, GrowthSpec, Key, KeyEvent, LiveRegion, ScrollSpec, Span, Spring, Transition, Tx, col, el, memo, rich, row, text};
 use rune_kit::diff::{Annotation, DiffView, LineRef, Side};
 use rune_kit::{Kit, TextArea};
 
@@ -183,6 +183,19 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     body
 }
 
+/// Lists and tabs jump to the one whose name starts with what is typed. Here letters are the app's
+/// shortcuts, wherever the focus is.
+fn letters_are_shortcuts(list: El) -> El {
+    list.on_key_preview(|s: &mut App, ev: &KeyEvent, tx: &mut Tx| {
+        let m = &ev.mods;
+        let letter = matches!(&ev.key, Key::Text(t) if !t.trim().is_empty()) && !(m.ctrl || m.alt || m.cmd || m.logo);
+        if letter {
+            crate::on_key(s, ev, tx);
+        }
+        letter
+    })
+}
+
 /// Something in the sidebar was chosen. Over the list, it has to get out of the way.
 fn picked(s: &mut App) {
     if !s.wide.get() {
@@ -192,11 +205,11 @@ fn picked(s: &mut App) {
 
 fn sidebar(s: &App, t: &Theme) -> El {
     let item = |key: &str, lead: El, label: &str, n: usize, on: bool| {
+        // The callers say what `on` means: a view is the current one, a repository is pressed.
         let mut e = row()
             .key(format!("nav-{key}"))
             .role("button")
-            .label(label.to_owned())
-            .checked(on)
+            .label(format!("{label}, {n}"))
             .focusable(true)
             .w_full()
             .h(30.0)
@@ -207,11 +220,15 @@ fn sidebar(s: &App, t: &Theme) -> El {
             .hover_fill(t.active)
             .child(lead)
             .child(text(label.to_owned()).font(MEDIUM).color(if on { t.text } else { t.text_2 }).grow(1.0))
-            .child(text(n.to_string()).font(SMALL).color(t.text_3));
+            .child(text(n.to_string()).font(SMALL).color(t.text_3).a11y_hidden());
         if on {
             e = e.fill(t.active);
         }
         e
+    };
+    let view = |key: &str, lead: El, label: &str, n: usize, on: bool| {
+        let e = item(key, lead, label, n, on);
+        if on { e.current(Current::Page) } else { e }
     };
     let on = |f| s.filter == f;
     let mut e = col().key("sidebar").role("navigation").label("Views").focus_group().focus_group_axis(FocusGroupAxis::Vertical).w(SIDEBAR).h_full().px(10.0).pt(14.0).pb(12.0).gap(2.0);
@@ -226,7 +243,7 @@ fn sidebar(s: &App, t: &Theme) -> El {
             .child(text("Storyboard").font(MEDIUM.tracking(-0.1)).color(t.text)),
         )
         .child(
-            item("all", icon("M2.500 9 4 3.500h8L13.500 9v3.500h-11zM2.500 9h3l1 1.500h3l1-1.500h3", 16.0, t.text_2), "Inbox", s.count(None), on(Filter::All))
+            view("all", icon("M2.500 9 4 3.500h8L13.500 9v3.500h-11zM2.500 9h3l1 1.500h3l1-1.500h3", 16.0, t.text_2), "Inbox", s.count(None), on(Filter::All))
                 .on_press(|s: &mut App, tx: &mut Tx| {
                     swap(tx);
                     s.set_filter(Filter::All);
@@ -237,7 +254,7 @@ fn sidebar(s: &App, t: &Theme) -> El {
     let new = s.count(Some(Status::New)) > 0 || s.filter == Filter::Only(Status::New);
     for (st, label) in new.then_some((Status::New, "To review")).into_iter().chain([(Status::Decision, "Needs decision"), (Status::Ready, "Ready to merge"), (Status::Agent, "With the agent")]) {
         e = e.child(
-            swaps(item(label, status(t, st, 15.0), label, s.count(Some(st)), on(Filter::Only(st))))
+            swaps(view(label, status(t, st, 15.0), label, s.count(Some(st)), on(Filter::Only(st))))
                 .enter_delay(0.12)
                 .on_press(move |s: &mut App, tx: &mut Tx| {
                     swap(tx);
@@ -246,11 +263,11 @@ fn sidebar(s: &App, t: &Theme) -> El {
                 }),
         );
     }
-    e = e.child(text("Repositories").key("repositories").font(SMALL).color(t.text_3).pl(9.0).mt(20.0).mb(4.0));
+    e = e.child(text("Repositories").key("repositories").role("heading").level(2).font(SMALL).color(t.text_3).pl(9.0).mt(20.0).mb(4.0));
     for r in s.repos() {
         let n = (0..s.prs.len()).filter(|&i| s.prs[i].repo == r && s.status[i] != Status::Merged).count();
         let lead = icon("M4 2.500v11M4 10.500c0-3 8-1.500 8-5.500M12 5V2.500", 16.0, t.text_3);
-        e = e.child(item(r, lead, r, n, s.repo == Some(r)).on_press(move |s: &mut App, tx: &mut Tx| {
+        e = e.child(item(r, lead, r, n, s.repo == Some(r)).checked(s.repo == Some(r)).on_press(move |s: &mut App, tx: &mut Tx| {
             swap(tx);
             s.repo = if s.repo == Some(r) { None } else { Some(r) };
             s.settle_selection();
@@ -279,7 +296,7 @@ fn list(s: &App, t: &Theme) -> El {
         .items_center()
         .child(text(title).font(MEDIUM).color(t.text).grow(1.0))
         .child(
-            icon_button(t, "theme", "Switch theme", "M8 2.500a5.500 5.500 0 1 0 0 11zM8 2.500a5.500 5.500 0 0 1 0 11")
+            icon_button(t, "theme", if t.dark { "Switch to light theme" } else { "Switch to dark theme" }, "M8 2.500a5.500 5.500 0 1 0 0 11zM8 2.500a5.500 5.500 0 0 1 0 11")
                 .on_press({
                     let dark = t.dark;
                     move |s: &mut App, tx: &mut Tx| {
@@ -288,17 +305,24 @@ fn list(s: &App, t: &Theme) -> El {
                     }
                 }),
         )
-        .child(
-            icon_button(t, "toggle-side", "Show or hide the sidebar", "M2.500 3.500h11v9h-11zM6.500 3.500v9")
-                .on_press(toggle_sidebar),
-        );
+        .child({
+            let shown = s.sidebar_shown.get();
+            let b = icon_button(t, "toggle-side", "Show or hide the sidebar", "M2.500 3.500h11v9h-11zM6.500 3.500v9").shortcut_hint("[").expanded(shown).on_press(toggle_sidebar);
+            if shown { b.controls("sidebar") } else { b }
+        });
     let (list_fp, count) = s.ensure_list_cache();
     let dark = t.dark;
+    let positions = s.list_positions();
+    let total = positions.iter().flatten().count();
     let rows = if count == 0 {
         col().w_full().px(8.0).pb(12.0).gap(1.0).child(text("Nothing here").font(BODY).color(t.text_3).pl(10.0).mt(8.0))
     } else {
-        col()
+        letters_are_shortcuts(col())
             .key("list-rows")
+            .role("listbox")
+            .label(title)
+            // F6 lands on the open PR, not on the buttons over the list.
+            .landmark_entry()
             .w_full()
             // Every group leaves the same room above, so a new first group doesn't resize the next.
             .mt(-14.0)
@@ -327,6 +351,8 @@ fn list(s: &App, t: &Theme) -> El {
                             memo(&key, dark, || {
                                 text(label)
                                     .key(key.clone())
+                                    .role("heading")
+                                    .level(2)
                                     .font(SMALL)
                                     .color(t.text_3)
                                     .pl(10.0)
@@ -346,13 +372,20 @@ fn list(s: &App, t: &Theme) -> El {
                 },
             )
             .virtual_rows_version(list_fp)
+            .virtual_row_set_pos(move |i| positions.get(i).copied().flatten().map(|at| (at, Some(total))))
     };
     col()
+        .role("region")
+        .label("Pull requests")
         .w(LIST)
         .h_full()
         .border_sides([0.0, 1.0, 0.0, 0.0], t.line)
         .child(head)
         .child(el().grow(1.0).min_h(0.0).w_full().child(col().key("list").w_full().h_full().scroll(ScrollSpec::default()).child(rows)))
+}
+
+fn ago(age: &str) -> String {
+    if age == "now" { "just now".into() } else { format!("{age} ago") }
 }
 
 /// What the list says about a PR: the worst thing found, or what happens next.
@@ -370,8 +403,9 @@ fn list_row(s: &App, t: &Theme, i: usize) -> El {
     let on = s.sel == i;
     let mut e = row()
         .key(format!("pr-{}", p.key()))
-        .role("button")
+        .role("option")
         .label(format!("{}. {}", p.title, summary(s, i)))
+        .description(format!("{}, {}", group_label(s.status[i]), ago(&p.age())))
         .checked(on)
         .focusable(true)
         .focus_selected(on)
@@ -404,7 +438,7 @@ fn list_row(s: &App, t: &Theme, i: usize) -> El {
                         .w_full()
                         .gap(8.0)
                         .child(text(p.title).font(MEDIUM).color(t.text).truncate().grow(1.0))
-                        .child(text(p.age()).font(SMALL.lh(19.0)).color(t.text_3)),
+                        .child(text(p.age()).font(SMALL.lh(19.0)).color(t.text_3).a11y_hidden()),
                 )
                 .child(text(summary(s, i)).font(SMALL.lh(17.0)).color(t.text_2).truncate()),
         );
@@ -422,11 +456,13 @@ fn arrive() -> Transition {
 fn detail(s: &App, t: &Theme, k: &Kit, w: f32, inner: f32) -> El {
     if s.status[s.sel] == Status::Merged {
         return col()
+            .role("main")
+            .label("All clear")
             .grow(1.0)
             .h_full()
             .center()
             .gap(6.0)
-            .child(text("All clear").font(TITLE).color(t.text))
+            .child(text("All clear").role("heading").level(1).font(TITLE).color(t.text))
             .child(text("New pull requests show up here.").font(BODY).color(t.text_2));
     }
     let p = s.pr();
@@ -438,7 +474,7 @@ fn detail(s: &App, t: &Theme, k: &Kit, w: f32, inner: f32) -> El {
         .w(inner)
         .pt(26.0)
         .pb(if s.composing { 28.0 } else { 72.0 })
-        .child(text(p.title).font(TITLE).color(t.text).wrap())
+        .child(text(p.title).role("heading").level(1).font(TITLE).color(t.text).wrap())
         .child(memo("detail-meta", (t.dark, p.uid(), age.as_str()), || meta(s, t).mt(8.0)));
     if !p.prompt.is_empty() || !s.asked[s.sel].is_empty() {
         page = page.child(memo("detail-ask", (t.dark, p.uid(), st as u8, &s.asked[s.sel]), || ask(s, t).mt(18.0)));
@@ -461,6 +497,8 @@ fn detail(s: &App, t: &Theme, k: &Kit, w: f32, inner: f32) -> El {
         .scroll(ScrollSpec::default())
         .child(page);
     let mut e = col()
+        .role("main")
+        .label(p.title)
         .w(w)
         .h_full()
         .child(top_bar(s, t, inner))
@@ -537,10 +575,7 @@ fn meta(s: &App, t: &Theme) -> El {
     let d = s.diffs[s.sel].files();
     let (a, r) = d.iter().fold((0, 0), |(a, r), f| (a + f.additions(), r + f.deletions()));
     let small = |x: String| text(x).font(SMALL).color(t.text_2).single_line();
-    let mut e = row().w_full().flex_wrap().gap(16.0).items_center().child(small(match p.age().as_str() {
-        "now" => format!("{}, just now", p.agent),
-        age => format!("{}, {age} ago", p.agent),
-    }));
+    let mut e = row().w_full().flex_wrap().gap(16.0).items_center().child(small(format!("{}, {}", p.agent, ago(&p.age()))));
     if !d.is_empty() {
         e = e.child(row().gap(6.0).child(small(format!("+{a}"))).child(small(format!("−{r}"))));
     }
@@ -589,19 +624,23 @@ fn ask(s: &App, t: &Theme) -> El {
 
 fn findings(s: &App, t: &Theme) -> El {
     // One highlight that moves to the finding pointed at, in step with its mark on the evidence.
-    let mut e = col().w_full().gap(FINDING_STEP - FINDING).focus_group().focus_group_axis(FocusGroupAxis::Vertical).on_focus_group_move(|s: &mut App, to: FocusGroupMove, tx: &mut Tx| point(s, to.index, tx)).child(
+    let total = s.pr().findings.len();
+    let mut e = letters_are_shortcuts(col()).role("listbox").label("Findings").w_full().gap(FINDING_STEP - FINDING).focus_group().focus_group_axis(FocusGroupAxis::Vertical).on_focus_group_move(|s: &mut App, to: FocusGroupMove, tx: &mut Tx| point(s, to.index, tx)).child(
         el().key("finding-focus")
             .pin(Some(0.0), Some(s.focus as f32 * FINDING_STEP), Some(0.0), None)
             .h(FINDING)
             .radius(8.0)
-            .fill(t.red_soft),
+            .fill(t.red_soft)
+            .a11y_hidden(),
     );
     for (i, f) in s.pr().findings.iter().enumerate() {
         let on = s.focus == i;
         let r = row()
             .key(format!("finding-{i}"))
-            .role("button")
+            .role("option")
             .label(f.title)
+            .description(f.place)
+            .position_in_set(i + 1, total)
             .checked(on)
             .focusable(true)
             .focus_selected(on)
@@ -615,7 +654,7 @@ fn findings(s: &App, t: &Theme) -> El {
             .on_press(move |s: &mut App, tx: &mut Tx| point(s, i, tx))
             .child(evidence::pin(t, i, on))
             .child(text(f.title).font(MEDIUM).color(t.text).truncate().grow(1.0))
-            .child(text(f.place).font(MONO).color(if on { t.text_2 } else { t.text_3 }).single_line());
+            .child(text(f.place).font(MONO).color(if on { t.text_2 } else { t.text_3 }).single_line().a11y_hidden());
         e = e.child(r);
     }
     e
@@ -623,10 +662,10 @@ fn findings(s: &App, t: &Theme) -> El {
 
 fn evidence_panel(s: &App, t: &Theme, k: &Kit, w: f32) -> El {
     let p = s.pr();
-    let mut tabs = row().role("tablist").label("Evidence").focus_group().focus_group_axis(FocusGroupAxis::Horizontal).gap(6.0).items_center();
+    let mut tabs = letters_are_shortcuts(row()).role("tablist").label("Evidence").focus_group().focus_group_axis(FocusGroupAxis::Horizontal).gap(6.0).items_center();
     for (i, ev) in p.evidence.iter().enumerate() {
         let n = p.findings.iter().filter(|f| f.evidence == i).count();
-        tabs = tabs.child(tab(t, &format!("tabs-{}", p.key()), format!("tab-{i}"), ev.name(), s.tab == i, Some(n)).on_press(move |s: &mut App| s.show(i)));
+        tabs = tabs.child(tab(t, &format!("tabs-{}", p.key()), format!("tab-{i}"), ev.name(), s.tab == i, Some(n)).shortcut_hint((i + 1).to_string()).controls("evidence-body").on_press(move |s: &mut App| s.show(i)));
     }
     let mut tabs = row().w_full().items_center().child(tabs).child(el().grow(1.0));
     if let Evidence::Interface(c) = s.evidence()
@@ -653,7 +692,9 @@ fn evidence_panel(s: &App, t: &Theme, k: &Kit, w: f32) -> El {
         Evidence::Behavior => evidence::behavior(s, t, w),
         Evidence::Code => code(s, t, k, w),
     };
-    col().w_full().gap(12.0).child(tabs).child(swaps(col().key(format!("evidence-{}", s.tab)).w_full().child(body)))
+    col().w_full().gap(12.0).child(tabs).child(
+        col().key("evidence-body").role("tabpanel").labelled_by(format!("tab-{}", s.tab)).w_full().child(swaps(col().key(format!("evidence-{}", s.tab)).w_full().child(body))),
+    )
 }
 
 fn code(s: &App, t: &Theme, k: &Kit, w: f32) -> El {
@@ -685,12 +726,12 @@ fn code(s: &App, t: &Theme, k: &Kit, w: f32) -> El {
 fn results(t: &Theme, s: &App, w: f32) -> El {
     let p = s.pr();
     let ask_w = (w * 0.27).min(240.0);
-    let mut e = col().w_full().child(text("What you asked, what you got").font(MEDIUM).color(t.text).mb(8.0));
+    let mut e = col().w_full().child(text("What you asked, what you got").role("heading").level(2).font(MEDIUM).color(t.text).mb(8.0));
     for (met, asked, got, place) in p.results {
-        let (d, c) = match met {
-            Met::Yes => (CHECK, t.green),
-            Met::No => ("M5 5l6 6M11 5l-6 6", t.red),
-            Met::Extra => ("M8 4.500v7M4.500 8h7", t.red),
+        let (d, c, said) = match met {
+            Met::Yes => (CHECK, t.green, "Done"),
+            Met::No => ("M5 5l6 6M11 5l-6 6", t.red, "Missed"),
+            Met::Extra => ("M8 4.500v7M4.500 8h7", t.red, "Not asked for"),
         };
         e = e.child(
             row()
@@ -699,7 +740,8 @@ fn results(t: &Theme, s: &App, w: f32) -> El {
                 .py(9.0)
                 .gap(10.0)
                 .border_sides([1.0, 0.0, 0.0, 0.0], t.line)
-                .child(el().pt(1.500).child(icon(d, 16.0, c)))
+                // Nothing else in the row says how it went.
+                .child(el().role("image").label(said).pt(1.500).child(icon(d, 16.0, c)))
                 .child(text(*asked).font(BODY).color(if *met == Met::Extra { t.text_3 } else { t.text_2 }).wrap().w(ask_w))
                 .child(text(*got).font(BODY).color(t.text).wrap().grow(1.0).min_w(0.0))
                 .child(text(*place).font(MONO.lh(19.0)).color(t.text_3).align(Align::End).single_line()),
