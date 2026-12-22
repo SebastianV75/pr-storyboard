@@ -2,3 +2,6 @@
 @import "tw-animate-css";
 @import "./tokens.css";
 @import "./base.css";
+
+/* The reference page is not published, so its classes stay out. It has its own styles. */
+@source not "../reference";

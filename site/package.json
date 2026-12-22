@@ -21,6 +21,8 @@
     "cn": "^0.5.2",
     "lucide-preact": "^1.95.0",
     "preact": "^11.3.0",
+    "react": "npm:@preact/compat@^18.3.2",
+    "react-dom": "npm:@preact/compat@^18.3.2",
     "tailwindcss": "^4.3.5"
   },
   "devDependencies": {

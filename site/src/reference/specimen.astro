@@ -1,0 +1,41 @@
+---
+/** One state of a component, with its name under it. `is` forces a state that needs a mouse or a keyboard. */
+interface Props {
+  name: string;
+  is?: "hover" | "focus-visible";
+  wide?: boolean;
+}
+const { name, is, wide } = Astro.props;
+---
+
+<figure data-force={is} class:list={{ wide }}>
+  <div><slot /></div>
+  <figcaption>{name}</figcaption>
+</figure>
+
+<style>
+  figure {
+    display: grid;
+    gap: 0.75rem;
+    align-content: start;
+    justify-items: start;
+    min-width: 0;
+    max-width: 100%;
+  }
+  figure > div {
+    position: relative;
+    max-width: 100%;
+  }
+  .wide,
+  .wide > div {
+    width: 100%;
+  }
+  .wide {
+    grid-template-columns: minmax(0, 1fr);
+    grid-column: 1 / -1;
+  }
+  figcaption {
+    font: 0.8125rem / 1.4 var(--font-mono);
+    color: var(--soft);
+  }
+</style>
