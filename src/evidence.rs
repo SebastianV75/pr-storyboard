@@ -7,7 +7,7 @@ use crate::data::{Capture, Mark, Perf, Spot};
 use crate::theme::*;
 use crate::ui::*;
 use rune::tok::motion;
-use rune::{Align, Anim, AnimExt, Color, Cursor, Curve, Drag, Edge, El, LineCap, Phase, Shape, Transition, Tx, canvas, col, el, memo, row, text};
+use rune::{Align, Anim, AnimExt, Color, Cursor, Curve, Drag, Edge, El, LineCap, Orientation, Phase, Shape, Transition, Tx, canvas, col, el, memo, row, text};
 
 /// A numbered pin: the same number names the finding in the list. Solid where it's pointed at.
 pub fn pin(t: &Theme, n: usize, on: bool) -> El {
@@ -84,9 +84,11 @@ fn callout(s: &App, c: Capture, at: usize, m: &Mark, k: f32, labels: bool) -> Ve
         .shadow(2.0, 8.0, Color::BLACK.alpha(0.14))
         .child(badge);
     if let Some(i) = finding {
-        chip = pressable(chip).role("button").on_press(move |s: &mut App, tx: &mut Tx| crate::view::point(s, i, tx));
+        chip = pressable(chip).role("button").focusable(true).on_press(move |s: &mut App, tx: &mut Tx| crate::view::point(s, i, tx));
     }
-    if labels {
+    if !labels {
+        chip = chip.help(m.label);
+    } else {
         chip = chip.pr(10.0).child(text(m.label).font(SMALL_MEDIUM).color(if on { Color::WHITE } else { c }).single_line());
     }
     // The label sits under a mark near the top and above one near the bottom.
@@ -164,10 +166,13 @@ fn compare(s: &App, t: &Theme, c: Capture, room: f32) -> El {
         .key("frame-before")
         .absolute(from, top)
         .size(if sides { fw } else { x }, fh)
-        .clip_rounded(if sides { 9.0 } else { 0.0 })
+        .clip_corners(if sides { [9.0; 4] } else { [9.0, 0.0, 0.0, 9.0] })
         .child(shot(false));
+    // Words need room: a small sample keeps the numbers, which the findings above spell out. What
+    // an agent marked is said nowhere else.
+    let labels = !sides && fw >= if matches!(c, Capture::Shots(_)) { 360.0 } else { 660.0 };
     for (i, m) in capture::marks(c).iter().enumerate() {
-        new = new.children(callout(s, c, i, m, k * z, !sides));
+        new = new.children(callout(s, c, i, m, k * z, labels));
         let finding = if let Spot::Finding(i) = m.spot { Some(i) } else { None };
         if sides && finding.is_none_or(|i| s.focus == i) {
             // The same place before the change, so the eye has somewhere to land.
@@ -187,6 +192,8 @@ fn compare(s: &App, t: &Theme, c: Capture, room: f32) -> El {
         let name = |l: &str, at: f32| text(l.to_owned()).key(format!("name-{l}")).font(SMALL_MEDIUM).color(t.text_2).absolute(at, 0.0).enter_delay(0.14);
         return e.child(swaps(name("Before", from))).child(swaps(name("After", left)));
     }
+    // What belongs to the slider waits for the frames to be back over each other.
+    let rider = |e: El| swaps(e).enter_delay(0.16);
     let closed = s.split <= 0.001 || s.split >= 0.999;
     let grip = pressable(el())
         .key("grip")
@@ -196,10 +203,30 @@ fn compare(s: &App, t: &Theme, c: Capture, room: f32) -> El {
         .center()
         .fill(Color::WHITE)
         .shadow(2.0, 8.0, Color::BLACK.alpha(0.28))
+        // The frame clips its own ring, and this is the part the arrows move. It is on the page, so
+        // it keeps the light theme's blue.
+        .focus_ring(2.5, 2.0, theme(false).ring)
         .child(icon("M6 4.5 2.5 8 6 11.5M10 4.5 13.5 8 10 11.5", 15.0, Color::srgb(0x23282d)));
     e = e
         .role("slider")
         .label("Compare before and after")
+        .orientation(Orientation::Horizontal)
+        .range_value((s.split * 100.0).round() as f64, 0.0, 100.0)
+        .range_step(5.0)
+        .a11y_value(format!("{:.0}% before", s.split * 100.0))
+        .focusable(true)
+        .on_step(|s: &mut App, by: i32, tx: &mut Tx| {
+            tx.instant();
+            s.split = (s.split + by as f32 * 0.05).clamp(0.0, 1.0);
+        })
+        .on_step_limit(|s: &mut App, end: bool, tx: &mut Tx| {
+            tx.motion(motion::SNAP);
+            s.split = if end { 1.0 } else { 0.0 };
+        })
+        .on_set_value(|s: &mut App, v: f64, tx: &mut Tx| {
+            tx.instant();
+            s.split = (v as f32 / 100.0).clamp(0.0, 1.0);
+        })
         .cursor(Cursor::ResizeEw)
         .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| {
             let to = ((d.x - from) / w).clamp(0.0, 1.0);
@@ -214,14 +241,14 @@ fn compare(s: &App, t: &Theme, c: Capture, room: f32) -> El {
                 s.split = to;
             }
         })
-        .child(swaps(el().key("seam").absolute(from + x - 1.0, 0.0).size(2.0, h).fill(Color::srgb(0x23282d).alpha(if closed { 0.0 } else { 1.0 }))))
-        .child(swaps(grip));
+        .child(rider(el().key("seam").absolute(from + x - 1.0, 0.0).size(2.0, h).fill(Color::srgb(0x23282d).alpha(if closed { 0.0 } else { 1.0 }))))
+        .child(rider(grip));
     // The names ride along with the divider, so each stays on its own side of it.
     if x > 90.0 {
-        e = e.child(swaps(row().key("tag-b").absolute(from, h - 34.0).w(x - 10.0).justify_end().child(tag("Before"))));
+        e = e.child(rider(row().key("tag-b").absolute(from, h - 34.0).w(x - 10.0).justify_end().child(tag("Before"))));
     }
     if w - x > 80.0 {
-        e = e.child(swaps(tag("After").key("tag-a").absolute(from + x + 10.0, h - 34.0)));
+        e = e.child(rider(tag("After").key("tag-a").absolute(from + x + 10.0, h - 34.0)));
     }
     e
 }
@@ -374,7 +401,15 @@ fn chart(s: &App, t: &Theme, p: &'static Perf, w: f32) -> El {
                 if !over {
                     s.hover = None;
                 }
-            }),
+            })
+            .role("slider")
+            .label(format!("{}, one point at a time", p.title))
+            .range_value(at as f64, 0.0, (n - 1) as f64)
+            .range_step(1.0)
+            .a11y_value(format!("{} {}: before {}, after {}", p.xs[at], p.x_label, with_unit(p.before[at], p.unit), with_unit(p.after[at], p.unit)))
+            .focusable(true)
+            .on_step(move |s: &mut App, by: i32, _| s.hover = Some((s.hover.unwrap_or(n - 1) as i32 + by).clamp(0, n as i32 - 1) as usize))
+            .on_step_limit(move |s: &mut App, end: bool, _| s.hover = Some(if end { n - 1 } else { 0 })),
     )
 }
 
@@ -412,7 +447,7 @@ fn metrics(s: &App, t: &Theme, p: &'static Perf, w: f32) -> El {
             .child(num(m.after, t.text))
             .child(text(change(m.before, m.after)).font(SMALL_MEDIUM).color(tone).align(Align::End).w(74.0).single_line());
         if let Some(f) = m.finding {
-            r = r.on_press(move |s: &mut App, tx: &mut Tx| crate::view::point(s, f, tx));
+            r = r.role("button").label(format!("{}, {} to {}", m.name, with_unit(m.before, m.unit), with_unit(m.after, m.unit))).focusable(true).on_press(move |s: &mut App, tx: &mut Tx| crate::view::point(s, f, tx));
         }
         table = table.child(r);
     }
@@ -425,7 +460,9 @@ pub fn behavior(s: &App, t: &Theme, w: f32) -> El {
         let left = 84.0;
         let pw = w - left - 34.0;
         let x = move |sec: f32| left + pw * sec / 46.0;
-        let (ys, yr, h) = (44.0, 104.0, if after { 154.0 } else { 146.0 });
+        // Narrow, what went wrong takes a line of its own.
+        let low = if after && w < 680.0 { 20.0 } else { 0.0 };
+        let (ys, yr, h) = (44.0, 104.0, if after { 154.0 + low } else { 146.0 });
         let mut g = Shape::new()
             .line([left, ys], [left + pw, ys], 1.0, LineCap::Butt, t.line_strong)
             .line([left, yr], [left + pw, yr], 1.0, LineCap::Butt, t.line_strong);
@@ -450,7 +487,7 @@ pub fn behavior(s: &App, t: &Theme, w: f32) -> El {
                 .child(text(if dup { "Gives up" } else { "Gives up at 10 s" }).font(SMALL).color(t.text_2).absolute(gx - 4.0, ys - 27.0).single_line());
             e = e.child(if dup {
                 row()
-                    .absolute(0.0, yr + 17.0)
+                    .absolute(0.0, yr + 17.0 + low)
                     .w(x(at + 12.0))
                     .justify_end()
                     .gap(8.0)

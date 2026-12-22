@@ -3,7 +3,7 @@
 use crate::data::Status;
 use crate::theme::*;
 use rune::tok::motion;
-use rune::{Anim, Color, Curve, Easing, El, LineCap, Shape, Transition, canvas, el, row, text};
+use rune::{Anim, Color, Curve, Easing, El, FocusGroupAxis, LineCap, Shape, Transition, canvas, el, row, text};
 
 /// A strong ease-out, for what enters and for presses.
 pub const OUT: Easing = Easing::cubic(0.23, 1.0, 0.32, 1.0);
@@ -35,7 +35,7 @@ fn thumb(t: &Theme, group: &str, radius: f32) -> El {
 
 /// A 16-unit stroked icon.
 pub fn icon(d: &str, size: f32, c: Color) -> El {
-    canvas(Shape::new().stroke_svg(d, 1.4, LineCap::Round, c).view_box(16.0, 16.0)).size(size, size)
+    canvas(Shape::new().stroke_svg(d, 1.4, LineCap::Round, c).view_box(16.0, 16.0)).size(size, size).a11y_hidden()
 }
 
 pub const CHECK: &str = "M4.500 8.300 7 10.800 11.500 5.600";
@@ -50,11 +50,15 @@ pub fn status(t: &Theme, s: Status, size: f32) -> El {
         Status::Agent => sh.stroke_svg(RING, 1.5, LineCap::Round, t.text_3).fill_svg("M8 4.500A3.500 3.500 0 0 1 8 11.500Z", t.text_2),
         Status::Merged => sh.fill_svg("M8 1A7 7 0 1 1 8 15A7 7 0 1 1 8 1Z", t.text_3).stroke_svg(CHECK, 1.6, LineCap::Round, t.panel),
     };
-    canvas(sh.view_box(16.0, 16.0)).size(size, size)
+    canvas(sh.view_box(16.0, 16.0)).size(size, size).a11y_hidden()
 }
 
 pub fn keycap(t: &Theme, k: &str, on_primary: bool) -> El {
-    let c = if on_primary { t.on_button.alpha(0.55) } else { t.text_3 };
+    let c = match (on_primary, t.dark) {
+        (false, _) => t.text_3,
+        (true, true) => Color::srgb(0x52555c),
+        (true, false) => t.on_button.alpha(0.55),
+    };
     text(k.to_owned()).font(SMALL).color(c)
 }
 
@@ -104,6 +108,7 @@ pub fn tab(t: &Theme, group: &str, key: String, label: &str, on: bool, count: Op
         .label(label.to_owned())
         .checked(on)
         .focusable(true)
+        .focus_selected(on)
         .h(28.0)
         .px(11.0)
         .gap(7.0)
@@ -124,7 +129,7 @@ pub fn tab(t: &Theme, group: &str, key: String, label: &str, on: bool, count: Op
 
 /// One side of a two-way switch. Wrap the options in [`switch`].
 pub fn option(t: &Theme, group: &str, key: &str, label: &str, on: bool) -> El {
-    let mut e = row().key(key.to_owned()).role("radio").label(label.to_owned()).checked(on).focusable(true).h(24.0).px(9.0).items_center().radius(6.0);
+    let mut e = row().key(key.to_owned()).role("radio").label(label.to_owned()).checked(on).focusable(true).focus_selected(on).h(24.0).px(9.0).items_center().radius(6.0);
     if on {
         e = e.paint_order(-1).child(thumb(t, group, 6.0));
     }
@@ -132,5 +137,5 @@ pub fn option(t: &Theme, group: &str, key: &str, label: &str, on: bool) -> El {
 }
 
 pub fn switch(t: &Theme) -> El {
-    row().role("radiogroup").h(28.0).px(1.0).items_center().radius(8.0).fill(t.raised).border(1.0, t.line)
+    row().role("radiogroup").label("Comparison").focus_group().focus_group_axis(FocusGroupAxis::Horizontal).h(28.0).px(1.0).items_center().radius(8.0).fill(t.raised).border(1.0, t.line)
 }

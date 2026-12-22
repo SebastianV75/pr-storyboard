@@ -19,6 +19,7 @@ use rune::{App as RuneApp, AppSpec, Image, ImageCache, ImageLimits, Key, KeyEven
 use rune_kit::Kit;
 use rune_kit::diff::{Annotation, DiffMode, DiffState, FileDiff, LineRef, Side};
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
@@ -31,7 +32,7 @@ pub enum Filter {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ListEntry {
-    Group(Status, bool),
+    Group(Status),
     Pr(usize),
 }
 
@@ -82,6 +83,12 @@ pub struct App {
     pub sidebar: Option<bool>,
     /// Whether the last frame drew the sidebar, so a toggle always changes what is on screen.
     pub sidebar_shown: Cell<bool>,
+    /// The window has room for the sidebar. Without it, the sidebar opens over the list.
+    pub wide: Cell<bool>,
+    /// The list is scrolled to its start.
+    pub list_top: Cell<bool>,
+    /// Came in while the window was open and hasn't been opened yet.
+    pub arrived: HashSet<usize>,
     /// Last observed window scale factor, used to decode captures at display resolution.
     pub scale: Cell<f32>,
     pub list_cache: RefCell<ListCache>,
@@ -126,6 +133,9 @@ impl App {
             dark: None,
             sidebar: None,
             sidebar_shown: Cell::new(true),
+            wide: Cell::new(true),
+            list_top: Cell::new(true),
+            arrived: HashSet::new(),
             scale: Cell::new(2.0),
             list_cache: RefCell::new(ListCache::default()),
             kits: [theme::kit(false), theme::kit(true)],
@@ -191,7 +201,7 @@ impl App {
                         continue;
                     }
                     if self.filter == Filter::All && group != Some(g) {
-                        cache.entries.push(ListEntry::Group(g, group.is_none()));
+                        cache.entries.push(ListEntry::Group(g));
                         group = Some(g);
                     }
                     cache.entries.push(ListEntry::Pr(i));
@@ -209,7 +219,7 @@ impl App {
 
     pub fn list_entry_key(&self, idx: usize) -> String {
         match self.list_entry(idx) {
-            ListEntry::Group(st, _) => format!("group-{}", group_label(st)),
+            ListEntry::Group(st) => format!("group-{}", group_label(st)),
             ListEntry::Pr(i) => format!("pr-{}", self.prs[i].key()),
         }
     }
@@ -223,7 +233,7 @@ impl App {
             .iter()
             .filter_map(|&e| match e {
                 ListEntry::Pr(i) => Some(i),
-                ListEntry::Group(_, _) => None,
+                ListEntry::Group(_) => None,
             })
             .collect()
     }
@@ -275,12 +285,16 @@ impl App {
                 self.status[at] = status;
                 self.asked[at] = asked;
                 self.undo.take_if(|u| u.0 == at);
+                if self.sel != at {
+                    self.arrived.insert(at);
+                }
                 if self.sel == at {
                     // A note being written stays.
                     self.load_shots();
                     self.show(0);
                 }
             } else {
+                self.arrived.insert(self.prs.len());
                 self.stories.push(n);
                 self.prs.push(pr);
                 self.status.push(status);
@@ -304,6 +318,7 @@ impl App {
 
     pub fn open(&mut self, i: usize) {
         self.sel = i;
+        self.arrived.remove(&i);
         self.load_shots();
         self.focus = 0;
         self.show(0);
@@ -423,7 +438,7 @@ impl App {
         self.confirming = false;
         self.include = vec![true; self.pr().findings.len()];
         self.note = TextEdit::new("");
-        tx.focus_when_shown_in("note", "input", false);
+        tx.focus_when_shown_in("note", "input", true);
     }
 
     pub fn can_send(&self) -> bool {
@@ -468,7 +483,9 @@ impl App {
     }
 
     pub fn toggle_sidebar(&mut self) {
-        self.sidebar = Some(!self.sidebar_shown.get());
+        let show = !self.sidebar_shown.get();
+        // Back to what fits the window by itself, so resizing decides again.
+        self.sidebar = (show != self.wide.get()).then_some(show);
     }
 
     fn flip(&mut self) {
@@ -507,8 +524,7 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         let had = s.composing || s.confirming || s.undo.is_some() || s.problem.is_some();
         s.problem = None;
         if s.composing || s.confirming {
-            s.composing = false;
-            s.confirming = false;
+            view::cancel(s, tx);
         } else {
             s.undo = None;
         }
@@ -526,14 +542,11 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             "k" => view::walk(s, -1, tx),
             "b" => s.flip(),
             "s" => s.side_by_side = !s.side_by_side,
-            "a" if s.status[s.sel] == Status::New => s.merge(),
-            "m" if s.status[s.sel] != Status::New => s.merge(),
+            "a" if s.status[s.sel] == Status::New => view::merge(s, tx),
+            "m" if s.status[s.sel] != Status::New => view::merge(s, tx),
             "r" => view::compose(s, tx),
-            "z" => s.undo(),
-            "[" => {
-                view::swap(tx);
-                s.toggle_sidebar();
-            }
+            "z" => view::undo(s, tx),
+            "[" => view::toggle_sidebar(s, tx),
             "n" => {
                 let n = s.pr().findings.len();
                 if n > 0 {
@@ -576,6 +589,14 @@ fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
     {
         tx.instant();
         s.open(first);
+    } else if changed && !fresh {
+        // Nobody pressed anything, so the list has to show what it did.
+        tx.animated();
+        tx.motion(motion::SETTLE);
+        // At the start the rows open a gap for it. Further down, what is being read stays put.
+        if s.list_top.get() {
+            tx.keep_on_screen("list-rows");
+        }
     }
     changed
 }
