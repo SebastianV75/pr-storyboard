@@ -65,6 +65,17 @@ case "$*" in
   exit 0
   ;;
 *graphql*) name=inbox ;;
+*/artifacts\?*)
+  # What is published: `artifacts-1.json` and so on, or the status in `no-artifacts`.
+  all="$*"
+  name=artifacts-${all##*&page=}
+  if [ ! -f "$dir/$name.json" ]; then
+    no=$(cat "$dir/no-artifacts" 2>/dev/null || echo 404)
+    printf 'HTTP/2.0 %s No\r\n\r\n{"message":"Resource not accessible by personal access token"}' "$no"
+    echo "gh: no (HTTP $no)" >&2
+    exit 1
+  fi
+  ;;
 */files\?*) name=files ;;
 */check-runs\?*) name=check-runs ;;
 */status\?*) name=status ;;

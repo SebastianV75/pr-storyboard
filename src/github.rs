@@ -32,6 +32,8 @@ const RUNNING: u64 = 120;
 const ASIDE: u64 = 300;
 /// Going down the list with `j` asks only for the one it stops at.
 const REST: Duration = Duration::from_millis(250);
+/// No answer is longer than this, in bytes. What passes it is not read to the end.
+const MOST: u64 = 48 << 20;
 /// The description is cut here, in characters, so the evidence stays in the window.
 const LONG: usize = 320;
 
@@ -239,14 +241,14 @@ impl Pull {
     }
 
     /// `repos/owner/name`, if it is one. It goes into an address, so nothing else may.
-    fn api(&self) -> Option<String> {
+    pub fn api(&self) -> Option<String> {
         let fine = |s: &str| !s.is_empty() && !s.starts_with('.') && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
         let (owner, name) = self.repo.split_once('/')?;
         let sha = !self.head_sha.is_empty() && self.head_sha.chars().all(|c| c.is_ascii_hexdigit());
         (fine(owner) && fine(name) && sha).then(|| format!("repos/{owner}/{name}"))
     }
 
-    fn file(&self, dir: &Path) -> PathBuf {
+    pub fn file(&self, dir: &Path) -> PathBuf {
         // A comma can't be in a name, so no two repositories share a file.
         let safe: String = self.repo.chars().map(|c| if c.is_ascii_alphanumeric() || "-_.".contains(c) { c } else { ',' }).collect();
         dir.join(format!("{safe}-{}.json", self.number))
@@ -406,7 +408,7 @@ impl Gh {
         let drain = |from: Option<Box<dyn Read + Send>>| {
             thread::spawn(move || {
                 let mut v = Vec::new();
-                from.map(|mut f| f.read_to_end(&mut v));
+                from.map(|f| f.take(MOST + 1).read_to_end(&mut v));
                 String::from_utf8_lossy(&v).into_owned()
             })
         };
@@ -429,7 +431,11 @@ impl Gh {
                 }
             }
         };
-        judge(code, &out.join().unwrap_or_default(), &err.join().unwrap_or_default())
+        let out = out.join().unwrap_or_default();
+        if out.len() as u64 > MOST {
+            return Err(Trouble::Other("the answer is too large to read".into()));
+        }
+        judge(code, &out, &err.join().unwrap_or_default())
     }
 
     /// `None` when it is still what `etag` names, which costs nothing of the allowance.
@@ -445,6 +451,11 @@ impl Gh {
         }
         let body = serde_json::from_str(&a.body).map_err(|_| Trouble::Other("the answer could not be read".into()))?;
         Ok((Some(Page { etag: a.etag, body }), a.until))
+    }
+
+    /// A list that is asked for whole each time, and until when to leave GitHub alone.
+    pub fn list<T: DeserializeOwned>(&self, path: &str) -> Result<(Vec<T>, Option<u64>), Trouble> {
+        self.get(path, None).map(|(page, until)| (page.map(|p| p.body).unwrap_or_default(), until))
     }
 
     /// The list, and until when to leave GitHub alone.
@@ -676,7 +687,7 @@ fn short(s: &str, most: usize) -> String {
 }
 
 /// `2026-12-22T04:09:35Z` in seconds since 1970.
-fn seconds(s: &str) -> Option<u64> {
+pub fn seconds(s: &str) -> Option<u64> {
     let n = |r: std::ops::Range<usize>| s.get(r)?.parse::<u64>().ok();
     let (y, m, d) = (n(0..4)?, n(5..7)?, n(8..10)?);
     if y < 1970 || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
@@ -975,7 +986,7 @@ fn pace(quiet: u32) -> u64 {
 
 /// Makes the folder readable only by its owner: private code ends up here. Nothing may be written
 /// if that fails.
-fn private(dir: &Path) -> std::io::Result<()> {
+pub fn private(dir: &Path) -> std::io::Result<()> {
     fs::create_dir_all(dir)?;
     #[cfg(unix)]
     {
@@ -1178,6 +1189,8 @@ fn forget(dir: &Path, i: &Inbox) {
         let at = e.path();
         if at.extension().is_some_and(|x| x == "json") && !open.contains(&at) {
             let _ = fs::remove_file(at);
+        } else if at.extension().is_some_and(|x| x == "artifacts") && !open.contains(&at.with_extension("json")) && e.file_type().is_ok_and(|t| t.is_dir()) {
+            let _ = fs::remove_dir_all(at);
         }
     }
 }
