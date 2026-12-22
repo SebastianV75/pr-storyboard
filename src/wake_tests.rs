@@ -1,0 +1,324 @@
+//! Telling the agent, against a stand-in for `t3`. Nothing here can reach a real thread.
+
+use super::*;
+use crate::github::tests::{Fake, press, settled, window, words};
+use crate::inbox::LATER;
+use rune::{Key, KeyEvent};
+use std::sync::Arc;
+
+const MADE: &str = r#"[
+  {"threadId":"looks","pullRequests":[{"repository":"ana/shop","number":5,"url":"https://github.com/Ana/shop/pull/5","source":"agent"}]},
+  {"threadId":"made","pullRequests":[{"repository":"ana/shop","number":5,"url":"https://github.com/Ana/shop/pull/5","source":"created"},
+                                     {"repository":"ana/shop","number":6,"url":"https://github.com/Ana/shop/pull/6","source":"created"}]},
+  {"threadId":"idle"}
+]"#;
+
+struct Box5(Fake);
+
+impl Box5 {
+    /// A folder with a `t3`, and the evidence of Ana/shop #5.
+    fn new(name: &str) -> Box5 {
+        let f = Fake::new(&format!("wake-{name}"));
+        std::os::unix::fs::symlink(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/fixtures/t3/t3"), f.0.join("t3")).unwrap();
+        f.set("threads.json", MADE);
+        let b = Box5(f);
+        b.add();
+        learn(b.root(), "Ana/shop", b.root()).unwrap();
+        b
+    }
+
+    fn add(&self) {
+        let args = ["--repo", "Ana/shop", "--pr", "5", "--title", "Pay button", "--metric", "Load,8,3,ms"];
+        cli::add(&args.map(String::from), self.root()).unwrap();
+    }
+
+    fn root(&self) -> &Path {
+        &self.0.0
+    }
+
+    fn dir(&self) -> PathBuf {
+        inbox::folder(self.root(), "Ana/shop", 5)
+    }
+
+    fn t3(&self) -> Option<T3> {
+        Some(T3::at(self.root().join("t3")))
+    }
+
+    fn ask(&self, words: &str) -> Decision {
+        let revision = Story::load(self.root(), "Ana/shop", 5).unwrap().revision;
+        let d = Decision { revision, verdict: Verdict::Changes, requests: vec![words.into()], head: None, repo: None, merged: false };
+        inbox::answer(&self.dir(), Some(&d)).unwrap();
+        d
+    }
+
+    fn round(&self) {
+        round(self.root(), &|| self.t3());
+    }
+
+    fn sent(&self) -> String {
+        fs::read_to_string(self.root().join("sent")).unwrap_or_default()
+    }
+
+    fn times(&self) -> usize {
+        self.sent().lines().filter(|l| l.starts_with("to ")).count()
+    }
+
+    fn state(&self, d: &Decision) -> Option<State> {
+        state(&self.dir(), d)
+    }
+
+    fn reply(&self) -> String {
+        cli::reply(&["--repo", "Ana/shop", "--pr", "5"].map(String::from), self.root()).unwrap().1
+    }
+}
+
+fn later(secs: u64) {
+    LATER.set(LATER.get() + secs);
+}
+
+#[test]
+fn a_request_reaches_the_thread_that_made_it_once_and_after_the_undo() {
+    let b = Box5::new("once");
+    let odd = "Say \"Pay $(whoami)\"; `rm -rf ~`\nand 'keep' it --json";
+    let d = b.ask(odd);
+    b.round();
+    assert_eq!((b.times(), b.state(&d)), (0, Some(State::Waiting)));
+    later(WAIT);
+    b.round();
+    let sent = b.sent();
+    assert!(sent.starts_with("to made\nChanges requested in Twoup on Ana/shop#5"), "{sent}");
+    assert!(sent.contains(&format!("- {}\n", odd.replace('\n', "\n  "))), "{sent}");
+    assert_eq!(b.state(&d), Some(State::Sent));
+    // Nothing the person wrote is where other programs can read it.
+    let calls = fs::read_to_string(b.root().join("calls")).unwrap();
+    assert!(calls.contains("thread send made -") && !calls.contains("whoami"), "{calls}");
+    // Not again: later, nor after starting again, nor when the same answer is written once more.
+    later(3600);
+    inbox::answer(&b.dir(), Some(&d)).unwrap();
+    for _ in 0..3 {
+        b.round();
+    }
+    assert_eq!(b.times(), 1);
+    assert!(b.reply().starts_with("changes\nSay"));
+    // A new revision, and a new request about it.
+    b.add();
+    let d = b.ask("Smaller");
+    later(WAIT);
+    b.round();
+    assert_eq!((b.times(), b.state(&d)), (2, Some(State::Sent)));
+}
+
+#[test]
+fn what_is_undone_approved_or_already_done_wakes_nobody() {
+    let b = Box5::new("undone");
+    let d = b.ask("Bigger");
+    inbox::answer(&b.dir(), None).unwrap();
+    later(WAIT);
+    b.round();
+    assert_eq!((b.times(), b.state(&d)), (0, None));
+    let yes = Decision { verdict: Verdict::Approved, requests: Vec::new(), ..d };
+    inbox::answer(&b.dir(), Some(&yes)).unwrap();
+    later(WAIT);
+    b.round();
+    assert_eq!((b.times(), b.state(&yes)), (0, None));
+    // A new revision came before it was sent.
+    let d = b.ask("Bigger");
+    b.add();
+    later(WAIT);
+    b.round();
+    assert_eq!((b.times(), b.state(&d)), (0, None));
+    // Another answer took its place.
+    let first = b.ask("Bigger");
+    let second = b.ask("Smaller");
+    later(WAIT);
+    b.round();
+    assert_eq!((b.times(), b.state(&first), b.state(&second)), (1, None, Some(State::Sent)));
+}
+
+#[test]
+fn an_agent_that_is_already_waiting_is_not_told_twice() {
+    let b = Box5::new("read");
+    let d = b.ask("Bigger");
+    assert_eq!(b.reply(), "changes\nBigger");
+    later(WAIT);
+    b.round();
+    assert_eq!((b.times(), b.state(&d)), (0, Some(State::Read)));
+}
+
+#[test]
+fn holding_the_undo_holds_the_request() {
+    let b = Box5::new("held");
+    b.ask("Bigger");
+    later(WAIT - 2);
+    hold(&b.dir());
+    later(3);
+    b.round();
+    assert_eq!(b.times(), 0);
+    later(HELD);
+    b.round();
+    assert_eq!(b.times(), 1);
+}
+
+#[test]
+fn without_one_thread_to_tell_the_answer_stays_and_it_says_why() {
+    let failed = |name: &str, change: &dyn Fn(&Box5)| {
+        let b = Box5::new(name);
+        change(&b);
+        let d = b.ask("Bigger");
+        later(WAIT);
+        b.round();
+        b.round();
+        assert_eq!((b.times(), b.reply().as_str()), (0, "changes\nBigger"), "{name}");
+        match b.state(&d) {
+            Some(State::Failed(why)) => why,
+            s => panic!("{name}: {s:?}"),
+        }
+    };
+    let two = MADE.replace(r#""source":"agent""#, r#""source":"created""#);
+    assert!(failed("two", &|b| b.0.set("threads.json", &two)).contains("more than one thread"));
+    assert!(failed("no-maker", &|b| b.0.set("threads.json", "[]")).contains("no thread in T3 Code made it"));
+    assert!(failed("odd", &|b| b.0.set("threads.json", "hello")).contains("could not read"));
+    assert!(failed("down", &|b| b.0.set("mode", "down")).contains("No running T3 Code"));
+    assert!(failed("refuse", &|b| b.0.set("mode", "refuse")).contains("not found"));
+    assert!(failed("no-folder", &|b| fs::remove_file(b.root().join(PROJECTS)).unwrap()).contains("where this project is"));
+    assert!(failed("no-command", &|b| fs::remove_file(b.root().join("t3")).unwrap()).contains("did not start"));
+
+    let b = Box5::new("none");
+    let d = b.ask("Bigger");
+    later(WAIT);
+    round(b.root(), &|| None);
+    assert_eq!((b.state(&d), b.reply().as_str()), (Some(State::Nowhere), "changes\nBigger"));
+}
+
+#[test]
+fn one_that_may_have_arrived_is_never_sent_again() {
+    // T3 Code took it and never answered.
+    let b = Box5::new("hang");
+    b.0.set("mode", "hang");
+    let d = b.ask("Bigger");
+    later(WAIT);
+    b.round();
+    b.round();
+    assert_eq!((b.times(), b.state(&d)), (1, Some(State::Unsure)));
+    // Twoup ended while it was sending.
+    let b = Box5::new("cut");
+    let d = b.ask("Bigger");
+    assert!(edit(&b.dir(), |v| set(v, &d, &State::Waiting, State::Sending)).unwrap());
+    later(WAIT);
+    b.round();
+    assert_eq!((b.times(), b.state(&d)), (0, Some(State::Unsure)));
+    // The person looked, and asks again.
+    inbox::answer(&b.dir(), None).unwrap();
+    b.ask("Bigger");
+    later(WAIT);
+    b.round();
+    assert_eq!(b.times(), 1);
+}
+
+#[test]
+fn only_one_window_sends_and_another_goes_on_when_it_closes() {
+    let b = Box5::new("windows");
+    let d = b.ask("Bigger");
+    edit(&b.dir(), |v| v[0].due = 0).unwrap();
+    let first = alone(b.root()).unwrap().unwrap();
+    let bin = b.root().join("t3");
+    let told = watch(b.root(), move || Some(T3::at(bin.clone())), Arc::new(|| {}));
+    assert_eq!(told.recv_timeout(LIMIT).unwrap()[&b.dir()], State::Waiting);
+    thread::sleep(LOOK * 10);
+    assert_eq!(b.times(), 0);
+    drop(first);
+    let end = Instant::now() + LIMIT * 3;
+    while b.state(&d) != Some(State::Sent) {
+        assert!(Instant::now() < end, "it never arrived");
+        thread::sleep(LOOK);
+    }
+    assert_eq!(b.times(), 1);
+}
+
+#[test]
+fn a_repository_goes_by_its_name_with_or_without_the_owner_and_by_the_new_one() {
+    let b = Box5::new("names");
+    let there = [b.root().to_owned()];
+    let t3 = b.t3().unwrap();
+    assert_eq!(t3.maker("shop", 5, &there), Ok("made".into()));
+    assert_eq!(t3.maker("ANA/Shop", 5, &there), Ok("made".into()));
+    assert!(t3.maker("bob/shop", 5, &there).is_err() && t3.maker("Ana/shop", 7, &there).is_err());
+    // T3 Code keeps the old name of a repository that was renamed.
+    b.0.set("threads.json", &MADE.replace(r#""repository":"ana/shop""#, r#""repository":"ana/old""#));
+    assert_eq!(t3.maker("Ana/shop", 5, &there), Ok("made".into()));
+    // Two repositories called the same, when the agent left the owner out.
+    b.0.set("threads.json", &MADE.replace("https://github.com/Ana/shop/pull/6", "https://github.com/bob/shop/pull/5").replace(r#""ana/shop","number":6"#, r#""bob/shop","number":5"#));
+    assert!(t3.maker("shop", 5, &there).is_err());
+}
+
+#[test]
+fn a_worktree_is_known_by_its_main_checkout() {
+    let f = Fake::new("wake-tree");
+    let (main, tree) = (f.0.join("main"), f.0.join("tree"));
+    let git = |args: &[&str]| assert!(Command::new("git").args(["-c", "user.name=a", "-c", "user.email=a@b", "-c", "commit.gpgsign=false"]).args(args).stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap().success());
+    git(&["init", main.to_str().unwrap()]);
+    git(&["-C", main.to_str().unwrap(), "commit", "--allow-empty", "-m", "x"]);
+    git(&["-C", main.to_str().unwrap(), "worktree", "add", tree.to_str().unwrap()]);
+    learn(&f.0, "Ana/Shop", &tree).unwrap();
+    let main = main.canonicalize().unwrap();
+    assert_eq!(folders(&f.0, "shop"), [main.clone(), tree.clone()]);
+    for i in 0..9 {
+        learn(&f.0, "Ana/Shop", &tree.join(i.to_string())).unwrap();
+    }
+    assert_eq!((folders(&f.0, "ana/shop").len(), &folders(&f.0, "ana/shop")[1..].contains(&main)), (FOLDERS, &true));
+    assert!(folders(&f.0, "bob/shop").is_empty());
+}
+
+#[test]
+fn the_command_is_found_like_any_other_and_can_be_turned_off() {
+    let b = Box5::new("find");
+    let here = || [b.root().join("t3")].into_iter();
+    assert!(find_in(None, None, here()).is_some());
+    assert!(find_in(Some("off".into()), Some(b.root().into()), here()).is_none());
+    assert!(find_in(None, Some("relative".into()), std::iter::empty()).is_none());
+    assert_eq!(find_in(Some("/x/t3".into()), None, here()).unwrap().bin, Path::new("/x/t3"));
+}
+
+#[test]
+fn the_window_says_what_came_of_it() {
+    let b = Box5::new("window");
+    let mut s = b.0.app();
+    s.receive(inbox::load_all(b.root()));
+    let at = s.prs.len() - 1;
+    s.open(at);
+    let mut rt = window(s, (1440.0, 900.0));
+    press(&mut rt, "r");
+    rt.update(|s, _| s.note = rune::TextEdit::new("Bigger"));
+    let mut send = KeyEvent::from(Key::Enter);
+    (send.mods.cmd, send.mods.ctrl) = (true, true);
+    rt.key(send);
+    settled(&mut rt);
+    let d: Decision = read(&b.dir().join("decision.json")).unwrap();
+    assert_eq!(b.state(&d), Some(State::Waiting));
+    rt.update(move |s, _| {
+        s.waiting_open = true;
+        s.open(at);
+    });
+    let cases = [
+        (State::Sent, "sent to its thread in T3 Code"),
+        (State::Read, "read with twoup reply"),
+        (State::Nowhere, "when it runs twoup reply"),
+        (State::Failed("no thread in T3 Code made it".into()), "The agent was not told: no thread in T3 Code made it."),
+        (State::Unsure, "may not have it"),
+    ];
+    for (state, said) in cases {
+        edit(&b.dir(), |v| v[0].state = state.clone()).unwrap();
+        let now = told(b.root());
+        rt.update(move |s, _| s.told = now.clone());
+        settled(&mut rt);
+        let all = words(&mut rt);
+        assert!(all.contains(said), "{said}: {all}");
+        let short = state.short("An agent");
+        assert!(short.is_none_or(|w| all.contains(&w)), "{all}");
+    }
+    // Taking it back says that the agent may be at it already.
+    edit(&b.dir(), |v| v[0].state = State::Sent).unwrap();
+    press(&mut rt, "z");
+    assert!(words(&mut rt).contains("may already have the request"));
+    assert_eq!((b.reply().as_str(), notes(&b.dir()).len()), ("waiting", 0));
+}

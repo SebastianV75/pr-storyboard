@@ -1,0 +1,31 @@
+#!/bin/sh
+# Stands in for the `t3` command of T3 Code in tests. The folder of the link it was started from says
+# which threads there are (`threads.json`) and how it behaves (`mode`), and gets a line for each call
+# (`calls`) and what was sent, with the thread it went to (`sent`). It never reaches a real thread.
+dir=$(dirname "$0")
+printf '%s\n' "$*" >>"$dir/calls"
+mode=$(cat "$dir/mode" 2>/dev/null)
+if [ "$mode" = down ]; then
+  echo "No running T3 Code server uses /home/ana/.t3. Start T3 Code, then retry." >&2
+  exit 1
+fi
+case "$1 $2" in
+"thread list")
+  project=${3#--project=}
+  if [ -e "$dir/unknown" ] && [ "$project" = "$(cat "$dir/unknown")" ]; then
+    echo "No T3 Code project matches '$project'. Pass a project id or a path inside a project." >&2
+    exit 1
+  fi
+  cat "$dir/threads.json"
+  ;;
+"thread send")
+  if [ "$mode" = refuse ]; then
+    echo "The thread was not found." >&2
+    exit 1
+  fi
+  { echo "to $3"; cat; echo; } >>"$dir/sent"
+  [ "$mode" = hang ] && exec sleep 60
+  echo "Sent."
+  ;;
+*) exit 64 ;;
+esac

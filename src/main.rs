@@ -16,6 +16,7 @@ mod ui;
 mod update;
 mod update_view;
 mod view;
+mod wake;
 
 use data::{Capture, Evidence, PRS, Pr, Spot, Status};
 use flow::{Group, Seen, Step, Tone};
@@ -35,6 +36,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, UNIX_EPOCH};
 use update::Stuck;
 use update_view::Phase;
+use wake::State;
 
 /// How much larger than fitted a capture can be seen.
 const ZOOMS: [f32; 7] = [1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0];
@@ -132,6 +134,9 @@ pub struct App {
     /// The folder shared with agents.
     pub root: PathBuf,
     arrivals: Option<Receiver<Vec<Story>>>,
+    /// What came of telling agents, by the folder of each pull request.
+    told: wake::Told,
+    tellings: Option<Receiver<wake::Told>>,
     /// The folder has been read once.
     loaded: bool,
     images: ImageCache,
@@ -252,6 +257,8 @@ impl App {
             samples: true,
             root: inbox::root(),
             arrivals: None,
+            told: wake::Told::new(),
+            tellings: None,
             loaded: false,
             images: ImageCache::new(Arc::new(|| {})).with_default_limits(image_limits()),
             shots: [None, None],
@@ -1407,6 +1414,7 @@ impl App {
             self.come_back(i);
             return;
         }
+        let told = self.told_now(i);
         // An answer given before this one counts again.
         let kept = match (&u.was, self.home(i)) {
             (Some(was), Some(dir)) => self.write(&dir, Some(was.clone())),
@@ -1420,6 +1428,19 @@ impl App {
         self.status[i] = if self.snapshot(i).is_some() { standing(self.story(i).is_some(), u.was.as_ref(), self.on_github(i)) } else { u.status };
         self.asked[i] = u.was.map(|d| d.requests).unwrap_or_default();
         self.come_back(i);
+        if matches!(told, Some(State::Sending | State::Sent | State::Read | State::Unsure)) {
+            self.news = Some(format!("Undone here, but {} may already have the request. Tell it if it should stop", self.worker(i)));
+        }
+    }
+
+    /// Whether the agent was told the answer that counts for a PR, as it is on disk now.
+    fn told_now(&self, at: usize) -> Option<State> {
+        wake::state(&self.home(at)?, &self.answer_to(at)?)
+    }
+
+    /// The same as the background said last. Nothing for an answer nobody had to be told.
+    pub fn told(&self, at: usize) -> Option<&State> {
+        self.told.get(&self.home(at)?)
     }
 
     /// Where the answer to a PR is kept. Samples have nowhere.
@@ -1641,6 +1662,7 @@ fn setup(s: &mut App, wake: Waker) {
         s.github.line = Some(github::watch(&s.root, github::find, wake.clone()));
         s.outbox.line = Some(outbox::watch(&s.root, github::find, wake.clone()));
     }
+    s.tellings = Some(wake::watch(&s.root, wake::find, wake.clone()));
     let (tx, rx) = channel();
     s.arrivals = Some(rx);
     inbox::watch(s.root.clone(), move |v| {
@@ -1675,7 +1697,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     let aged = refresh_ages(s, tx);
     let looked = notice_look(s, clock, tx);
     let updated = update_view::poll(s, tx);
-    late || arrived || sent || closed || aged || looked || updated
+    late || arrived || sent || closed || aged || looked || updated || take_told(s)
 }
 
 /// Counts down what waits to be sent, and takes in how the rest went.
@@ -1740,6 +1762,10 @@ fn close_notice(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     }
     if s.held || tx.focus_within("toast") {
         s.notice_due = Some(clock + NOTICE_AGAIN);
+        // Nor does its request leave while it can be taken back here.
+        if let Some(dir) = s.undo.as_ref().and_then(|u| s.home(u.at)) {
+            wake::hold(&dir);
+        }
         tx.wake_at_key(NOTICE_WAKE, clock + NOTICE_AGAIN);
         return false;
     }

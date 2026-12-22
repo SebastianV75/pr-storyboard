@@ -1,9 +1,9 @@
 //! What agents run: `add` puts a PR in the inbox with its captures, `reply` reads the answer.
 
 use crate::github;
-use crate::inbox::{self, Number, Region, Shot, Story, Verdict};
-use crate::shoot;
-use std::fs;
+use crate::inbox::{self, Decision, Number, Region, Shot, Story, Verdict};
+use crate::{shoot, wake};
+use std::{env, fs};
 use std::io::{self, ErrorKind, Write};
 use std::path::Path;
 use std::thread;
@@ -193,6 +193,8 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
     for side in ["before", "after"] {
         let _ = fs::remove_file(dir.join(format!("{side}-{}.png", revision.saturating_sub(2))));
     }
+    // It only helps to find the agent again, so sending doesn't fail for it.
+    let _ = env::current_dir().and_then(|at| wake::learn(root, repo, &at));
     let mut said = format!("Added {repo} #{pr}, revision {revision}.");
     if compared {
         said += &match found {
@@ -221,6 +223,23 @@ fn metric(v: &str) -> Option<Number> {
     (!name.is_empty()).then(|| Number { name: name.into(), before, after, unit, up: false })
 }
 
+/// The answer that counts now, if there is one.
+pub fn answer(root: &Path, repo: &str, pr: u32) -> Result<Option<Decision>, String> {
+    // A person can also ask for a fix on a pull request nobody sent evidence for.
+    if let Some(s) = Story::load(root, repo, pr) {
+        return Ok(s.decision(root));
+    }
+    let asked = inbox::asked(root, repo, pr);
+    // By its whole name: another repository could be called the same.
+    let whole = asked.as_ref().and_then(|d| d.repo.as_deref()).unwrap_or(repo);
+    let now = github::head(root, whole, pr);
+    if asked.is_none() && !matches!(now, Ok(Some(_))) {
+        return Err(format!("{repo} #{pr} is not in the inbox"));
+    }
+    // A push answers a request, and one that is closed asks for nothing.
+    Ok(asked.filter(|d| d.merged || now.as_ref().map_or(true, |head| *head == d.head)))
+}
+
 pub fn reply(args: &[String], root: &Path) -> Result<(i32, String), String> {
     let p = pairs(args, &["repo", "pr", "wait"])?;
     let (repo, pr) = (need(&p, "repo")?, pr_number(&p)?);
@@ -228,22 +247,8 @@ pub fn reply(args: &[String], root: &Path) -> Result<(i32, String), String> {
     // Nobody waits longer than a year, and a larger number would overflow the clock.
     let end = Instant::now() + Duration::from_secs(u64::min(wait, 31_536_000));
     loop {
-        // A person can also ask for a fix on a pull request nobody sent evidence for.
-        let d = match Story::load(root, repo, pr) {
-            Some(s) => s.decision(root),
-            None => {
-                let asked = inbox::asked(root, repo, pr);
-                // By its whole name: another repository could be called the same.
-                let whole = asked.as_ref().and_then(|d| d.repo.as_deref()).unwrap_or(repo);
-                let now = github::head(root, whole, pr);
-                if asked.is_none() && !matches!(now, Ok(Some(_))) {
-                    return Err(format!("{repo} #{pr} is not in the inbox"));
-                }
-                // A push answers a request, and one that is closed asks for nothing.
-                asked.filter(|d| d.merged || now.as_ref().map_or(true, |head| *head == d.head))
-            }
-        };
-        if let Some(d) = d {
+        if let Some(d) = answer(root, repo, pr)? {
+            wake::heard(&inbox::folder(root, d.repo.as_deref().unwrap_or(repo), pr), &d);
             return Ok((
                 0,
                 match d.verdict {

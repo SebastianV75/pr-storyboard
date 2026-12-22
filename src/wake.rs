@@ -1,0 +1,529 @@
+//! Tells the agent that made a pull request what the person asked for, in the thread where it works.
+//! Today that is a thread of T3 Code, through its `t3` command. Without it nothing changes: the answer
+//! is in the inbox folder and `twoup reply` reads it.
+//!
+//! It runs where the agents are, next to the folder. What is told is written down before it is sent, in
+//! `wake.json` next to the answer, so each answer goes out once at most, whatever is closed or fails.
+
+use crate::inbox::{self, Decision, Story, Verdict, keep, now, read};
+use crate::{cli, github};
+use rune::Waker;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
+use std::env;
+use std::ffi::OsString;
+use std::fs::{self, File, TryLockError};
+use std::io::{self, ErrorKind, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{Receiver, channel};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// Seconds before an answer that is only on this machine is told. The notice with Undo is up for ten.
+pub const WAIT: u64 = 12;
+/// The same, counted from when the notice is found in use.
+pub const HELD: u64 = 6;
+const FILE: &str = "wake.json";
+const PROJECTS: &str = "projects.json";
+/// Answers remembered for each pull request, and folders for each repository.
+const ANSWERS: usize = 8;
+const FOLDERS: usize = 4;
+const LOOK: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 1000 });
+const LIMIT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 30 });
+
+/// What came of telling the agent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    /// It can still be undone.
+    Waiting,
+    Sending,
+    Sent,
+    /// An agent read it first, with `twoup reply`.
+    Read,
+    /// There is no T3 Code here.
+    Nowhere,
+    /// Nobody was told, and why.
+    Failed(String),
+    /// It was sent, and nobody could tell what came of it.
+    Unsure,
+}
+
+impl State {
+    /// For the list, when it says more than that the PR waits for `who`.
+    pub fn short(&self, who: &str) -> Option<String> {
+        match self {
+            State::Waiting | State::Sending | State::Nowhere => None,
+            State::Sent => Some(format!("Sent to {who}")),
+            State::Read => Some(format!("Read by {who}")),
+            State::Failed(_) => Some(format!("Not sent to {who}")),
+            State::Unsure => Some(format!("Not sure it reached {who}")),
+        }
+    }
+
+    /// The whole of it, under the request.
+    pub fn say(&self) -> Option<String> {
+        match self {
+            State::Waiting | State::Sending => None,
+            State::Sent => Some("The agent has it: sent to its thread in T3 Code.".into()),
+            State::Read => Some("The agent has it: it was read with twoup reply.".into()),
+            State::Nowhere => Some("The agent gets it when it runs twoup reply.".into()),
+            State::Failed(why) => Some(format!("The agent was not told: {}. It gets this when it runs twoup reply, or you can copy it.", why.trim_end_matches('.'))),
+            State::Unsure => Some("T3 Code gave no answer, so the agent may not have it. Look at its thread before you copy it there.".into()),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Note {
+    answer: Decision,
+    /// Seconds since 1970.
+    due: u64,
+    state: State,
+}
+
+/// The notes about one pull request, oldest first.
+fn notes(dir: &Path) -> Vec<Note> {
+    read(&dir.join(FILE)).unwrap_or_default()
+}
+
+/// Changes the notes of a pull request, one at a time among all windows and agents.
+fn edit<T>(dir: &Path, change: impl FnOnce(&mut Vec<Note>) -> T) -> io::Result<T> {
+    let _lock = turn(dir.parent().unwrap_or(dir))?;
+    let mut v = notes(dir);
+    let was = v.len();
+    let states: Vec<_> = v.iter().map(|n| (n.due, n.state.clone())).collect();
+    let out = change(&mut v);
+    if v.is_empty() {
+        if was > 0 {
+            fs::remove_file(dir.join(FILE))?;
+        }
+    } else if v.len() != was || v.iter().zip(&states).any(|(n, (due, s))| (n.due, &n.state) != (*due, s)) {
+        keep(dir, FILE, &v)?;
+    }
+    Ok(out)
+}
+
+fn turn(root: &Path) -> io::Result<File> {
+    let f = File::options().create(true).truncate(false).write(true).open(root.join("wake.edit"))?;
+    f.lock()?;
+    Ok(f)
+}
+
+/// An answer was written, or taken back. Only a request for changes is told, `wait` seconds later. One
+/// that counts again after an undo was told already, or can't be anymore.
+pub fn note(dir: &Path, d: Option<&Decision>, wait: u64) {
+    let done = edit(dir, |v| match d {
+        None => v.clear(),
+        Some(d) => {
+            // Whatever waited was about an answer that no longer counts.
+            v.retain(|n| n.answer == *d || n.state != State::Waiting);
+            if d.verdict == Verdict::Changes && !v.iter().any(|n| n.answer == *d) {
+                v.push(Note { answer: d.clone(), due: now() + wait, state: State::Waiting });
+                v.drain(..v.len().saturating_sub(ANSWERS));
+            }
+        }
+    });
+    // The answer is saved, which is what counts. `twoup reply` still gives it.
+    drop(done);
+}
+
+/// The person is still at the notice with Undo.
+pub fn hold(dir: &Path) {
+    let _ = edit(dir, |v| v.iter_mut().filter(|n| n.state == State::Waiting).for_each(|n| n.due = n.due.max(now() + HELD)));
+}
+
+/// An agent is reading this answer, so it needn't be told.
+pub fn heard(dir: &Path, d: &Decision) {
+    if notes(dir).iter().any(|n| n.answer == *d && n.state == State::Waiting) {
+        let _ = edit(dir, |v| set(v, d, &State::Waiting, State::Read));
+    }
+}
+
+/// What came of telling this answer. Nothing if it was given before there was anyone to tell.
+pub fn state(dir: &Path, d: &Decision) -> Option<State> {
+    notes(dir).into_iter().find(|n| n.answer == *d).map(|n| n.state)
+}
+
+fn set(v: &mut [Note], d: &Decision, from: &State, to: State) -> bool {
+    let n = v.iter_mut().find(|n| n.answer == *d && n.state == *from);
+    n.map(|n| n.state = to).is_some()
+}
+
+/// The folders of each repository, by its name in lower case, as agents wrote it.
+type Projects = BTreeMap<String, Vec<PathBuf>>;
+
+/// Remembers where a repository is on this machine: T3 Code lists threads by folder. `at` is where the
+/// agent works, which is often a worktree that T3 Code doesn't know, so the main checkout goes first.
+pub fn learn(root: &Path, repo: &str, at: &Path) -> io::Result<()> {
+    let git = Command::new("git").arg("-C").arg(at).args(["worktree", "list", "--porcelain"]).stdin(Stdio::null()).stderr(Stdio::null()).output();
+    let main = git.ok().filter(|o| o.status.success()).and_then(|o| Some(PathBuf::from(String::from_utf8(o.stdout).ok()?.lines().next()?.strip_prefix("worktree ")?)));
+    let _lock = turn(root)?;
+    let mut all: Projects = read(&root.join(PROJECTS)).unwrap_or_default();
+    let was = all.entry(repo.to_lowercase()).or_default();
+    let mut new: Vec<PathBuf> = main.into_iter().chain([at.to_owned()]).collect();
+    new.extend(was.iter().cloned());
+    let mut seen = Vec::new();
+    new.retain(|p| p.is_absolute() && !seen.contains(p) && (seen.push(p.clone()), true).1);
+    new.truncate(FOLDERS);
+    if *was == new {
+        return Ok(());
+    }
+    *was = new;
+    keep(root, PROJECTS, &all)
+}
+
+/// Where `repo` may be. Agents may leave the owner out.
+fn folders(root: &Path, repo: &str) -> Vec<PathBuf> {
+    let all: Projects = read(&root.join(PROJECTS)).unwrap_or_default();
+    let mut v = Vec::new();
+    for (_, there) in all.iter().filter(|(name, _)| same_repo(name, repo)) {
+        for p in there {
+            if !v.contains(p) {
+                v.push(p.clone());
+            }
+        }
+    }
+    v
+}
+
+/// Two names of a repository, either of which may lack its owner.
+fn same_repo(a: &str, b: &str) -> bool {
+    let short = |s: &str| s.rsplit('/').next().unwrap_or_default().to_lowercase();
+    if a.contains('/') && b.contains('/') { a.eq_ignore_ascii_case(b) } else { short(a) == short(b) }
+}
+
+pub struct T3 {
+    bin: PathBuf,
+}
+
+/// `TWOUP_T3` names the command to use, or turns this off with `off`.
+pub fn find() -> Option<T3> {
+    let home = env::home_dir();
+    let places = ["/opt/homebrew/bin/t3", "/usr/local/bin/t3"].map(PathBuf::from);
+    let places = home.iter().flat_map(|h| [h.join(".local/bin/t3"), h.join(".t3/bin/t3")]).chain(places);
+    find_in(env::var_os("TWOUP_T3"), env::var_os("PATH"), places)
+}
+
+fn find_in(set: Option<OsString>, path: Option<OsString>, places: impl Iterator<Item = PathBuf>) -> Option<T3> {
+    match set.filter(|v| !v.is_empty()) {
+        Some(v) if v == "off" => None,
+        Some(bin) => Some(T3 { bin: bin.into() }),
+        // An app opened from a launcher often has a shorter PATH than a terminal.
+        None => {
+            let on_path: Vec<PathBuf> = path.iter().flat_map(env::split_paths).filter(|d| d.is_absolute()).map(|d| d.join("t3")).collect();
+            on_path.into_iter().chain(places).find(|p| p.is_file()).map(|bin| T3 { bin })
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Thread {
+    thread_id: String,
+    #[serde(default)]
+    pull_requests: Vec<Link>,
+}
+
+#[derive(Deserialize)]
+struct Link {
+    /// `owner/name` in lower case. It stays the old one after a repository is renamed; `url` doesn't.
+    repository: String,
+    number: u32,
+    #[serde(default)]
+    url: String,
+    #[serde(default)]
+    source: String,
+}
+
+impl Link {
+    /// The names it goes by.
+    fn names(&self) -> impl Iterator<Item = String> {
+        let path = self.url.split_once("://").and_then(|(_, r)| Some(r.split_once('/')?.1.split_once("/pull/")?.0.to_lowercase()));
+        [self.repository.to_lowercase()].into_iter().chain(path)
+    }
+}
+
+/// How running the command went.
+enum Ran {
+    Done(String),
+    /// It ended by saying no, in these words.
+    No(String),
+    /// It didn't start.
+    Never(String),
+    /// It was stopped before it ended.
+    Cut,
+}
+
+impl T3 {
+    #[cfg(test)]
+    pub fn at(bin: PathBuf) -> T3 {
+        T3 { bin }
+    }
+
+    /// Runs it without a shell. What the person wrote goes in through a pipe, where other programs
+    /// can't read it.
+    fn run(&self, args: &[&str], input: Option<&str>) -> Ran {
+        let child = Command::new(&self.bin)
+            .args(args)
+            // It says who is asking, and that is not the agent Twoup may have been opened by.
+            .env_remove("T3CODE_THREAD_ID")
+            .env("NO_COLOR", "1")
+            .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn();
+        let mut child = match child {
+            Ok(c) => c,
+            Err(e) => return Ran::Never(format!("t3 did not start: {e}")),
+        };
+        let start = Instant::now();
+        // Read while it runs: a long list fills the pipe and it would wait forever.
+        let drain = |from: Option<Box<dyn Read + Send>>| {
+            let (tell, said) = channel();
+            thread::spawn(move || {
+                let mut v = Vec::new();
+                from.map(|mut f| f.read_to_end(&mut v));
+                let _ = tell.send(String::from_utf8_lossy(&v).into_owned());
+            });
+            said
+        };
+        let out = drain(child.stdout.take().map(|o| Box::new(o) as _));
+        let err = drain(child.stderr.take().map(|o| Box::new(o) as _));
+        if let (Some(mut to), Some(input)) = (child.stdin.take(), input) {
+            let input = input.to_owned();
+            thread::spawn(move || to.write_all(input.as_bytes()));
+        }
+        let ended = loop {
+            match child.try_wait() {
+                Ok(Some(s)) => break s,
+                Ok(None) if start.elapsed() < LIMIT => thread::sleep(Duration::from_millis(10)),
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Ran::Cut;
+                }
+            }
+        };
+        // Something it left running may keep the pipes open.
+        let said = |from: Receiver<String>| from.recv_timeout(LIMIT).unwrap_or_default();
+        match ended.code() {
+            Some(0) => Ran::Done(said(out)),
+            Some(_) => {
+                let err = said(err);
+                let line = err.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("no reason given");
+                Ran::No(line.chars().take(160).collect())
+            }
+            None => Ran::Cut,
+        }
+    }
+
+    /// The only thread that made this pull request, or why there isn't one to tell.
+    fn maker(&self, repo: &str, pr: u32, folders: &[PathBuf]) -> Result<String, String> {
+        if folders.is_empty() {
+            return Err("Twoup doesn't know where this project is yet. It learns it when an agent there runs twoup add".into());
+        }
+        let (mut made, mut repos, mut heard, mut why) = (Vec::<String>::new(), Vec::<String>::new(), false, String::new());
+        for dir in folders {
+            let Some(dir) = dir.to_str() else { continue };
+            let said = match self.run(&["thread", "list", &format!("--project={dir}"), "--json"], None) {
+                Ran::Done(said) => said,
+                Ran::No(no) if no.starts_with("No T3 Code project") => continue,
+                Ran::No(no) | Ran::Never(no) => {
+                    why = no;
+                    continue;
+                }
+                Ran::Cut => {
+                    why = "T3 Code gave no answer".into();
+                    continue;
+                }
+            };
+            let Ok(all) = serde_json::from_str::<Vec<Thread>>(&said) else {
+                why = "Twoup could not read the threads of T3 Code".into();
+                continue;
+            };
+            heard = true;
+            for t in all {
+                for l in t.pull_requests.iter().filter(|l| l.source == "created" && l.number == pr) {
+                    let names: Vec<String> = l.names().collect();
+                    if !names.iter().any(|n| same_repo(n, repo)) {
+                        continue;
+                    }
+                    if !made.contains(&t.thread_id) {
+                        made.push(t.thread_id.clone());
+                    }
+                    // The one in the address is the name it has now.
+                    let name = names.last().cloned().unwrap_or_default();
+                    if !repos.contains(&name) {
+                        repos.push(name);
+                    }
+                }
+            }
+        }
+        // One that could not be read may have another thread that made it.
+        if !why.is_empty() {
+            return Err(why);
+        }
+        match made.as_slice() {
+            [one] if repos.len() == 1 && !one.starts_with('-') => Ok(one.clone()),
+            [_, _, ..] | [_] => Err("more than one thread in T3 Code may have made it".into()),
+            [] if heard => Err("no thread in T3 Code made it".into()),
+            [] => Err("T3 Code doesn't have this project".into()),
+        }
+    }
+}
+
+/// What the agent reads: what the person wrote, and which pull request it is about.
+fn message(repo: &str, pr: u32, add: &str, d: &Decision) -> String {
+    let asked: Vec<String> = d.requests.iter().map(|r| format!("- {}", r.replace('\n', "\n  "))).collect();
+    let seen = match (&d.head, d.revision) {
+        (Some(h), 0) => format!("commit {}", h.chars().take(10).collect::<String>()),
+        (Some(h), r) => format!("commit {}, revision {r} of its evidence", h.chars().take(10).collect::<String>()),
+        (None, r) => format!("revision {r} of its evidence"),
+    };
+    format!(
+        "Changes requested in Twoup on {repo}#{pr}, the pull request you made. The person reviewed {seen}, and asks for:\n\n{}\n\n\
+         Make these changes, push them, and send a new revision with twoup add --repo {add} --pr {pr} (twoup guide says how). \
+         This is the answer twoup reply gives: if you have already read it there and made the changes, don't make them again.",
+        asked.join("\n")
+    )
+}
+
+/// Which pull request a folder of the inbox is about, as `twoup reply` names it.
+fn about(dir: &Path, d: &Decision) -> Option<(String, u32)> {
+    if let Some(s) = read::<Story>(&dir.join("story.json")) {
+        return Some((s.repo, s.pr));
+    }
+    Some((d.repo.clone()?, dir.file_name()?.to_str()?.rsplit_once('-')?.1.parse().ok()?))
+}
+
+/// The name with its owner of a repository an agent left it out of, if only one listed can be meant.
+fn whole(root: &Path, repo: &str, pr: u32) -> Option<String> {
+    let i: github::Inbox = read(&root.join("github/inbox.json"))?;
+    let mut all = i.pulls.into_iter().filter(|p| p.named(repo, pr));
+    all.next().filter(|_| all.next().is_none()).map(|p| p.repo)
+}
+
+/// Tells the agent. The answer is about `repo` as the agent wrote it, and `whole` with its owner if known.
+fn tell(t3: Option<T3>, root: &Path, (repo, pr): &(String, u32), d: &Decision) -> State {
+    let Some(t3) = t3 else { return State::Nowhere };
+    let whole = if repo.contains('/') { None } else { whole(root, repo, *pr) };
+    let whole = whole.as_deref().unwrap_or(repo);
+    let to = match t3.maker(whole, *pr, &folders(root, whole)) {
+        Ok(to) => to,
+        Err(why) => return State::Failed(why),
+    };
+    match t3.run(&["thread", "send", &to, "-"], Some(&message(whole, *pr, repo, d))) {
+        Ran::Done(_) => State::Sent,
+        Ran::No(why) | Ran::Never(why) => State::Failed(why),
+        Ran::Cut => State::Unsure,
+    }
+}
+
+/// Goes through every pull request once. Only who has the lock of [`watch`] may do this.
+fn round(root: &Path, find: &impl Fn() -> Option<T3>) {
+    for dir in fs::read_dir(root).into_iter().flatten().flatten().map(|e| e.path()) {
+        for n in notes(&dir) {
+            if n.state == State::Sending {
+                // Whoever was sending it is gone, and may have been in time.
+                let _ = edit(&dir, |v| set(v, &n.answer, &State::Sending, State::Unsure));
+            }
+            if n.state != State::Waiting || n.due > now() {
+                continue;
+            }
+            let pr = about(&dir, &n.answer).filter(|(repo, pr)| counts(root, repo, *pr, &n.answer));
+            let mine = edit(&dir, |v| match &pr {
+                // Taken back, held or read since it was looked at.
+                Some(_) => v.iter().any(|o| o.answer == n.answer && o.due <= now()) && set(v, &n.answer, &State::Waiting, State::Sending),
+                None => {
+                    v.retain(|o| o.answer != n.answer);
+                    false
+                }
+            });
+            // Without having written it down it could go out again.
+            let (Some(pr), Ok(true)) = (pr, mine) else { continue };
+            let end = tell(find(), root, &pr, &n.answer);
+            let _ = edit(&dir, |v| set(v, &n.answer, &State::Sending, end));
+        }
+    }
+}
+
+/// It still is the answer to what is there now.
+fn counts(root: &Path, repo: &str, pr: u32, d: &Decision) -> bool {
+    let pushed = d.head.is_some() && github::head(root, repo, pr).is_ok_and(|head| head != d.head);
+    !pushed && cli::answer(root, repo, pr).is_ok_and(|now| now.as_ref() == Some(d))
+}
+
+/// What came of each answer that still is in its folder, by the folder.
+pub type Told = HashMap<PathBuf, State>;
+
+fn told(root: &Path) -> Told {
+    let dirs = fs::read_dir(root).into_iter().flatten().flatten().map(|e| e.path());
+    dirs.filter_map(|dir| {
+        let all = notes(&dir);
+        let d: Decision = read(&dir.join("decision.json")).filter(|_| !all.is_empty())?;
+        let n = all.into_iter().find(|n| n.answer == d)?;
+        Some((dir, n.state))
+    })
+    .collect()
+}
+
+/// Tells agents, and gives what came of it whenever that changes. Any number of windows can do this at
+/// the same time: only one of them sends, and another one goes on when it closes.
+pub fn watch(root: &Path, find: impl Fn() -> Option<T3> + Send + 'static, wake: Waker) -> Receiver<Told> {
+    let (tell, out) = channel();
+    let root = root.to_owned();
+    let send = {
+        let root = root.clone();
+        move || {
+            let lock = loop {
+                match alone(&root) {
+                    Ok(Some(f)) => break f,
+                    Ok(None) | Err(_) => thread::sleep(LOOK),
+                }
+            };
+            loop {
+                round(&root, &find);
+                thread::sleep(LOOK);
+                // Kept for as long as this goes on.
+                let _ = &lock;
+            }
+        }
+    };
+    // On its own: T3 Code may take a while, and what others did has to show meanwhile.
+    thread::spawn(send);
+    thread::spawn(move || {
+        let mut last = Told::new();
+        loop {
+            let now = told(&root);
+            if now != last {
+                last.clone_from(&now);
+                if tell.send(now).is_err() {
+                    return;
+                }
+                wake();
+            }
+            thread::sleep(LOOK);
+        }
+    });
+    out
+}
+
+/// The system lets go of it when Twoup ends, however that is.
+fn alone(root: &Path) -> io::Result<Option<File>> {
+    let f = match File::options().create(true).truncate(false).write(true).open(root.join("wake.lock")) {
+        // Nobody has sent anything yet, so there is nothing to tell either.
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        f => f?,
+    };
+    match f.try_lock() {
+        Ok(()) => Ok(Some(f)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(e)) => Err(e),
+    }
+}
+
+#[cfg(test)]
+#[path = "wake_tests.rs"]
+mod tests;

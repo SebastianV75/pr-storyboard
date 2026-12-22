@@ -4,6 +4,7 @@
 
 use crate::data::{Capture, Evidence, Mark, Metric, Perf, Pr, Shots, Spot};
 use crate::flow::Seen;
+use crate::wake;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -84,6 +85,16 @@ pub struct Decision {
 
 /// Records an answer in a pull request's folder, or takes it back.
 pub fn answer(dir: &Path, d: Option<&Decision>) -> io::Result<()> {
+    write_answer(dir, d, wake::WAIT)
+}
+
+fn write_answer(dir: &Path, d: Option<&Decision>, wait: u64) -> io::Result<()> {
+    put_answer(dir, d)?;
+    wake::note(dir, d, wait);
+    Ok(())
+}
+
+fn put_answer(dir: &Path, d: Option<&Decision>) -> io::Result<()> {
     match d {
         Some(d) => {
             if d.repo.is_some() {
@@ -100,7 +111,7 @@ pub fn answer(dir: &Path, d: Option<&Decision>) -> io::Result<()> {
 
 /// The same for one that comes back from GitHub: it may be late, and then a newer answer stays.
 pub fn answer_late(dir: &Path, d: &Decision) -> io::Result<()> {
-    if read::<Decision>(&dir.join("decision.json")).is_some_and(|now| now.revision > d.revision) { Ok(()) } else { answer(dir, Some(d)) }
+    if read::<Decision>(&dir.join("decision.json")).is_some_and(|now| now.revision > d.revision) { Ok(()) } else { write_answer(dir, Some(d), 0) }
 }
 
 /// The request made about a pull request nobody sent evidence for. An agent may leave the owner out,
