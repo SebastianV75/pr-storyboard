@@ -1361,6 +1361,35 @@ fn a_large_window_shows_larger_captures_read_at_that_size() {
         s.zoom(1);
     });
     assert!(at != [0.5, 0.5] && wide.state.at == at, "looking closer starts at the change in any window");
+
+    // Maximized in one step, the frame that learns the new size asks for the one that reads it.
+    let mut rt = start((1440.0, 900.0));
+    let small = read(&mut rt).1;
+    let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = asked.clone();
+    rt.state.wake = Some(std::sync::Arc::new(move || {
+        count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }));
+    rt.set_viewport((2400.0, 1350.0), 1.0);
+    rt.frame(1.0 / 60.0);
+    assert!(asked.load(std::sync::atomic::Ordering::Relaxed) > 0);
+    settle(&mut rt);
+    asked.store(0, std::sync::atomic::Ordering::Relaxed);
+    settle(&mut rt);
+    assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), 0, "and only once");
+
+    // Without the file, the capture that was already on screen stays.
+    let mut rt = start((1440.0, 900.0));
+    read(&mut rt);
+    std::fs::remove_file(&b).unwrap();
+    rt.set_viewport((2400.0, 1350.0), 1.0);
+    settle(&mut rt);
+    if let Some(l) = &rt.state.larger {
+        l.iter().flatten().for_each(|i| _ = i.wait());
+    }
+    settle(&mut rt);
+    assert!(rt.state.larger.is_none() && rt.state.shots_size > 0, "it tried");
+    assert_eq!(read(&mut rt).1, small);
 }
 
 #[test]

@@ -353,6 +353,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     // What is over the evidence takes about 330 points, and all of a capture has to be in sight.
     let whole = (h - 380.0).clamp(WHOLE_USUAL, WHOLE);
     s.room.set([inner, (h - 200.0).clamp(320.0, whole), whole]);
+    s.ask_to_grow();
     if let Some(c) = s.zoomable().filter(|_| s.zoom == 1.0) {
         // In steps, so scrolling a long page doesn't draw the window again every frame.
         const STEPS: f32 = 48.0;

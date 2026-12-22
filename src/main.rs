@@ -197,6 +197,8 @@ pub struct App {
     /// The room the last frame had for captures: width, height when zoomed in, and the height that
     /// shows a whole one without scrolling.
     pub room: Cell<[f32; 3]>,
+    /// Asks for a frame from where there is no `Tx`.
+    wake: Option<Waker>,
     /// How far down the capture the middle of the window is, 0 to 1.
     pub seen: Cell<f32>,
     /// The mark under the pointer, whose label shows whole.
@@ -300,6 +302,7 @@ impl App {
             at: [0.5, 0.5],
             grab: None,
             room: Cell::new([1040.0, 640.0, 640.0]),
+            wake: None,
             seen: Cell::new(0.5),
             lit: None,
             hover: None,
@@ -1140,13 +1143,30 @@ impl App {
     /// Reads the captures again when the window grew past the size they were read for. One that
     /// shrank keeps them: they look the same, and the next PR is read for the new size.
     fn grow_shots(&mut self) -> bool {
-        if self.shots[1].is_some() && self.size_shown() > self.shots_size {
+        if self.outgrown() {
             self.shots_size = self.size_shown();
             self.larger = Some(self.fitted());
         }
         let Some(ready) = self.larger.take_if(|l| l.iter().flatten().all(Image::is_ready)) else { return false };
+        // The file may be gone by now. What is on screen is still good.
+        if ready.iter().flatten().any(|i| i.error().is_some()) {
+            return false;
+        }
         self.shots = ready;
         true
+    }
+
+    /// The window draws the captures larger than they were read.
+    fn outgrown(&self) -> bool {
+        self.shots[1].is_some() && self.size_shown() > self.shots_size
+    }
+
+    /// `poll` runs before the frame that learns how large the window is. This asks for another one:
+    /// a window that is maximized in one step may not get it otherwise.
+    pub fn ask_to_grow(&self) {
+        if let Some(wake) = self.wake.as_ref().filter(|_| self.outgrown()) {
+            wake();
+        }
     }
 
     /// Small versions of a capture, before and after, for its row in the list. They are read in the
@@ -1771,6 +1791,7 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// Starts watching the shared folder off the UI thread so frame 1 does no disk I/O.
 fn setup(s: &mut App, wake: Waker) {
+    s.wake = Some(wake.clone());
     s.images = ImageCache::new(wake.clone()).with_default_limits(image_limits());
     s.prefs = Some(s.root.clone());
     s.dark = inbox::theme(&s.root).or(s.dark);
