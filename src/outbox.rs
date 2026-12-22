@@ -560,6 +560,9 @@ fn deliver(gh: &Gh, root: &Path, job: &Job, last: &mut Option<Now>) -> Result<St
     fn look<'a>(gh: &Gh, job: &Job, last: &'a mut Option<Now>) -> Result<&'a Now, Trouble> {
         Ok(last.insert(gh.now(&job.pull, &job.login)?))
     }
+    // Once GitHub has answered, what was sent before, if anything, isn't there. But of the reviews only
+    // the last one is known, so an earlier one may still be.
+    let came = if job.act == Act::Merge { plain } else { not };
     for left in (0..TRIES).rev() {
         let now = look(gh, job, last).map_err(|t| not(job, explain(&t, &job.act)))?;
         if done(job, now) {
@@ -574,9 +577,6 @@ fn deliver(gh: &Gh, root: &Path, job: &Job, last: &mut Option<Now>) -> Result<St
             // Somebody else's answer says nothing about what this person sent before.
             return Err(not(job, refusal(job, now).unwrap_or_default()));
         }
-        // From here on GitHub has answered: what was sent before, if anything, isn't there. But of the
-        // reviews only the last one is known, so an earlier one may still be.
-        let came = if job.act == Act::Merge { plain } else { not };
         refusal(job, now).map_or(Ok(()), |why| Err(came(job, why)))?;
         break;
     }
@@ -589,11 +589,11 @@ fn deliver(gh: &Gh, root: &Path, job: &Job, last: &mut Option<Now>) -> Result<St
     };
     match sent {
         Ok(()) => return Ok(written(job)),
-        Err(t @ (Trouble::Missing | Trouble::SignedOut | Trouble::Limited(_))) => return Err(plain(job, explain(&t, &job.act))),
+        Err(t @ (Trouble::Missing | Trouble::SignedOut | Trouble::Limited(_))) => return Err(came(job, explain(&t, &job.act))),
         Err(t @ Trouble::Refused(s, _)) if s != 408 => {
             // What is on screen may be old news by now.
             let _ = look(gh, job, last);
-            return Err(plain(job, explain(&t, &job.act)));
+            return Err(came(job, explain(&t, &job.act)));
         }
         Err(_) => {}
     }

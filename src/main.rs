@@ -108,8 +108,8 @@ pub struct Undo {
     later: bool,
 }
 
-/// The commit and the branch it goes into, and the revision of its evidence.
-type Version = (Option<(String, String)>, u32);
+/// The repository, the commit and the branch it goes into, and the revision of its evidence.
+type Version = (Option<[String; 3]>, u32);
 
 pub struct App {
     /// The samples, then what agents sent and what is on GitHub, in the order it came. A PR keeps
@@ -1286,7 +1286,7 @@ impl App {
 
     /// Which work the open PR shows.
     fn version(&self) -> Version {
-        (self.on_github(self.sel).map(|g| (g.head_sha.clone(), g.base.clone())), self.story(self.sel).map_or(0, |s| s.revision))
+        (self.on_github(self.sel).map(|g| [g.repo.clone(), g.head_sha.clone(), g.base.clone()]), self.story(self.sel).map_or(0, |s| s.revision))
     }
 
     pub fn can_send(&self) -> bool {

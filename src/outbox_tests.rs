@@ -932,3 +932,49 @@ fn a_review_that_arrived_is_found_under_newer_commits() {
         assert_eq!(rt.state.group(at), Some(Group::Decide));
     }
 }
+
+#[test]
+fn a_request_is_only_for_the_repository_it_was_written_for() {
+    let f = Fake::new("o-other-repo");
+    crate::cli::add(&["--repo", "shop", "--pr", "7", "--title", "T", "--ask", "A", "--agent", "G", "--metric", "Load,2,1,ms"].map(String::from), &f.0).unwrap();
+    let mut s = app(&f, 7, |_| ());
+    s.receive(inbox::load_all(&f.0));
+    s.hear(News::Inbox(f.inbox()));
+    let mut rt = window(s, (1440.0, 900.0));
+    let at = row(&rt.state, 7);
+    rt.update(move |s, _| s.open(at));
+    settled(&mut rt);
+    press(&mut rt, "r");
+    rt.update(|s, _| s.note = rune::TextEdit::new("Why?".to_owned()));
+    // The agent only said "shop", and now that is another one, at the same commit.
+    let mut i = f.inbox();
+    i.pulls.iter_mut().find(|p| p.number == 7).unwrap().repo = "other/shop".into();
+    rt.update(move |s, _| {
+        s.hear(News::Inbox(i));
+    });
+    settled(&mut rt);
+    assert_eq!((rt.state.sel, rt.state.on_github(at).map(|g| g.repo.as_str())), (at, Some("other/shop")));
+    assert!(rt.state.composing);
+    rt.update(|s, _| s.send());
+    assert!(rt.state.composing && rt.state.outbox.orders.is_empty());
+}
+
+#[test]
+fn a_refused_second_try_says_nothing_about_the_first() {
+    let f = Fake::new("o-second");
+    f.set("write", "gone");
+    let mut rt = open(&f, 7);
+    let at = rt.state.sel;
+    press(&mut rt, "a");
+    send_all(&mut rt);
+    assert!(why(&rt, at).starts_with("Not confirmed"));
+    // It did arrive, but a later comment hides it, and the next try is refused.
+    f.set("mode", "");
+    f.set("write", "403");
+    f.set("review", r#"{"state":"COMMENTED","body":"Hi","commit":{"oid":"0000000000000000000000000000000000000007"}}"#);
+    rt.update(move |s, _| s.open(at));
+    settled(&mut rt);
+    press(&mut rt, "a");
+    send_all(&mut rt);
+    assert!(why(&rt, at).starts_with("Not confirmed") && why(&rt, at).contains("may have arrived"), "{}", why(&rt, at));
+}
