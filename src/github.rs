@@ -394,6 +394,20 @@ impl Gh {
             Some(f) => empty(f).and_then(|()| f.try_clone()).map_err(odd)?.into(),
             None => Stdio::piped(),
         };
+        // What fits is in the pipe before `gh` starts: if Twoup ended in between, it would send an empty one.
+        let mut late = None;
+        let input = match body.map(Value::to_string) {
+            Some(body) => {
+                let (from, mut to) = io::pipe().map_err(odd)?;
+                if body.len() <= 4096 {
+                    to.write_all(body.as_bytes()).map_err(odd)?;
+                } else {
+                    late = Some((to, body));
+                }
+                from.into()
+            }
+            None => Stdio::null(),
+        };
         let mut child = Command::new(&self.bin)
             .args(["api", "--include", "--hostname", "github.com"])
             .args(args)
@@ -401,7 +415,7 @@ impl Gh {
             .env("GH_NO_UPDATE_NOTIFIER", "1")
             .env("NO_COLOR", "1")
             .env_remove("GH_DEBUG")
-            .stdin(if body.is_some() { Stdio::piped() } else { Stdio::null() })
+            .stdin(input)
             .stdout(Stdio::piped())
             .stderr(errors)
             .spawn()
@@ -417,10 +431,9 @@ impl Gh {
         };
         let out = drain(child.stdout.take().map(|o| Box::new(o) as _));
         let err = drain(child.stderr.take().map(|o| Box::new(o) as _));
-        if let (Some(mut to), Some(body)) = (child.stdin.take(), body) {
+        if let Some((mut to, body)) = late {
             // On its own, or a gh that stopped reading would outlast the limit. If it ended without
             // reading this, what it printed says why.
-            let body = body.to_string();
             thread::spawn(move || to.write_all(body.as_bytes()));
         }
         let code = loop {

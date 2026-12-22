@@ -14,9 +14,9 @@ use std::{env, process, thread};
 
 /// How long a service may take to start.
 const START: Duration = Duration::from_secs(10);
-/// How long one from before an update may take to finish what it is sending. Each decision can take three
-/// minutes when GitHub doesn't answer.
-const FINISH: Duration = Duration::from_secs(400);
+/// How long one from before an update may take to finish what it is sending. When GitHub doesn't
+/// answer a decision can take some seven minutes, and there may be more than one.
+const FINISH: Duration = Duration::from_secs(900);
 /// Between two tries.
 const AGAIN: Duration = Duration::from_millis(10);
 /// Between two starts of the service, while the last one doesn't answer.

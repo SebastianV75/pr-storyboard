@@ -90,7 +90,7 @@ Nothing depends on having received an earlier message: after connecting again th
 
 1. The window makes an identifier for each decision and sends it when the ten seconds are over.
 2. The service writes the identifier down **before** calling GitHub. One it already knows is not sent again: it answers with what came of it. If it can't be written down, it isn't sent, then or later.
-3. If the connection is lost before there is an answer, the window says that it is checking, connects again and asks. An identifier the service never saw is written down as not sent, so it can't arrive later either.
+3. If the connection is lost before there is an answer, the window says that it is checking, connects again and asks. It never sends the same `Do` again on its own. An identifier the service never saw is written down as not sent, so it can't arrive later either.
 4. A window that connects again closes its earlier connection first, so nothing that was stuck on the way is taken afterwards.
 5. If the service itself ends while sending, that decision becomes "Not confirmed". As today, the next try looks at GitHub before sending anything. It also waits for the `gh` that was left on its own, which keeps the lock of whoever sends.
 6. What nobody was told, because the window was closed, is told to the next one, however long that takes.
