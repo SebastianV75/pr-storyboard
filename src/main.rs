@@ -532,4 +532,6 @@ fn main() {
 }
 
 #[cfg(test)]
+mod perf_tests;
+#[cfg(test)]
 mod tests;
