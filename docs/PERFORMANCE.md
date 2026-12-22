@@ -1,0 +1,180 @@
+# PR Storyboard Performance
+
+Measurements on Linux (Wayland / Hyprland), AMD Ryzen 7 5800X (8C/16T), 32 GiB RAM, NVIDIA GeForce RTX 3060, Rust `1.99.1`, pinned Rune rev `550ca642`.
+
+All runtime and benchmark numbers are the **median of 5 runs** (after 1 warmup) with `[min–max]` spread. Every live window opened during measurement was closed immediately afterward. All 5 visual reference scenes (`default`, `speed`, `code`, `sessions`, `compose` at `1440x900`) were verified bit-for-bit identical before and after the changes.
+
+---
+
+## Before / After Summary
+
+### Core App, Build, and Live Window Metrics
+
+| Metric | Baseline (`2204fa3`) | After (`perf/native-app`) | Change |
+| --- | --- | --- | --- |
+| Clean release build (`cargo build --release`) | `203.7 s` (`3m 24s`, 1 run) | `91.1 s` (`1m 31s`, 1 run) | **2.24× faster** (-55.3%) |
+| Incremental release build (`touch src/main.rs`) | `47.7 s` (1 run on `4497b1e`) | `28.63 s` `[28.52–28.82 s]` | **1.67× faster** (-40.0%) |
+| Release binary size (stripped) | `54,088,424 B` (`51.58 MiB`) | `36,240,968 B` (`34.56 MiB`) | **-17.85 MB** (-33.0%) |
+| Live launch to window mapped (empty inbox) | `48.00 ms` `[42.53–53.10]` | `46.20 ms` `[45.26–51.09]` | -3.8% |
+| Live launch to window mapped (200 stories) | `45.42 ms` `[45.04–46.42]` | `34.63 ms` `[34.22–36.68]` | **-23.8%** (-10.8 ms) |
+| Headless `--first-pixels` total / `frame_cpu` (empty) | `115.82 ms` `[108.58–120.09]` / `13.80 ms` | `112.97 ms` `[108.32–121.85]` / `12.44 ms` | -2.5% / -9.9% |
+| Headless `--first-pixels` `state` / `frame_cpu` (200 stories) | `2.82 ms` / `20.63 ms` `[20.53–21.07]` | `0.56 ms` / `11.86 ms` `[11.85–11.89]` | **5.0× / 1.74× faster** |
+| Live `VmRSS` settled (empty inbox) | `145.21 MiB` `[144.85–145.30]` | `135.38 MiB` `[134.48–135.74]` | **-9.83 MiB** |
+| Live `VmRSS` settled (200 stories) | `148.65 MiB` `[147.94–149.23]` | `134.64 MiB` `[134.02–135.39]` | **-14.01 MiB** |
+| Live 3 s idle CPU, all threads (empty inbox) | `0 ticks` `[0–2]`, `3.70 ms` `[3.50–4.05]` | `0 ticks` `[0–1]`, `3.77 ms` `[3.59–3.83]` | ~0.13% CPU (flat) |
+| Live 3 s idle CPU, all threads (200 stories, `watch`) | `1 tick` `[0–2]`, `8.73 ms` `[8.46–8.97]` | `0 ticks` `[0–2]`, `6.75 ms` `[6.39–7.16]` | **-22.7%** (-2.0 ms / 3 s) |
+
+### Interactive Frame Times (Rune Headless GPU, `--fps 120`, `1440x900`)
+
+| Interaction | Baseline p50 / p95 `[p95 spread]` | After p50 / p95 `[p95 spread]` | Change |
+| --- | --- | --- | --- |
+| `j`/`k` through sample PRs (7 PRs) | `0.588` / `2.209 ms` `[2.17–2.35]` | `0.743` / `2.453 ms` `[2.42–2.69]` | +0.24 ms (`opt-level = "s"` on `rune-runtime`; well under 8 ms budget) |
+| `j`/`k` with 200 stories in inbox | `0.401` / `3.972 ms` `[3.95–4.05]` | `0.447` / `1.350 ms` `[1.34–1.38]` | **2.94× faster p95** (layout nodes `1,771 → 320`) |
+| Dragging before/after divider (7 PRs) | `0.882` / `0.918 ms` `[0.91–0.93]` | `0.724` / `0.762 ms` `[0.76–0.84]` | **-17.0% p95** (`view`: `0.075 → 0.043 ms`) |
+| Hovering performance chart (`speed`, 7 PRs) | `0.674` / `0.748 ms` `[0.74–0.76]` | `0.510` / `0.590 ms` `[0.59–0.63]` | **-21.1% p95** (`view`: `0.044 → 0.027 ms`) |
+
+### Stress Workloads and Real-Capture Paths (Release)
+
+| Workload | Baseline | After | Change |
+| --- | --- | --- | --- |
+| **500 PRs** `j`/`k` (Runtime p50 / p95) | `9.324` / `10.766 ms` `[10.23–13.02]` | `2.711` / `3.531 ms` `[3.50–3.56]` | **3.4× / 3.0× faster** |
+| **500 PRs** divider drag (Runtime p50 / p95) | `7.594` / `8.574 ms` `[8.04–8.59]` | `0.824` / `0.916 ms` `[0.91–0.95]` | **9.2× / 9.4× faster** |
+| **500 PRs** chart hover (Runtime p50 / p95) | `7.625` / `8.600 ms` `[8.06–9.96]` | `0.614` / `0.792 ms` `[0.79–0.80]` | **12.4× / 10.9× faster** |
+| **5,000-line diff** build / 1st frame / scroll p50 / p95 | `1.25` / `9.86` / `2.28` / `2.94 ms` | `1.45` / `10.48` / `2.80` / `3.37 ms` | DiffView already virtualizes; 1st frame stays ~10 ms |
+| **`shoot::open`** `2560×1600` PNG | `23.70 ms` `[23.35–24.38]` | `12.64 ms` `[12.64–12.65]` | **1.88× faster** |
+| **`shoot::open`** `2880×1800` PNG | `31.44 ms` `[30.97–31.73]` | `15.94 ms` `[15.94–16.03]` | **1.97× faster** |
+| **`shoot::changed`** `2560×1600` (small / large change) | `10.99 ms` / `6.98 ms` | `0.69 ms` / `1.97 ms` | **16.0× / 3.5× faster** |
+| **`shoot::changed`** `2880×1800` (small / large change) | `13.94 ms` / `8.59 ms` | `0.96 ms` / `2.47 ms` | **14.5× / 3.5× faster** |
+| **Walking 20 PRs of `2880×1800` PNGs** (GPU headless) | `VmHWM 631.4 MiB`, `peak_anon 382.1 MiB`, frame p95 `8.56 ms` | `VmHWM 148.3 MiB`, `peak_anon 39.3 MiB`, frame p95 `1.47 ms` | **4.3× lower RSS, 9.7× lower anon, 5.8× faster p95** |
+| **Walking 20 PRs of `2880×1800` PNGs** (Runtime, 1× scale) | active `52.73 MiB/pair`, peak `840.73 MiB` | active `6.67 MiB/pair`, peak `116.40 MiB` | **7.9× smaller decoded pair, 7.2× lower peak RSS** |
+| **`setup` with 200 stories** (UI thread I/O before frame 1) | `~2.2 ms` warm (400 file reads + duplicate `watch` scan) | `0 ms` (loaded on `watch` thread, single pass) | **Zero UI-thread disk I/O at launch** |
+
+---
+
+## Real Captures: UI-Thread PNG Decoding Cost and How to Avoid It
+
+Decoding a single pair of `2880×1800` PNG captures (even simple UI screenshots with ~31 KiB IDAT; real high-entropy captures take longer) costs:
+
+- **Synchronous blocking decode on the UI thread**: **`29.5–32.9 ms`** median for a `2880×1800` pair (`24.0–24.7 ms` for `2560×1600`), plus **52.73 MiB** of CPU RAM per full-resolution mip pyramid (`26.37 MiB` per image). Running this synchronously on the UI thread drops **2 frames at 60 Hz** or **4 frames at 120 Hz** on every `j`/`k` keypress.
+- **Non-blocking off-thread decode (`ImageCache::file_resized`)**: **`0.010 ms`** (10 µs) on the UI thread to enqueue both decodes on Rune's shared image decoder pool, with workers completing in `~29.7 ms` off-thread and waking the UI via `Waker`.
+- **Avoiding memory spikes across PRs**:
+  1. Never call `ImageCache::file` at full source dimensions when the UI caps rendered captures (`evidence::compare` clamps captures to `1040×640` logical points). Use `ImageCache::file_resized(path, [1040.0, 640.0], scale, SurfaceFit::Fit)` where `scale` comes from `cx.env().scale`. At 1× scale this shrinks a `2880×1800` pair from `52.73 MiB` to `6.67 MiB` (and fits into Rune's `1024×1024` shelf atlas pages instead of allocating standalone pages); at 2× HiDPI (`2048×1280`) it preserves 100% pixel-exact sharpness at half the memory.
+  2. Set `ImageLimits::default().with_gpu_only(true)` on `ImageCache` so Rune releases CPU pixel copies after GPU upload and re-decodes on demand from the file path if evicted.
+  3. Clear `self.shots = [None, None]` before enqueueing the next PR's pair, and **never wrap `Capture::Shots` inside `rune::memo`** (memoizing a subtree that holds `Pixels` pins previous PRs' decoded images in memory).
+
+---
+
+## Proposed Performance Budgets
+
+| Area | Budget | Current (`perf/native-app`) | Status |
+| --- | --- | --- | --- |
+| Interactive frame p95 (`j`/`k`, drag, hover — up to 500 PRs) | `< 8.0 ms` (120 Hz) | `0.59–3.53 ms` | Pass |
+| First-frame CPU (up to 200 stories) | `< 16.0 ms` (60 Hz) | `11.86–12.44 ms` | Pass |
+| Launch to mapped window (warm, Wayland) | `< 100 ms` | `34.6–46.2 ms` | Pass |
+| Idle CPU over 3 s (all threads, 200 stories) | `< 1.0%` (`< 30 ms` / 3 s, `0` ticks median) | `6.75 ms` (0.23% CPU, `0` ticks) | Pass |
+| Settled `VmRSS` at rest (200 stories) | `< 160 MiB` | `134.6 MiB` | Pass |
+| Peak `VmHWM` walking 20 PRs with `2880×1800` captures | `< 200 MiB` | `148.3 MiB` | Pass |
+| Stripped release binary size | `< 38 MiB` | `34.56 MiB` | Pass |
+| `shoot::open` (`2880×1800` PNG) | `< 20 ms` | `15.94 ms` | Pass |
+| `shoot::changed` (`2880×1800`) | `< 4.0 ms` | `0.96–2.47 ms` | Pass |
+| 5,000-line diff scroll p95 | `< 8.0 ms` | `3.37 ms` | Pass |
+| 5,000-line diff first open frame | `< 16.0 ms` | `10.48 ms` | Pass (over 8 ms 120 Hz target) |
+
+---
+
+## How to Reproduce Every Measurement
+
+### 1. Build Time and Binary Size
+
+```sh
+# Clean release build
+cargo clean && time cargo build --release
+stat -c '%s %n' target/release/pr-storyboard
+
+# Incremental release build (repeat 5x)
+for i in 1 2 3 4 5; do
+  touch src/main.rs
+  time cargo build --release
+done
+```
+
+### 2. Headless GPU Frame Times and Launch (`--first-pixels`, `--script`, `rune-frame-profile`)
+
+Build with Rune's shipped `tooling` and `frame-profile` features (no code changes needed):
+
+```sh
+cargo build --release --features rune/tooling,rune/frame-profile
+```
+
+First painted pixels (repeat 5x after 1 warmup):
+
+```sh
+PR_STORYBOARD_DIR=/tmp/empty-inbox \
+  ./target/release/pr-storyboard --first-pixels --frames 1 --size 1440x900
+```
+
+Interactive scripts (repeat 5x after 1 warmup):
+
+```sh
+# j/k script (/tmp/jk.json):
+# [{"t": 0.05, "type": "type", "text": "jjjjjjkkkkkkjjjjjjkkkkkk", "every": 0.06}]
+PR_STORYBOARD_DIR=/tmp/empty-inbox \
+  ./target/release/pr-storyboard --script /tmp/jk.json --frames 210 --fps 120 --size 1440x900
+
+# Divider drag script (/tmp/drag.json):
+# [{"t": 0.05, "type": "drag", "key": "compare", "dx": -300, "dy": 0, "dur": 0.8},
+#  {"t": 0.90, "type": "drag", "key": "compare", "dx": 300, "dy": 0, "dur": 0.8}]
+PR_STORYBOARD_DIR=/tmp/empty-inbox \
+  ./target/release/pr-storyboard --script /tmp/drag.json --frames 210 --fps 120 --size 1440x900
+
+# Chart hover script (/tmp/hover.json: 120 pointer "move" steps across chart-hit x=608..1284, y=385):
+PR_STORYBOARD_DIR=/tmp/empty-inbox \
+  ./target/release/pr-storyboard --scene speed --script /tmp/hover.json --frames 210 --fps 120 --size 1440x900
+```
+
+Add `RUNE_FRAME_LOG=/tmp/frames.jsonl` to inspect per-frame phase breakdowns, or `--trace /tmp/trace.jsonl` for Rune's motion trace.
+
+### 3. Live Window Launch, RSS, and Idle CPU (Hyprland / Wayland)
+
+Build the shipping release binary (`cargo build --release`). Launch with `PR_STORYBOARD_DIR` pointing to either an empty directory or a temporary 200-story directory:
+
+- **Launch to mapped**: listen on `$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket2.sock` for `openwindow>>...PR Storyboard` starting right before `spawn`.
+- **RSS**: after settling 1 s + 3 s idle, read `VmRSS`, `RssAnon`, `RssFile`, `RssShmem` from `/proc/$PID/status`.
+- **Idle CPU**: sample `utime + stime` from `/proc/$PID/stat` and sum CPU nanoseconds across all threads in `/proc/$PID/task/*/schedstat` at `t = 1 s` and `t = 4 s` (3 s idle window).
+- Send `SIGTERM` after each run to close the window cleanly.
+
+### 4. Stress Benchmarks (500 PRs, 5k Diff, 2560×1600 / 2880×1800 PNGs, 200 Stories, 20-PR Memory Walk)
+
+All stress and real-capture micro-benchmarks live in `src/perf_tests.rs` (compiled only under `#[cfg(test)]`, marked `#[ignore]` so `cargo test` stays sub-second):
+
+```sh
+CARGO_PROFILE_RELEASE_LTO=off cargo test --release perf_ -- --ignored --nocapture --test-threads=1
+```
+
+(`CARGO_PROFILE_RELEASE_LTO=off` avoids an LLVM 23 ThinLTO `SIGILL` in `IPSCCPPass` on `--test` binaries under Rust 1.99.1 while keeping full `-O3` optimization on hot crates.)
+
+### 5. Rune Static Audit
+
+```sh
+~/.cargo/git/checkouts/rune-*/550ca64*/scripts/app-audit .
+```
+
+---
+
+## What We Tried That Did Not Help
+
+1. **Global `opt-level = "s"` without per-crate overrides**: Shrunk the binary further to `33.81 MiB` (`-0.75 MiB` more than the hybrid profile), but regressed `shoot::open 2880×1800` from `15.9 ms` to `25.2 ms` (+58%), blocking PNG pair decode from `30.1 ms` to `45.3 ms` (+50%), and 5,000-line diff first frame from `9.86 ms` to `19.59 ms` (+99%) because `rune-deflate`, `rune-codecs`, `rune-image`, `rune-text`, `rune-text-raster`, and `rune-highlights` lost SIMD/unrolling. Solved with per-package `opt-level = 3` overrides on those 6 crates while keeping `opt-level = "s"` globally.
+2. **`HashMap` / `HashSet` indexing inside `App::receive` for 200 stories**: Replacing the linear `self.stories.iter().position(...)` scan with a `HashMap<(u32, &'static str), usize>` regressed `inbox_200_receive_noop` from `0.040 ms` to `0.047 ms` (`0.052 ms` when cloning `String` keys) because hashing and allocating a 200-entry map costs more than scanning 200 contiguous `u32` PR IDs in L1 cache. Reverted.
+3. **Dropping `rune/devtools` from `Cargo.toml`**: Saved `1.14 MB` in release (`39.54 MiB` vs `40.63 MiB` before `-Os`), but broke `README.md`'s debug `--scene` / `--snap` / `--list-scenes` workflow because Rune gates debug CLI flags on `all(debug_assertions, feature = "devtools")`. Kept `devtools` enabled (in release builds without `tooling`, Rune already compiles out CLI flag parsing).
+4. **Relying on `App::shots` drop alone without `file_resized`**: Dropping old `Image` handles in `App::shots` still allowed walking 20 PRs of `2880×1800` captures to peak at `631.4 MiB` `VmHWM` (`840.7 MiB` in headless `Runtime`) because full-size mip pyramids (`52.73 MiB/pair`) exceeded the `1024 px` shelf atlas cap and stayed alive across Rune's 90-frame unshown grace period. Resizing to `[1040, 640] * scale` + `with_gpu_only(true)` cut peak RSS 4.3–7.2×.
+
+---
+
+## What Is Still Slow / Known Ceilings
+
+- **Binary size (`34.56 MiB`)**: Dominated by Rune's core runtime/host/paint `.text` (~26 MiB), `rune-highlights` (190 syntax grammars used by `DiffView`), and `InterVariable.ttf` (`855 KiB`). Subsetting `InterVariable.ttf` or trimming unused syntax grammars upstream in `rune-highlights` would cut more if needed later.
+- **Release build time (`91 s` clean, `28.6 s` incremental)**: ThinLTO across Rune crates accounts for ~26 s of every incremental release rebuild. For local perf iteration, `CARGO_PROFILE_RELEASE_LTO=off` drops incremental rebuilds to ~2.6 s.
+- **Idle RSS (`~135 MiB`)**: `RssFile` is `92.5 MiB` (mostly NVIDIA Vulkan driver libraries + mapped binary), `RssShmem` is `15.7 MiB` (Wayland/GPU buffers), and `RssAnon` is `26.5 MiB`.
+- **5,000-line diff first frame (`10.48 ms`)**: Highlighting and shaping the initial visible viewport of a 5,000-line file slightly exceeds an 8 ms 120 Hz budget (well under 16.67 ms 60 Hz); steady-state scrolling is `2.80 ms` p50 / `3.37 ms` p95.
+- **`inbox::watch` 500 ms polling (`+3.0 ms` CPU / 3 s with 200 stories)**: Eliminating the 200 `stat` syscalls per 500 ms poll entirely would require an OS file-event watcher (`inotify` / `FSEvents` / `ReadDirectoryChangesW`). At 0.10% CPU overhead (0 ticks median), adding a dependency is not yet justified.
+- **Hover state in `App::hover` (`src/evidence.rs`)**: `scripts/app-audit` flags `on_hover_change` storing hover in `App`. With surrounding subtrees memoized, chart hover is `0.51 ms` p50 / `0.59 ms` p95 (`0.61 / 0.79 ms` with 500 PRs); moving chart hover to `Live` is unnecessary unless charts grow much denser.
