@@ -1438,6 +1438,22 @@ impl App {
         wake::state(&self.home(at)?, &self.answer_to(at)?)
     }
 
+    /// Takes in what came of telling agents. By now the PR is under Waiting and another one is open, so
+    /// a request that didn't arrive has to say so by itself.
+    pub fn hear_told(&mut self, new: wake::Told) {
+        let was = std::mem::replace(&mut self.told, new);
+        self.github.version += 1;
+        for i in 0..self.prs.len() {
+            let Some(now @ (State::Failed(_) | State::Unsure)) = self.told(i) else { continue };
+            // What went wrong before the window opened is on its page.
+            if !self.home(i).and_then(|dir| was.get(&dir)).is_some_and(|w| matches!(w, State::Waiting | State::Sending)) {
+                continue;
+            }
+            let (who, id) = (self.worker(i), self.prs[i].id);
+            self.news = Some(if *now == State::Unsure { format!("Not sure your request on #{id} reached {who}. Its page says more") } else { format!("Your request on #{id} was not sent to {who}. Its page says why") });
+        }
+    }
+
     /// The same as the background said last. Nothing for an answer nobody had to be told.
     pub fn told(&self, at: usize) -> Option<&State> {
         self.told.get(&self.home(at)?)
@@ -1697,7 +1713,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     let aged = refresh_ages(s, tx);
     let looked = notice_look(s, clock, tx);
     let updated = update_view::poll(s, tx);
-    late || arrived || sent || closed || aged || looked || updated || take_told(s)
+    late || arrived || sent || closed || aged || looked || updated || take_told(s) || take_told(s)
 }
 
 /// Counts down what waits to be sent, and takes in how the rest went.

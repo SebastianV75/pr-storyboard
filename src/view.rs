@@ -1396,7 +1396,7 @@ fn composer(s: &App, t: &Theme, k: &Kit, w: f32) -> El {
     // Where it goes, before it goes.
     let who = if s.story(s.sel).is_some() { p.agent } else { "Your agent" };
     let login = s.github.inbox.as_ref().map_or("you", |i| &i.login);
-    let goes = if s.asks_there() { format!("Goes to GitHub as a review by {login}, 10 s after you send it") } else { format!("Goes to {who}, not on GitHub: to its thread in T3 Code, or when it runs twoup reply") };
+    let goes = if s.asks_there() { format!("Goes to GitHub as a review by {login}, 10 s after you send it") } else { format!("{who} gets it in its T3 Code thread, or with twoup reply. It is not on GitHub") };
     let reads = (p.added.is_some() && s.problem.is_none()).then(|| text(goes).key("send-where").font(SMALL).color(t.text_2).wrap().min_w(0.0).shrink());
     // The notice would be under the composer.
     let said = s.news.as_ref().filter(|_| s.problem.is_none()).map(|n| text(n.clone()).key("send-news").role("status").live_region(LiveRegion::Polite).font(BODY).color(t.text).wrap());

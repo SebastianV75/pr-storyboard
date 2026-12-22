@@ -309,10 +309,24 @@ fn the_window_says_what_came_of_it() {
         (State::Unsure, "may not have it"),
     ];
     for (state, said) in cases {
-        edit(&b.dir(), |v| v[0].state = state.clone()).unwrap();
-        let now = told(b.root());
-        rt.update(move |s, _| s.told = now.clone());
+        for next in [&State::Sending, &state] {
+            edit(&b.dir(), |v| v[0].state = next.clone()).unwrap();
+            let now = told(b.root());
+            rt.update(move |s, _| {
+                s.news = None;
+                s.hear_told(now.clone());
+            });
+        }
         settled(&mut rt);
+        // Only what went wrong is said over whatever is on screen, and not again for an old one.
+        let went_wrong = matches!(state, State::Failed(_) | State::Unsure);
+        assert_eq!(rt.state.news.is_some(), went_wrong, "{state:?}: {:?}", rt.state.news);
+        let same = told(b.root());
+        rt.update(move |s, _| {
+            s.news = None;
+            s.hear_told(same.clone());
+        });
+        assert_eq!(rt.state.news, None);
         let all = words(&mut rt);
         assert!(all.contains(said), "{said}: {all}");
         let short = state.short("An agent");
