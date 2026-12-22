@@ -711,29 +711,43 @@ fn note(r: &RawNote) -> Option<Note> {
 }
 
 /// Whether a comment warns about security: by who wrote it, or by its first line. One that says all
-/// is well doesn't.
+/// is well doesn't, but only if it says nothing else: a warning too many is better than a hidden one.
 fn alarm(who: &str, line: &str) -> bool {
     const BOTS: &[&str] = &["github-advanced-security", "gitguardian", "snyk-bot", "socket-security", "semgrep-app", "semgrep-code"];
-    const WORDS: &[&str] = &["security", "vulnerab", "cve-", "leaked secret", "exposed secret"];
-    const FINE: &[&str] = &["no security", "no new security", "no vulnerab", "no known vulnerab", "0 vulnerab", "0 security", "no new alerts", "no secrets", "no issues"];
-    let who = who.to_lowercase();
-    let mut rest = line.to_lowercase();
+    const WORDS: &[&str] = &["security", "vulnerab", "leaked", "exposed secret"];
+    // "No new security issues found": what there is none of, and the words before and after it.
+    const THINGS: &[&str] = &["issue", "issues", "problem", "problems", "vulnerability", "vulnerabilities", "alert", "alerts", "secret", "secrets", "risk", "risks", "finding", "findings", "warnings"];
+    const BEFORE: &[&str] = &["new", "known", "open", "other", "security", "leaked", "exposed", "critical", "high"];
+    const AROUND: &[&str] = &[
+        "security", "vulnerability", "secret", "code", "dependency", "scan", "scanning", "check", "report", "result", "results", "summary", "found", "detected", "were", "was", "have", "been", "in", "this", "the", "pull", "request", "pr",
+        "commit", "all", "clear", "passed",
+    ];
+    let line = line.to_lowercase();
+    if line.contains("cve-") {
+        return true;
+    }
+    // Each word, and whether a part of the sentence ends with it.
+    let words: Vec<(&str, bool)> = line.split_whitespace().map(|w| (w.trim_matches(|c: char| !c.is_alphanumeric()), w.ends_with(|c: char| !c.is_alphanumeric()))).collect();
+    let mut rest = Vec::new();
     let mut fine = false;
-    // Only the part of the sentence that says all is well is left out: "No issues here, but CVE-1" isn't fine.
-    for w in FINE {
-        let mut from = 0;
-        while let Some(at) = rest[from..].find(w).map(|i| i + from) {
-            // The 0 of "10 vulnerabilities" is not a 0.
-            if rest[..at].ends_with(|c: char| c.is_alphanumeric() || ".,".contains(c)) {
-                from = at + w.len();
+    let mut at = 0;
+    while at < words.len() {
+        if matches!(words[at], ("no" | "0" | "zero", false)) {
+            let before = words[at + 1..].iter().take_while(|(w, end)| !end && BEFORE.contains(w)).count();
+            if words.get(at + 1 + before).is_some_and(|(w, _)| THINGS.contains(w)) {
+                (fine, at) = (true, at + before + 2);
                 continue;
             }
-            let end = [", ", ". ", "; ", ": ", "! ", " but ", " except ", " however "].iter().filter_map(|e| rest[at..].find(e)).min().map_or(rest.len(), |i| at + i);
-            rest.replace_range(at..end, "");
-            (fine, from) = (true, at);
         }
+        rest.extend(Some(words[at].0).filter(|w| !w.is_empty()));
+        at += 1;
     }
-    !rest.is_empty() && !fine && BOTS.iter().any(|b| who.starts_with(b)) || WORDS.iter().any(|w| rest.contains(w))
+    if rest.is_empty() || fine && rest.iter().all(|w| AROUND.contains(w)) {
+        return false;
+    }
+    let who = who.to_lowercase();
+    let rest = rest.join(" ");
+    BOTS.iter().any(|b| who.starts_with(b)) || WORDS.iter().any(|w| rest.contains(w))
 }
 
 /// The first line with words in it. Bots start with comments nobody sees and with callouts and boxes to tick.

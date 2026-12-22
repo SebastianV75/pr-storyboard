@@ -892,6 +892,15 @@ fn a_warning_about_security_is_never_behind_a_tab() {
         ("octocat", "0 vulnerabilities, 0 security issues", false),
         ("snyk-bot", "No new security vulnerabilities", false),
         ("snyk-bot", "No issues with style, but a critical CVE-2026-1 here", true),
+        ("octocat", "No issues in style - critical CVE-2026-1", true),
+        ("octocat", "No security issues in npm and a vulnerability in pip", true),
+        ("snyk-bot", "No issues in npm; 3 critical issues in pip", true),
+        ("gitguardian", "No secrets in history, but 2 hardcoded passwords here", true),
+        ("octocat", "No security check on this endpoint", true),
+        ("octocat", "Security scan: no issues found", false),
+        ("semgrep-app", "Vulnerability scan: 0 vulnerabilities", false),
+        ("snyk-bot", "\u{130} \u{1f512} \u{2014}", true),
+        ("snyk-bot", "", false),
         ("octocat", "No security review yet. This leaks a token: CVE-2026-1", true),
     ] {
         assert_eq!(alarm(who, line), yes, "{who}: {line}");
@@ -983,6 +992,12 @@ fn a_request_can_be_waited_for_and_ends_with_a_push() {
     s.note = rune::TextEdit::new("My words".to_owned());
     s.send();
     assert_eq!(reply("4").unwrap().1, "changes\nMy words");
+    // Another repository with the same short name takes nothing from it.
+    let mut two = i.clone();
+    two.pulls.insert(0, Pull { repo: "other/twoup".into(), head_sha: "abc2".into(), ..i.pulls.iter().find(|p| p.number == 4).unwrap().clone() });
+    list(&two);
+    assert_eq!(reply("4").unwrap().1, "changes\nMy words");
+    list(&i);
     s.open(at);
     s.decide_again();
     s.start_request();
