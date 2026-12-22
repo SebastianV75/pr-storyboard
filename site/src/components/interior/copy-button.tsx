@@ -1,0 +1,119 @@
+// Copy Button from interior.dev, https://www.interior.dev/docs/copy-button (MIT, see LICENSE).
+// Changed for Twoup: CSS moves it instead of Motion, which weighs 44 kB more. It takes its values
+// from the tokens. Focus stays on the button when the old way of copying is used. What screen
+// readers hear is outside the button, where they announce it.
+import { useCallback, useEffect, useState } from "react";
+import { cn } from "cn";
+
+export type CopyStatus = "idle" | "copied" | "error";
+
+/** For pages without the clipboard API, such as plain HTTP. */
+function writeFallback(text: string): boolean {
+  const focused = document.activeElement as HTMLElement | null;
+  const area = document.createElement("textarea");
+  area.value = text;
+  area.readOnly = true;
+  area.className = "fixed top-0 left-0 opacity-0";
+  document.body.append(area);
+  area.select();
+  try {
+    return document.execCommand("copy");
+  } catch {
+    return false;
+  } finally {
+    area.remove();
+    focused?.focus({ preventScroll: true });
+  }
+}
+
+export function useCopyToClipboard(timeout = 1600) {
+  const [status, setStatus] = useState<CopyStatus>("idle");
+  /** Counts the copies, so copying again starts the wait again. */
+  const [ticket, setTicket] = useState(0);
+
+  const copy = useCallback(async (text: string) => {
+    let ok = false;
+    try {
+      await navigator.clipboard.writeText(text);
+      ok = true;
+    } catch {
+      ok = writeFallback(text);
+    }
+    setStatus(ok ? "copied" : "error");
+    setTicket((t) => t + 1);
+  }, []);
+
+  useEffect(() => {
+    if (ticket === 0) return;
+    const id = setTimeout(() => setStatus("idle"), timeout);
+    return () => clearTimeout(id);
+  }, [ticket, timeout]);
+
+  return { copy, status };
+}
+
+const faces = [
+  ["idle", "Copy"],
+  ["copied", "Copied"],
+  ["error", "Failed"],
+] as const;
+
+interface FaceProps {
+  status: CopyStatus;
+  /** What it copies. */
+  label: string;
+  onClick?: () => void;
+  className?: string;
+}
+
+/** The button in one of its states. Its width never changes. */
+export function CopyFace({ status, label, onClick, className }: FaceProps) {
+  return (
+    <button
+      type="button"
+      data-slot="copy-button"
+      data-status={status}
+      onClick={onClick}
+      aria-label={`${faces.find(([face]) => face === status)![1]}: ${label}`}
+      className={cn(
+        "grid h-8 w-16 shrink-0 cursor-pointer touch-manipulation place-items-center rounded-control type-action text-soft transition-colors select-none hover:text-foreground noscript:hidden",
+        className,
+      )}
+    >
+      {faces.map(([face, text]) => (
+        <span
+          key={face}
+          className={cn(
+            "col-start-1 row-start-1 flex items-center gap-1 transition-[opacity,translate,filter] duration-swap ease-swap motion-reduce:transition-none",
+            face !== status && "translate-y-0.75 opacity-0 blur-xs",
+          )}
+        >
+          {face === "copied" && (
+            <svg viewBox="0 0 14 14" className="size-3 text-good" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+              <path
+                d="M2.9 7.4 5.6 10.1 11.1 4"
+                pathLength="1"
+                strokeDasharray="1"
+                strokeDashoffset={status === "copied" ? 0 : 1}
+                className="transition-[stroke-dashoffset] duration-swap ease-swap motion-reduce:transition-none"
+              />
+            </svg>
+          )}
+          {text}
+        </span>
+      ))}
+    </button>
+  );
+}
+
+export function CopyButton({ value, ...face }: { value: string } & Pick<FaceProps, "label" | "className">) {
+  const { copy, status } = useCopyToClipboard();
+  return (
+    <>
+      <CopyFace {...face} status={status} onClick={() => void copy(value)} />
+      <span role="status" className="sr-only">
+        {status === "copied" ? "Copied" : status === "error" ? "Could not copy" : ""}
+      </span>
+    </>
+  );
+}

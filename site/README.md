@@ -1,10 +1,10 @@
 # Twoup website
 
-One static page, built with Astro, Tailwind and shadcn/ui components on Preact. The demo is the only part that loads a framework.
+One static page, built with Astro, Tailwind and shadcn/ui components on Preact. Only the demo and the copy buttons load JavaScript; the rest is plain HTML.
 
 ```sh
 npm ci
-npm run dev      # http://localhost:4321
+npm run dev      # http://localhost:4321, and every component at /components
 npm run build    # checks types and writes dist/
 npm test         # demo and accessibility, on dist/; needs Chrome or Chromium
 ```
@@ -65,9 +65,24 @@ What the page says it does should match [What works today](../README.md#what-wor
 
 - `src/styles/tokens.css`: every color, size, space, radius, shadow, layer and curve, named by what it is for. It follows [docs/DESIGN.md](../docs/DESIGN.md). Components write no values of their own, and `tests/tokens.test.mjs` checks it.
 - `src/components/ui/`: shadcn/ui, adjusted to the tokens. Add more with `npx shadcn@latest add <name>`, then move its sizes, colors and shadows to the tokens: the test lists what is left.
+- `src/components/interior/`: from [interior.dev](https://www.interior.dev), MIT. Add more with `npx shadcn@latest add @interior/<name>`, then read the code and move it to the tokens. Leave Interior Pro out, it is paid.
 - `src/components/twoup/`: what is Twoup's own, such as the seam, the headline, a block of commands or a section.
 - `src/components/demo/`: the demo. `demo.tsx` holds what happens and `use-seam.ts` moves the seam. It only shows what the app does today: the outlines are the ones `twoup add` finds in those captures, and the commands and their output are the real ones. The agent is scripted, and the page says so. The words and coordinates are in `src/lib/sample.ts`, and `capture.tsx` draws the captures.
+- `src/reference/`: the page with every token and every component in all its states, at `/components` in `npm run dev`. It is never built. A new component goes there too.
 - `src/layouts/page.astro`: the metadata, and the theme before anything is painted.
 - `src/assets/fonts/`: the app's Inter, cut down to the characters the page uses, and IBM's own Latin file of Plex Mono, whose license reserves the name for unmodified files. Other characters fall back to a system font.
 - `src/assets/shots/`: the app's own window with the demo's pull request, taken from a debug build. Its GitHub list is sample data. The outlines are the ones the app found.
 - `public/og.png`: made from the page with `npm run og`, after a build.
+
+## Preact, not React
+
+`preact/compat` runs components written for React, so the ones from shadcn/ui, Radix and interior.dev work without changes. What a visitor downloads as JavaScript, compressed, measured in December 2026:
+
+| | JavaScript |
+| --- | --- |
+| Before the copy button | 25.9 kB |
+| Preact, with the copy button moved by CSS (this site) | 28.6 kB |
+| Preact, with the copy button as interior.dev ships it, on Motion | 69.7 kB |
+| React, with the same | 127.8 kB |
+
+Most interior.dev components bring Motion with them, about 40 kB. Move simple things with CSS, as `copy-button.tsx` does, and add Motion only for what needs springs or gestures.

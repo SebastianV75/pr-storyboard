@@ -180,12 +180,36 @@ describe("site", { concurrency: 4 }, () => {
       await visit({ javaScriptEnabled: false, colorScheme }, async (page) => {
         assert.equal(await page.locator("html").evaluate((e) => getComputedStyle(e).backgroundColor), background);
         assert.equal(await page.locator("[data-hero] button:visible").count(), 0);
+        assert.equal(await page.locator("[data-slot=copy-button]:visible, [data-theme]:visible").count(), 0);
         assert.equal(await page.getByText("Drag the line").isVisible(), false);
         const shots = await page
           .locator("picture:visible img")
           .evaluateAll((all) => all.map((e) => e.getAttribute("src")));
         assert.equal(shots.length, 1);
         assert.match(shots[0], new RegExp(`window-${colorScheme}-`));
+      });
+    }
+  });
+
+  test("a command is copied, said out loud, and the button keeps its size and the focus", async () => {
+    for (const api of [true, false]) {
+      await visit({ permissions: ["clipboard-read", "clipboard-write"] }, async (page) => {
+        // Over plain HTTP there is no clipboard API to write with.
+        if (!api) await page.evaluate(() => Object.defineProperty(navigator.clipboard, "writeText", { value: undefined }));
+        const button = page.getByRole("button", { name: "Commands to build Twoup from source" });
+        await button.scrollIntoViewIfNeeded();
+        await page.locator("#install astro-island:not([ssr])").waitFor({ state: "attached" });
+        const { width } = await button.boundingBox();
+        await button.focus();
+        await page.keyboard.press("Enter");
+        const said = page.locator("#install [role=status]");
+        await page.waitForFunction((e) => e.textContent === "Copied", await said.elementHandle());
+        assert.match(await page.evaluate(() => navigator.clipboard.readText()), /^git clone .*\ncd twoup\n/);
+        assert.match(await button.getAttribute("aria-label"), /^Copied: /);
+        assert.equal((await button.boundingBox()).width, width);
+        assert.equal(await button.evaluate((e) => e === document.activeElement), true);
+        await page.waitForFunction((e) => e.textContent === "", await said.elementHandle());
+        assert.equal(await button.getAttribute("data-status"), "idle");
       });
     }
   });
