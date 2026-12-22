@@ -8,7 +8,7 @@ The first version of Twoup: a native review inbox for pull requests written by c
 
 **Review**
 
-- The evidence is the largest thing on the page, with what you asked for and what came back above it, next to each other when there is room. A pull request without captures opens on its failing checks, or on its code.
+- The evidence is the largest thing on the page, right under what you asked for. A pull request without captures or measurements opens on its failing checks, or on its code.
 - Compare before and after with a slider, side by side, or by flipping in place, and zoom in up to 8×.
 - See what changed between two captures outlined, or labeled by the agent.
 - Compare measurements, such as load time or bundle size, with their before and after.
