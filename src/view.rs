@@ -589,7 +589,7 @@ fn ask(s: &App, t: &Theme) -> El {
 
 fn findings(s: &App, t: &Theme) -> El {
     // One highlight that moves to the finding pointed at, in step with its mark on the evidence.
-    let mut e = col().key("findings").w_full().gap(FINDING_STEP - FINDING).focus_group().focus_group_axis(FocusGroupAxis::Vertical).on_focus_group_move(|s: &mut App, to: FocusGroupMove, tx: &mut Tx| point(s, to.index, tx)).child(
+    let mut e = col().w_full().gap(FINDING_STEP - FINDING).focus_group().focus_group_axis(FocusGroupAxis::Vertical).on_focus_group_move(|s: &mut App, to: FocusGroupMove, tx: &mut Tx| point(s, to.index, tx)).child(
         el().key("finding-focus")
             .pin(Some(0.0), Some(s.focus as f32 * FINDING_STEP), Some(0.0), None)
             .h(FINDING)
