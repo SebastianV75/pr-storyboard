@@ -39,13 +39,13 @@ twoup`;
 const today = [
   [
     "Works",
-    "Agents send captures, marks and measurements. You approve or ask for changes, and they read your answer. Your open GitHub pull requests, and the ones waiting for your review, show up with their code, checks and comments.",
+    "Agents send captures, marks and measurements. You approve or ask for changes, and they read your answer. Your open GitHub pull requests, and the ones waiting for your review, are sorted into what needs you and what can wait, each with its reason.",
   ],
   [
     "Samples only",
     "Findings, like the two above, your request checked against the result, behavior timelines, and merging. Seven sample pull requests show where Twoup is going. The demo above treats one of them as if your agent had sent it.",
   ],
-  ["Not yet", "Writing to GitHub. Approving in Twoup tells your agent, and nothing is merged."],
+  ["Not yet", "Writing to GitHub. Approving or asking for a fix in Twoup tells your agent, and nothing is merged."],
 ];
 const local = [
   ["Account", "None. No server and no telemetry either."],
@@ -195,12 +195,12 @@ const link = "underline decoration-line decoration-1 underline-offset-4 hover:de
                     loading="lazy"
                     decoding="async"
                     class="h-auto w-full rounded-xl border border-line"
-                    alt="Twoup with the pull request that command sent: a cart page before and after, and an outline around the new total and pay button"
+                    alt="Twoup with the pull request that command sent: a cart page before and after, with outlines around the shipping price, the total and the pay button"
                   />
                 </picture>
               ))
             }
-            <figcaption class="mt-3 text-sm text-pretty text-soft">The window after that command. Nobody drew the outline: Twoup compares both captures and marks what differs.</figcaption>
+            <figcaption class="mt-3 text-sm text-pretty text-soft">The window after that command. Nobody drew the outlines: Twoup compares both captures and marks what differs.</figcaption>
           </figure>
         </section>
 
