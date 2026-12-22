@@ -132,18 +132,20 @@ describe("hero", { concurrency: 4 }, () => {
         assert.equal(await page.getByRole("slider").count(), 1);
       }));
 
-  test("the shared line stays whole over the comparison, ends where it does, and comes back", () =>
+  // Whatever the last section with a rest is: more of them come after the hero.
+  test("the shared line stays whole over the comparisons, ends where they do, and comes back", () =>
     visit({}, async (page) => {
       await opened(page);
-      for (const y of [200, 400]) {
+      const bottom = () => page.locator("[data-rest]").last().evaluate((e) => e.getBoundingClientRect().bottom);
+      const end = await bottom();
+      for (const y of [200, 400, Math.round(end - 400)]) {
         await scrollTo(page, y);
-        const end = await page.locator("#hero").evaluate((e) => e.getBoundingClientRect().bottom);
         const { opacity, visible, short } = await line(page);
         assert.deepEqual([opacity, visible], [1, true], `at ${y}`);
-        near(short, 900 - end, 1);
+        near(short, Math.max(0, 900 - (await bottom())), 1);
       }
-      await scrollTo(page, 1200);
-      assert.equal((await line(page)).visible, false, "nothing is left of it under the hero");
+      await scrollTo(page, Math.round(end + 10));
+      assert.equal((await line(page)).visible, false, "nothing is left of it under the last comparison");
       await scrollTo(page, 0);
       const { opacity, visible } = await line(page);
       assert.deepEqual([opacity, visible], [1, true], "it comes back");
