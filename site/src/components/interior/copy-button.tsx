@@ -1,7 +1,8 @@
 // Copy Button from interior.dev, https://www.interior.dev/docs/copy-button (MIT, see LICENSE).
-// Changed for Twoup: CSS moves it instead of Motion, which weighs 44 kB more. It takes its values
-// from the tokens. Focus stays on the button when the old way of copying is used. What screen
-// readers hear is outside the button, where they announce it.
+// Changed for Twoup: CSS moves it instead of Motion, which weighs 41 kB more. It takes its values
+// from the tokens. The focus and the selection stay as they were when the old way of copying is
+// used. What screen readers hear is outside the button, where they announce it. The button shows
+// once it works.
 import { useCallback, useEffect, useState } from "react";
 import { cn } from "cn";
 
@@ -10,6 +11,8 @@ export type CopyStatus = "idle" | "copied" | "error";
 /** For pages without the clipboard API, such as plain HTTP. */
 function writeFallback(text: string): boolean {
   const focused = document.activeElement as HTMLElement | null;
+  const selection = getSelection();
+  const ranges = Array.from({ length: selection?.rangeCount ?? 0 }, (_, i) => selection!.getRangeAt(i));
   const area = document.createElement("textarea");
   area.value = text;
   area.readOnly = true;
@@ -23,6 +26,10 @@ function writeFallback(text: string): boolean {
   } finally {
     area.remove();
     focused?.focus({ preventScroll: true });
+    if (ranges.length > 0) {
+      selection!.removeAllRanges();
+      for (const range of ranges) selection!.addRange(range);
+    }
   }
 }
 
@@ -49,7 +56,7 @@ export function useCopyToClipboard(timeout = 1600) {
     return () => clearTimeout(id);
   }, [ticket, timeout]);
 
-  return { copy, status };
+  return { copy, status, ticket };
 }
 
 const faces = [
@@ -76,7 +83,7 @@ export function CopyFace({ status, label, onClick, className }: FaceProps) {
       onClick={onClick}
       aria-label={`${faces.find(([face]) => face === status)![1]}: ${label}`}
       className={cn(
-        "grid h-8 w-16 shrink-0 cursor-pointer touch-manipulation place-items-center rounded-control type-action text-soft transition-colors select-none hover:text-foreground noscript:hidden",
+        "grid h-8 w-16 shrink-0 cursor-pointer touch-manipulation place-items-center rounded-control type-action text-soft transition-colors select-none hover:text-foreground in-[astro-island[ssr]]:invisible noscript:hidden",
         className,
       )}
     >
@@ -107,12 +114,13 @@ export function CopyFace({ status, label, onClick, className }: FaceProps) {
 }
 
 export function CopyButton({ value, ...face }: { value: string } & Pick<FaceProps, "label" | "className">) {
-  const { copy, status } = useCopyToClipboard();
+  const { copy, status, ticket } = useCopyToClipboard();
   return (
     <>
       <CopyFace {...face} status={status} onClick={() => void copy(value)} />
       <span role="status" className="sr-only">
-        {status === "copied" ? "Copied" : status === "error" ? "Could not copy" : ""}
+        {/* The key makes it new text each time, so copying again is announced too. */}
+        <span key={ticket}>{status === "copied" ? "Copied" : status === "error" ? "Could not copy" : ""}</span>
       </span>
     </>
   );

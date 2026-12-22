@@ -1,6 +1,6 @@
 # Twoup website
 
-One static page, built with Astro, Tailwind and shadcn/ui components on Preact. Only the demo and the copy buttons load JavaScript; the rest is plain HTML.
+One static page, built with Astro, Tailwind and shadcn/ui components on Preact. Only the demo and the copy buttons load JavaScript files, and the theme switch is a short script in the page; the rest is plain HTML.
 
 ```sh
 npm ci
@@ -85,4 +85,4 @@ What the page says it does should match [What works today](../README.md#what-wor
 | Preact, with the copy button as interior.dev ships it, on Motion | 69.7 kB |
 | React, with the same | 127.8 kB |
 
-Most interior.dev components bring Motion with them, about 40 kB. Move simple things with CSS, as `copy-button.tsx` does, and add Motion only for what needs springs or gestures.
+Most interior.dev components bring Motion with them, 41 kB here. Move simple things with CSS, as `copy-button.tsx` does, and add Motion only for what needs springs or gestures.
