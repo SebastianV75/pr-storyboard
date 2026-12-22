@@ -497,6 +497,13 @@ fn asking_again_about_one_pull_request_answers_too() {
     assert!(rt.state.news.as_deref().is_some_and(|n| n.starts_with("Tried again. ")), "{:?}", rt.state.news);
     assert!(failed(&rt.state));
 
+    // The one it was about is gone: there is nothing left to wait for.
+    rt.update(|s, _| {
+        s.try_again();
+        s.hear(News::Inbox(Inbox { login: "me".into(), ..Inbox::default() }));
+    });
+    assert!(!rt.state.trying());
+
     // GitHub's limit: nothing is read until then, so it says so instead of trying forever.
     rt.update(|s, _| {
         s.hear(News::Trouble(Trouble::Limited(now() + 600)));
