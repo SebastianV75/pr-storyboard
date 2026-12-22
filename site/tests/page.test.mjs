@@ -88,6 +88,16 @@ describe("page", { concurrency: 4 }, () => {
     });
   });
 
+  test("a button gives under the press", async () => {
+    await visit({}, async (page) => {
+      const button = page.locator("#install [data-slot=copy-button]").first();
+      await button.hover();
+      await page.mouse.down();
+      await page.waitForFunction((e) => getComputedStyle(e).scale === "0.97", await button.elementHandle());
+      await page.mouse.up();
+    });
+  });
+
   test("with reduced motion a link fades its underline in, and a button keeps its size", async () => {
     await visit({ reducedMotion: "reduce" }, async (page) => {
       const link = page.getByRole("link", { name: "Install", exact: true });
@@ -153,6 +163,9 @@ describe("page", { concurrency: 4 }, () => {
     await visit({ javaScriptEnabled: false, viewport: { width: 390, height: 800 } }, async (page) => {
       const shown = await page.locator("#install pre").allInnerTexts();
       assert.deepEqual(shown.map((t) => t.trim()), [commands("### Build from source"), "twoup guide >> AGENTS.md"]);
+      // With no Copy above it, the command keeps its own room.
+      const room = await page.locator("#install pre").evaluateAll((all) => all.map((e) => getComputedStyle(e).paddingTop));
+      assert.deepEqual(room, ["16px", "16px"]);
       assert.equal(await page.locator("#install [data-slot=copy-button]:visible").count(), 0);
     });
   });
