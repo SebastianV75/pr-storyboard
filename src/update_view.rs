@@ -116,7 +116,9 @@ impl Updates {
             self.choice();
         }
         let found = self.release.as_ref().map(|r| r.version.to_string());
-        inbox::keep(&dir, "updates.json", &Kept { auto: self.auto, looked: self.looked, found })
+        inbox::keep(&dir, "updates.json", &Kept { auto: self.auto, looked: self.looked, found })?;
+        self.unsaved = false;
+        Ok(())
     }
 
     /// Another window may have turned it on or off since. Only pressing it here changes it.
@@ -222,6 +224,8 @@ impl Updates {
                             // Something newer, if another window or the installer was faster.
                             if let Some(r) = self.release.as_mut().filter(|r| r.version != there) {
                                 (r.version, r.notes) = (there, String::new());
+                                // For the new one to say so. Without it, it only says nothing.
+                                let _ = self.keep(false);
                             }
                             Phase::Ready
                         }

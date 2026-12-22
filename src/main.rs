@@ -989,6 +989,10 @@ impl App {
         let mut all = self.drafts_there();
         for (at, (include, note)) in mine {
             let p = &self.prs[*at];
+            // Opened and closed here without a word: what another window wrote is worth more.
+            if note.trim().is_empty() && all.contains_key(&p.key()) {
+                continue;
+            }
             let ticked = p.findings.iter().map(|f| f.title.to_string()).zip(include.iter().copied()).collect();
             all.insert(p.key(), (ticked, note.clone()));
         }

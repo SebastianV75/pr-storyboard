@@ -367,6 +367,7 @@ fn what_another_window_installed_is_not_replaced_by_something_older() {
     click(&mut rt, "update-go");
     wait(&mut rt);
     assert_eq!(rt.state.updates.news(), Some("Restart to use Twoup 0.3.0".into()));
+    assert!(fs::read_to_string(w.dir.join("inbox/updates.json")).unwrap().contains("0.3.0"));
 }
 
 #[test]
@@ -672,6 +673,13 @@ fn a_window_keeps_what_another_was_writing() {
     });
     let there = || fs::read_to_string(w.dir.join("inbox/drafts.json")).unwrap();
     assert!(there().contains("Theirs") && there().contains("Mine"));
+    // Another that opened the same one without writing anything leaves it.
+    let mut idle = w.window();
+    idle.update(|s, _| {
+        s.drafts.insert(s.sel, (vec![], String::new()));
+        s.keep_drafts().unwrap();
+    });
+    assert!(there().contains("Mine"));
     // Opening its own takes only that one.
     let mut again = w.window();
     press(&mut again, Key::Text("r".into()));
@@ -697,6 +705,10 @@ fn a_choice_that_could_not_be_kept_counts_while_it_is_open() {
     press(&mut rt, Key::Text("u".into()));
     wait(&mut rt);
     assert!(!rt.state.updates.auto);
+    // Until it could be written down after all.
+    rt.update(|s, _| s.updates.look(false));
+    wait(&mut rt);
+    assert!(!rt.state.updates.unsaved && !w.window().state.updates.auto);
 }
 
 #[test]
