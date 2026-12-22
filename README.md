@@ -168,6 +168,7 @@ Install [GitHub CLI](https://cli.github.com) and sign in once with `gh auth logi
 | `w` | Show or hide what is waiting |
 | `z` | Undo the last answer or postponement, also after its notice is gone. What goes to GitHub, only until it is sent |
 | `[` | Show or hide the repositories |
+| `?` | Show these shortcuts in the window |
 
 ## Roadmap
 

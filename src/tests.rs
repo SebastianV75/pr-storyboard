@@ -1270,3 +1270,30 @@ fn every_row_shows_its_before_and_after_and_lets_go_of_what_left() {
     let rt = start_at((960.0, 600.0));
     assert!(rt.presented(&format!("thumb-{}", rt.state.pr().key())).is_none());
 }
+
+#[test]
+fn the_shortcuts_are_all_on_their_panel_and_none_acts_under_it() {
+    let mut rt = start_at((960.0, 600.0));
+    press(&mut rt, "?");
+    let found = rt.a11y_audit_with(&rune::A11yAuditOptions::default().enable(rune::A11yAuditRule::DanglingControls));
+    assert!(found.is_empty(), "{found:#?}");
+    let [x, y, w, h] = rect(&rt, "keys-panel");
+    assert!(x >= 0.0 && y >= 0.0 && x + w <= 960.0 && y + h <= 600.0, "it fits in the smallest window: {:?}", [x, y, w, h]);
+    let (open, count) = (id(&rt), rt.state.count(None));
+    for k in ["j", "m", "a", "r", "h", "w", "s", "["] {
+        press(&mut rt, k);
+    }
+    assert_eq!((id(&rt), rt.state.count(None), rt.state.composing, rt.state.confirming, rt.state.keys), (open, count, false, false, true));
+    press(&mut rt, "?");
+    assert!(!rt.state.keys);
+    click(&mut rt, "keys");
+    rt.key(KeyEvent::from(Key::Escape));
+    settle(&mut rt);
+    assert!(!rt.state.keys);
+
+    // The README and the panel name the same keys.
+    let read = include_str!("../README.md").split("## Shortcuts").nth(1).unwrap().split("## ").next().unwrap();
+    let there: std::collections::BTreeSet<String> = read.lines().filter(|l| l.starts_with("| `")).flat_map(|l| l.split('|').nth(1).unwrap().split('`').skip(1).step_by(2).map(str::to_lowercase).collect::<Vec<_>>()).filter(|k| k != "⌘").collect();
+    let here: std::collections::BTreeSet<String> = keys::KEYS.iter().flat_map(|g| g.1).flat_map(|k| k.0).filter(|k| **k != "arrows").map(|k| if *k == "⌘" { "ctrl".into() } else { k.to_lowercase() }).collect();
+    assert_eq!(there, here);
+}

@@ -9,6 +9,7 @@ mod evidence;
 mod flow;
 mod github;
 mod inbox;
+mod keys;
 mod outbox;
 mod shoot;
 mod theme;
@@ -222,6 +223,8 @@ pub struct App {
     prefs: Option<PathBuf>,
     /// The repositories are at the left of the list.
     pub sidebar: bool,
+    /// The shortcuts are up, over everything else.
+    pub keys: bool,
     /// Whether the last frame drew the sidebar, so a toggle always changes what is on screen.
     pub sidebar_shown: Cell<bool>,
     /// The window has room for the sidebar. Without it, the sidebar opens over the list.
@@ -300,6 +303,7 @@ impl App {
             dark: None,
             prefs: None,
             sidebar: false,
+            keys: false,
             sidebar_shown: Cell::new(false),
             wide: Cell::new(true),
             list_top: Cell::new(true),
@@ -1523,6 +1527,14 @@ fn diff_of(p: &Pr) -> DiffState {
 }
 
 fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.keys {
+        // It covers what they are about, so none of them may act.
+        let done = ev.key == Key::Escape || matches!(&ev.key, Key::Text(k) if k == "?");
+        if done {
+            keys::close(s, tx);
+        }
+        return done;
+    }
     if ev.key == Key::Escape {
         let notice = s.notice && s.undo.is_some();
         let had = s.composing || s.confirming || notice || s.problem.is_some();
@@ -1592,6 +1604,7 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             "w" => view::toggle_waiting(s, tx),
             "z" => view::undo(s, tx),
             "[" => view::toggle_sidebar(s, tx),
+            "?" => keys::show(s, tx),
             "n" => {
                 let n = s.pr().findings.len();
                 if n > 0 && s.listed() {
@@ -1910,6 +1923,7 @@ fn main() {
                 s.composing = true;
                 s.include = vec![true, false];
             }),
+            ("keys", |s| s.keys = true),
             ("confirm", |s| s.merge()),
             ("merged", |s| {
                 s.open(4);
