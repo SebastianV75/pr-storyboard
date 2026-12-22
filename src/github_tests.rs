@@ -1201,3 +1201,57 @@ fn a_pull_request_without_captures_opens_what_tells_the_most() {
     (s, _) = with(&fake, 4, |p| p.ci = Ci::Pass);
     assert_eq!(open(&s), Some("Code"));
 }
+
+#[test]
+fn a_closed_panel_survives_when_there_is_less_evidence() {
+    let fake = Fake::new("shrink");
+    let args = ["--repo", "acme/shop", "--pr", "7", "--title", "T", "--ask", "A", "--agent", "G", "--metric", "Load,2,1,ms"].map(String::from);
+    crate::cli::add(&args, &fake.0).unwrap();
+    for (kind, story_goes) in [(1, false), (2, false), (3, false), (3, true)] {
+        let mut s = fake.app();
+        s.receive(inbox::load_all(&fake.0));
+        let mut i = fake.inbox();
+        s.hear(News::Inbox(i.clone()));
+        let at = row(&s, 7);
+        s.open(at);
+        s.flip_tab(kind);
+        s.flip_tab(kind);
+        assert!(s.shut);
+        if story_goes {
+            s.receive(Vec::new());
+        } else {
+            i.pulls.retain(|p| p.number != 7);
+            s.hear(News::Inbox(i));
+        }
+        s.evidence();
+        let _ = window(s, (960.0, 600.0));
+    }
+}
+
+#[test]
+fn failing_checks_keep_their_tab_when_closed_early() {
+    let fake = Fake::new("early");
+    let (s, _) = with(&fake, 4, |p| p.ci = Ci::Fail);
+    let mut rt = window(s, (960.0, 600.0));
+    press(&mut rt, "2");
+    assert!(rt.state.shut);
+    press(&mut rt, "2");
+    assert_eq!((rt.state.shut, rt.state.evidence().name()), (false, "Checks"));
+}
+
+#[test]
+fn long_words_never_push_the_evidence_out() {
+    let fake = Fake::new("long");
+    let (s, _) = with(&fake, 4, |p| {
+        p.body = "A long story about what this does. ".repeat(50);
+        p.base = "release/".to_owned() + &"very-long-branch-name-".repeat(6);
+    });
+    let mut rt = window(s, (960.0, 600.0));
+    let at = |rt: &Rt, key: &str| rt.presented(key).unwrap_or_else(|| panic!("no {key}")).0;
+    assert!(at(&rt, "tab-0")[1] < 420.0, "{:?}", at(&rt, "tab-0"));
+    let [x, _, w, _] = at(&rt, "detail-meta");
+    assert!(x + w <= 960.0 - 24.0, "{x} {w}");
+    rt.click("description-more");
+    settled(&mut rt);
+    assert!(rt.state.whole && words(&mut rt).contains("Show less"));
+}

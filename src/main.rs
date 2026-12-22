@@ -225,6 +225,8 @@ pub struct App {
     pub sidebar: bool,
     /// The shortcuts are up, over everything else.
     pub keys: bool,
+    /// A long description or request is open in full.
+    pub whole: bool,
     /// Whether the last frame drew the sidebar, so a toggle always changes what is on screen.
     pub sidebar_shown: Cell<bool>,
     /// The window has room for the sidebar. Without it, the sidebar opens over the list.
@@ -304,6 +306,7 @@ impl App {
             prefs: None,
             sidebar: false,
             keys: false,
+            whole: false,
             sidebar_shown: Cell::new(false),
             wide: Cell::new(true),
             list_top: Cell::new(true),
@@ -771,7 +774,7 @@ impl App {
         if self.sel == at {
             // The same kind may be in another place now.
             let kinds = |p: &Pr| p.evidence.iter().map(Evidence::name).collect::<Vec<_>>();
-            if kinds(self.pr()) != had && self.pr().evidence.get(self.tab).map(Evidence::name) != open {
+            if kinds(self.pr()) != had && (open.is_none() || self.pr().evidence.get(self.tab).map(Evidence::name) != open) {
                 self.show_again(open);
             }
             if was.1.is_some() && g.is_some() && g.map(|g| &g.head_sha) != was.1 {
@@ -816,7 +819,8 @@ impl App {
     pub fn tabs(&self) -> Vec<usize> {
         let (p, d) = (self.pr(), self.github.details.get(&self.sel));
         let any = |e: &Evidence| match e {
-            Evidence::Checks => !p.checks.is_empty() || d.is_some_and(|d| !d.checks.is_empty()),
+            // They fail, so there are some, even if their names aren't here.
+            Evidence::Checks => p.github.is_some_and(|g| g.ci == Ci::Fail) || !p.checks.is_empty() || d.is_some_and(|d| !d.checks.is_empty()),
             Evidence::Comments => d.is_some_and(|d| !d.notes.is_empty()),
             _ => true,
         };
@@ -994,6 +998,7 @@ impl App {
     pub fn open(&mut self, i: usize) {
         self.put_away();
         self.sel = i;
+        self.whole = false;
         self.arrived.remove(&i);
         (self.problem, self.news) = (None, None);
         self.load_shots();
