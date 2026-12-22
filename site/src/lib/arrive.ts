@@ -22,7 +22,9 @@ function observe() {
   reduced.addEventListener("change", () => reduced.matches && all());
   addEventListener("beforeprint", all);
   leaving = new IntersectionObserver((entries) => {
-    for (const { target, isIntersecting } of entries) if (!isIntersecting) finish(target);
+    // A piece the line covers also counts as not intersecting, and it is still in view.
+    for (const { target, isIntersecting, boundingClientRect: box } of entries)
+      if (!isIntersecting && (box.bottom <= 0 || box.top >= innerHeight)) finish(target);
   });
   return new IntersectionObserver(
     (entries) => {

@@ -96,8 +96,11 @@ describe("queue and numbers", { concurrency: 4 }, () => {
     moving({}, async (page) => {
       await scrollTo(page, "#queue [data-sort]", 0.7);
       const box = await page.locator("#queue [data-stage]").boundingBox();
-      await page.mouse.move(1200, box.y + 40);
+      await page.mouse.move(700, box.y + 40);
       await page.mouse.down();
+      // All the way to the right, over the whole list. Covered is not out of sight.
+      await page.mouse.move(1430, box.y + 40, { steps: 5 });
+      await frames(page);
       await page.mouse.move(300, box.y + 40, { steps: 5 });
       await page.mouse.up();
       assert.equal(await page.locator("#queue [data-sort]").getAttribute("data-motion"), "playing");
