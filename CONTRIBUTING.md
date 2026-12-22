@@ -10,7 +10,7 @@ cd twoup
 cargo run
 ```
 
-`rustup` installs the pinned Rust version from `rust-toolchain.toml`. The first build compiles the UI framework and takes a few minutes. Set `TWOUP_DIR` to another folder to try things without touching your own inbox, and `TWOUP_GH=off` to see the samples instead of your own PRs. With your own PRs on screen, merging and reviewing are real. Tests use a stand-in for `gh` (`src/fixtures/github/gh`) and never reach GitHub.
+`rustup` installs the pinned Rust version from `rust-toolchain.toml`. The first build compiles the UI framework and takes a few minutes. Set `TWOUP_DIR` to another folder to try things without touching your own inbox, and `TWOUP_GH=off` to see the samples instead of your own PRs. With your own PRs on screen, merging and reviewing are real. `TWOUP_T3=off` keeps your requests from reaching T3 Code threads. Tests use stand-ins for `gh` (`src/fixtures/github/gh`) and `t3` (`src/fixtures/t3/t3`), and never reach GitHub or a real thread.
 
 ## Before you open a pull request
 
@@ -47,6 +47,7 @@ cargo run -- --list-scenes
 | `src/outbox.rs` | Decisions on their way to GitHub: the wait, the last look before sending, and what went wrong. Its `Rules` hold what could work another way |
 | `src/update.rs` | Finding a newer version, downloading it, checking it and putting it in place |
 | `src/update_view.rs` | When the app looks for updates, the panel about them and the restart |
+| `src/wake.rs` | Telling the agent's T3 Code thread what was asked, once |
 | `src/cli.rs` | The `add`, `reply` and `guide` commands |
 | `src/shoot.rs` | Taking screenshots and finding what changed |
 | `src/theme.rs`, `src/ui.rs` | Colors, type and shared controls |

@@ -2,6 +2,10 @@
 
 What changed in each version of Twoup. The section of a version is also its release notes.
 
+## Unreleased
+
+- When you request changes, the T3 Code thread that created the pull request gets your words by itself, once. The pull request says whether they arrived. Without T3 Code nothing changes: `twoup reply` still has the answer.
+
 ## 0.1.0
 
 The first version of Twoup: a native review inbox for pull requests written by coding agents.
