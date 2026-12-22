@@ -522,7 +522,9 @@ fn the_examples_give_way_to_evidence_from_an_agent() {
     let mut s = fake.app();
     s.hear(News::Inbox(Inbox { login: "me".into(), ..Inbox::default() }));
     s.examples(true);
-    crate::cli::add(&["--repo", "acme/shop", "--pr", "9", "--title", "Move it", "--ask", "Move it"].map(str::to_owned), &fake.0).unwrap();
+    let after = fake.0.join("after.png");
+    fs::write(&after, rune::encode_png_rgba8(2, 2, &[255; 16]).unwrap()).unwrap();
+    crate::cli::add(&["--repo", "acme/shop", "--pr", "9", "--title", "Move it", "--after", &after.to_string_lossy()].map(str::to_owned), &fake.0).unwrap();
     s.receive(crate::inbox::load_all(&fake.0));
     assert_eq!((s.samples, s.count(None), s.pr().id), (false, 1, 9));
 }
