@@ -40,6 +40,13 @@ serde_json = "1"
 [profile.dev.package."*"]
 opt-level = 2
 
+# What GitHub Actions tests with: quick to compile, and no debug info so its cache stays small.
+[profile.ci]
+inherits = "dev"
+debug = false
+[profile.ci.package."*"]
+opt-level = 0
+
 [profile.release]
 opt-level = "s"
 lto = "thin"

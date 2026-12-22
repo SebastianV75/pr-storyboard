@@ -86,7 +86,7 @@ More detail: [performance](docs/PERFORMANCE.md) with measurements and budgets, a
 
 `cargo test` drives the window without a display. In a debug build, `cargo run -- --scene sessions --snap out.png --size 1440x900 --theme light` saves a picture, and `--list-scenes` lists the scenes.
 
-GitHub Actions runs the tests and builds both downloads on every pull request (`.github/workflows/ci.yml`). To release, raise `version` in `Cargo.toml` and `Cargo.lock` on `main`, then run `gh workflow run release.yml --ref main`: it publishes right away. `scripts/package.sh` builds the download for the system you are on.
+GitHub Actions tests every pull request on Linux and macOS, and on `main` it also builds both downloads (`.github/workflows/ci.yml`). Changes that only touch documentation skip it. To release, raise `version` in `Cargo.toml` and `Cargo.lock` on `main`, then run `gh workflow run release.yml --ref main`: it publishes right away, with the files CI built from that commit. `scripts/package.sh` builds the download for the system you are on.
 
 Fonts are Inter and IBM Plex Mono, under the SIL Open Font License 1.1 (`assets/fonts/`). `index.html` is the earlier web prototype, kept for reference.
 

@@ -6,8 +6,10 @@
 #   gh workflow run release.yml --ref main
 #   gh workflow run release.yml --ref main -f notes="$(cat notes.md)"
 #
-# It tests and builds on Linux and macOS (ci.yml) and then PUBLISHES the release v<version> right
-# away, with no draft step. It refuses to run if that version was already released.
+# It PUBLISHES the release v<version> right away, with no draft step, using the downloads that CI
+# already tested and built from this same commit on main. If CI is still running it waits for it;
+# if there are none (documentation-only commit, failed run, older than 30 days) it tests and
+# builds them here. It refuses to run if that version was already released.
 name: Release
 
 on:
@@ -33,11 +35,13 @@ jobs:
   version:
     name: Check the version
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 60
     permissions:
       contents: read
+      actions: read
     outputs:
       version: ${{ steps.version.outputs.version }}
+      run: ${{ steps.downloads.outputs.run }}
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -74,9 +78,32 @@ jobs:
           done
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
+      # Only a push to main of this exact commit counts, never a pull request's run.
+      - name: Find the downloads CI built from this commit
+        id: downloads
+        run: |
+          runs="repos/$GH_REPO/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$GITHUB_SHA"
+          run=$(gh api "$runs" --jq '.workflow_runs[0].id // empty')
+          if [[ -n "$run" ]]; then
+            while [[ "$(gh api "repos/$GH_REPO/actions/runs/$run" --jq .status)" != completed ]]; do
+              echo "Waiting for CI run $run"
+              sleep 20
+            done
+            result=$(gh api "repos/$GH_REPO/actions/runs/$run" --jq .conclusion)
+            files=$(gh api "repos/$GH_REPO/actions/runs/$run/artifacts" \
+              --jq '[.artifacts[] | select(.expired | not) | .name | select(startswith("download-"))] | unique | length')
+            if [[ "$result" == success && "$files" == 2 ]]; then
+              echo "Publishing the downloads of CI run $run"
+              echo "run=$run" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          echo "No downloads for $GITHUB_SHA: testing and building them now"
+
   build:
     name: Build
     needs: version
+    if: needs.version.outputs.run == ''
     permissions:
       contents: read
     uses: ./.github/workflows/ci.yml
@@ -84,10 +111,12 @@ jobs:
   publish:
     name: Publish the release
     needs: [version, build]
+    if: ${{ !cancelled() && needs.version.result == 'success' && (needs.build.result == 'success' || needs.version.outputs.run != '') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: write
+      actions: read
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -100,6 +129,8 @@ jobs:
           pattern: download-*
           path: dist
           merge-multiple: true
+          run-id: ${{ needs.version.outputs.run || github.run_id }}
+          github-token: ${{ github.token }}
 
       - name: Verify the files
         working-directory: dist
