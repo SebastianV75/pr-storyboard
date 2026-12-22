@@ -161,7 +161,7 @@ Install [GitHub CLI](https://cli.github.com) and sign in once with `gh auth logi
 
 While you are not using the window, Twoup tells you when a pull request needs you: an agent sent its evidence, its checks ended, or somebody asked for your review. The app has to be open.
 
-- **Once for each revision.** Those that come together are a single notification. What you already had on screen is never announced, and coming back to the window takes the notification away.
+- **Once for each revision.** And again if it had to wait and needs you once more, as when its checks run again or a postponement ends. Those that come together are a single notification. What you already had on screen is never announced, and coming back to the window takes the notification away.
 - **What it says.** The repository, the number and the title. Code, comments and requests stay in the window.
 - **Press it** to open that pull request.
 - **Turning them off.** The bell above the list. Your choice is remembered, and turning them off in one window silences the others.

@@ -207,16 +207,22 @@ fn background(root: &Path, wake: Waker) -> Line {
                     try_now = true;
                     if up && in_use(&root) {
                         rune_notify::remove(&[ID]);
-                        up = false;
+                        (up, mine) = (false, None);
                         answer(Heard::Seen);
                     }
                 }
                 Ok(Say::Post(n)) => {
+                    kept = None;
                     // With several windows open, one of them is enough.
-                    mine = mine.or_else(|| alone(&root));
-                    if !chosen(&root) {
+                    let on = chosen(&root);
+                    mine = mine.filter(|_| on).or_else(|| alone(&root).filter(|_| on));
+                    if !on {
+                        rune_notify::remove(&[ID]);
+                        up = false;
                         answer(Heard::Off);
                     } else if mine.is_some() && in_use(&root) {
+                        rune_notify::remove(&[ID]);
+                        (up, mine) = (false, None);
                         answer(Heard::Seen);
                     } else if mine.is_some() && post(&n) {
                         up = true;
@@ -242,11 +248,8 @@ fn background(root: &Path, wake: Waker) -> Line {
                         wake();
                     });
                 }
-                Ok(Say::Clear) => {
-                    rune_notify::remove(&[ID]);
-                    (up, kept) = (false, None);
-                }
-                Ok(Say::Off) => {
+                // The turn goes with it: this window may be asleep when the next one is due.
+                Ok(Say::Clear | Say::Off) => {
                     rune_notify::remove(&[ID]);
                     (up, kept, mine) = (false, None, None);
                 }
@@ -354,6 +357,10 @@ impl App {
             if group == Some(Group::Waiting) {
                 self.notices.known.remove(&at);
             }
+            // Evidence that was deleted starts to count again from one.
+            if now.1 == 0 && let Some(k) = self.notices.known.get_mut(&at) {
+                k.1 = 0;
+            }
             if !needs {
                 continue;
             }
@@ -365,8 +372,7 @@ impl App {
                 true => k.1 != now.1 && !(k.1 == 0 && self.notices.unseen.contains(&at)),
                 false => k.0.zip(now.0).is_some_and(|(a, b)| a != b),
             });
-            let (head, revision) = known.unwrap_or_default();
-            let both = (now.0.or(head), now.1.max(revision));
+            let both = (now.0.or(known.and_then(|k| k.0)), now.1);
             let old = (folder || github) && (folder || last.1 == now.1) && (github || last.0 == now.0);
             if !news || old || here || seen || !self.notices.on {
                 self.notices.known.insert(at, both);

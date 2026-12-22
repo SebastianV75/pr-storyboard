@@ -382,3 +382,34 @@ fn a_denied_permission_shows_on_the_bell_without_an_interruption() {
     d.pass();
     assert!(d.rt.state.notices.on());
 }
+
+#[test]
+fn evidence_that_was_deleted_and_sent_again_is_said_once() {
+    let mut d = Desk::new("notify-deleted");
+    for revision in [2, 1] {
+        d.story(901, revision, "One");
+        assert_eq!(d.posted().len(), 1);
+        d.rt.update(|s, _| {
+            s.receive(vec![]);
+        });
+        d.pass();
+        d.said();
+        d.story(901, 1, "One");
+        assert_eq!(d.posted().len(), 1);
+        for _ in 0..3 {
+            d.pass();
+        }
+        assert_eq!(d.said(), []);
+        // Another revision without deleting it, lower than the last one.
+        d.story(901, 3, "One");
+        d.story(901, 1, "One");
+        assert_eq!(d.posted().len(), 2);
+        d.pass();
+        assert_eq!(d.said(), []);
+        d.rt.update(|s, _| {
+            s.receive(vec![]);
+        });
+        d.pass();
+        d.said();
+    }
+}
