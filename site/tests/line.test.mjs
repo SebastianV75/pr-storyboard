@@ -40,12 +40,20 @@ describe("the line", { concurrency: 4 }, () => {
   const near = (value, expected, room = 0.6) =>
     assert.ok(Math.abs(value - expected) <= room, `${value} should be about ${expected}`);
   const opened = (page) => page.waitForTimeout(1500);
+  /** Sets how fast CSS moves, so a busy machine still finds the opening under way. */
+  const pace = async (page) => {
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Animation.enable");
+    return (playbackRate) => cdp.send("Animation.setPlaybackRate", { playbackRate });
+  };
   const sliders = (page) =>
     page.locator("[data-line-slider]").evaluateAll((all) => all.filter((e) => e.checkVisibility({ visibilityProperty: true })).length);
   const rests = { "#hero": 50, "#look": 62, "#answer": 44, "#queue": 38, "#numbers": 73 };
 
   test("opens once, from the right to its first rest, and the line goes with it", () =>
     visit({}, async (page) => {
+      const rate = await pace(page);
+      await rate(0.1);
       await page.reload({ waitUntil: "commit" });
       await page.locator("#expect").waitFor();
       const [stage, line] = await page.evaluate(() =>
@@ -53,12 +61,14 @@ describe("the line", { concurrency: 4 }, () => {
       );
       assert.ok(stage > 60, `it comes from the right: ${stage}`);
       near(line, stage, 0.01);
+      await rate(1);
       await opened(page);
       near(await at(page, "#hero"), 50);
     }));
 
   test("a scroll takes the opening from where it is", () =>
     visit({}, async (page) => {
+      await (await pace(page))(0.1);
       await page.reload({ waitUntil: "load" });
       const before = await at(page, "#hero");
       await page.mouse.wheel(0, 40);
