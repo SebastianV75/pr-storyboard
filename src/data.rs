@@ -158,6 +158,16 @@ impl Pr {
     }
 }
 
+/// Seconds until [`Pr::age`] reads differently for something this old.
+pub fn next_age(secs: u64) -> u64 {
+    let step = match secs {
+        0..3600 => 60,
+        3600..86400 => 3600,
+        _ => 86400,
+    };
+    step - secs % step
+}
+
 pub const PRS: &[Pr] = &[
     Pr {
         id: 482,

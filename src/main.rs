@@ -15,15 +15,26 @@ mod view;
 use data::{Capture, Evidence, PRS, Pr, Spot, Status};
 use inbox::{Story, Verdict};
 use rune::tok::motion;
-use rune::{App as RuneApp, AppSpec, Image, ImageCache, ImageLimits, Key, KeyEvent, SurfaceFit, TextEdit, Tx, Waker};
+use rune::{App as RuneApp, AppSpec, Image, ImageCache, ImageLimits, Key, KeyEvent, SurfaceFit, TextEdit, Tx, WakeKey, Waker};
 use rune_kit::Kit;
 use rune_kit::diff::{Annotation, DiffMode, DiffState, FileDiff, LineRef, Side};
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, UNIX_EPOCH};
+
+/// How much larger than fitted a capture can be seen.
+const ZOOMS: [f32; 7] = [1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0];
+/// Seconds the notice with Undo stays up, and how long it waits again if it was in use.
+const NOTICE: f64 = 10.0;
+const NOTICE_AGAIN: f64 = 4.0;
+const NOTICE_WAKE: WakeKey = WakeKey::new(1);
+const AGE_WAKE: WakeKey = WakeKey::new(2);
+/// The least seconds between two refreshes of the ages, however many stories there are.
+const AGE_REST: u64 = 30;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Filter {
@@ -58,10 +69,16 @@ pub struct App {
     images: ImageCache,
     /// The open PR's captures, before and after. Letting go of one frees it.
     pub shots: [Option<Image>; 2],
+    /// The same captures with all their pixels, once they are looked at up close.
+    pub sharp: [Option<Image>; 2],
     /// The captures wait for the first frame, which tells the scale to decode them at.
     shots_wait: bool,
     /// Something that went wrong, said once.
     pub problem: Option<String>,
+    /// The open PR changed while it was being read.
+    pub news: Option<String>,
+    /// The changed part `n` went to last, on a capture nobody has judged.
+    pub spot: Option<usize>,
     pub status: Vec<Status>,
     /// What was asked of the agent, per PR.
     pub asked: Vec<Vec<String>>,
@@ -74,16 +91,40 @@ pub struct App {
     /// Where the before/after divider sits, 0 to 1.
     pub split: f32,
     pub side_by_side: bool,
+    /// How much larger than fitted the capture is drawn.
+    pub zoom: f32,
+    /// The point of the capture in the middle of its frame, 0 to 1 each way. Before and after share it.
+    pub at: [f32; 2],
+    /// Where `at` was when a drag began, or nothing if the drag moves the divider.
+    pub grab: Option<[f32; 2]>,
+    /// The room the last frame had for captures: width, and height when zoomed in.
+    pub room: Cell<[f32; 2]>,
+    /// How far down the capture the middle of the window is, 0 to 1.
+    pub seen: Cell<f32>,
+    /// The mark under the pointer, whose label shows whole.
+    pub lit: Option<usize>,
     pub hover: Option<usize>,
     pub diffs: Vec<DiffState>,
     pub composing: bool,
     pub include: Vec<bool>,
     pub note: TextEdit,
+    /// Requests left unfinished or just sent, per PR: what was ticked and what was written.
+    drafts: HashMap<usize, (Vec<bool>, String)>,
     /// Merge was pressed on a PR that still has findings.
     pub confirming: bool,
     pub undo: Option<(usize, Status, String)>,
+    /// The notice that offers it is up. `z` works after it goes.
+    pub notice: bool,
+    /// When the notice goes. Unset until `poll` sees it.
+    notice_due: Option<f64>,
+    /// The pointer is on the notice.
+    pub held: bool,
+    /// When an age in the list next reads differently, in seconds since 1970. 0 finds out.
+    age_due: u64,
     /// `None` follows the system.
     pub dark: Option<bool>,
+    /// Where choices are kept. Unset outside the real window, so pictures and tests leave no trace.
+    prefs: Option<PathBuf>,
     /// `None` shows it when the window is wide enough.
     pub sidebar: Option<bool>,
     /// Whether the last frame drew the sidebar, so a toggle always changes what is on screen.
@@ -117,10 +158,13 @@ impl App {
             root: inbox::root(),
             arrivals: None,
             loaded: false,
-            images: ImageCache::new(Arc::new(|| {})).with_default_limits(ImageLimits::default().with_gpu_only(true)),
+            images: ImageCache::new(Arc::new(|| {})).with_default_limits(image_limits()),
             shots: [None, None],
+            sharp: [None, None],
             shots_wait: false,
             problem: None,
+            news: None,
+            spot: None,
             status,
             asked: PRS.iter().map(|p| p.working_on.iter().map(|w| w.to_string()).collect()).collect(),
             filter: Filter::All,
@@ -130,14 +174,26 @@ impl App {
             focus: 0,
             split: 0.5,
             side_by_side: false,
+            zoom: 1.0,
+            at: [0.5, 0.5],
+            grab: None,
+            room: Cell::new([1040.0, 640.0]),
+            seen: Cell::new(0.5),
+            lit: None,
             hover: None,
             diffs: PRS.iter().map(diff_of).collect(),
             composing: false,
             include: Vec::new(),
             note: TextEdit::new(""),
+            drafts: HashMap::new(),
             confirming: false,
             undo: None,
+            notice: false,
+            notice_due: None,
+            held: false,
+            age_due: 0,
             dark: None,
+            prefs: None,
             sidebar: None,
             sidebar_shown: Cell::new(true),
             wide: Cell::new(true),
@@ -260,14 +316,27 @@ impl App {
             .collect()
     }
 
-    pub fn count(&self, st: Option<Status>) -> usize {
-        self.status.iter().filter(|&&s| s != Status::Merged && st.is_none_or(|w| w == s)).count()
+    /// Whether the open PR is in the list. It isn't when the view is empty.
+    pub fn listed(&self) -> bool {
+        self.ensure_list_cache();
+        self.list_cache.borrow().entries.contains(&ListEntry::Pr(self.sel))
     }
 
+    pub fn count(&self, st: Option<Status>) -> usize {
+        self.count_in(st, None)
+    }
+
+    /// How many PRs a view would list.
+    pub fn count_in(&self, st: Option<Status>, repo: Option<&str>) -> usize {
+        let open = self.status.iter().zip(&self.prs).filter(|(s, _)| **s != Status::Merged && st.is_none_or(|w| w == **s));
+        open.filter(|(_, p)| repo.is_none_or(|r| p.repo == r)).count()
+    }
+
+    /// Repositories with something open, and the one picked even if it has nothing left.
     pub fn repos(&self) -> Vec<&'static str> {
         let mut v = Vec::new();
-        for p in &self.prs {
-            if !v.contains(&p.repo) {
+        for (p, &st) in self.prs.iter().zip(&self.status) {
+            if (st != Status::Merged || self.repo == Some(p.repo)) && !v.contains(&p.repo) {
                 v.push(p.repo);
             }
         }
@@ -295,6 +364,7 @@ impl App {
             }
             changed = true;
             let pr = n.to_pr(&self.root);
+            let kind = Some(self.evidence().name());
             let (status, asked) = match n.decision(&self.root) {
                 None => (Status::New, Vec::new()),
                 Some(d) if d.verdict == Verdict::Approved => (Status::Merged, Vec::new()),
@@ -302,6 +372,11 @@ impl App {
             };
             if let Some(i) = known {
                 let at = PRS.len() + i;
+                if self.status[at] == Status::Agent {
+                    // That request was answered.
+                    self.drafts.remove(&at);
+                }
+                let revision = n.revision;
                 self.stories[i] = n;
                 self.prs[at] = pr;
                 self.status[at] = status;
@@ -311,9 +386,11 @@ impl App {
                     self.arrived.insert(at);
                 }
                 if self.sel == at {
-                    // A note being written stays.
+                    // A note being written stays, and so does the kind of evidence being read.
                     self.load_shots();
-                    self.show(0);
+                    let kind = kind.filter(|_| status == Status::New);
+                    self.show(pr.evidence.iter().position(|e| Some(e.name()) == kind).unwrap_or(0));
+                    self.news = kind.map(|_| format!("Updated just now to revision {revision}"));
                 }
             } else {
                 self.arrived.insert(self.prs.len());
@@ -325,6 +402,7 @@ impl App {
             }
         }
         if changed {
+            self.age_due = 0;
             self.settle_selection();
         }
         changed
@@ -339,37 +417,133 @@ impl App {
     }
 
     pub fn open(&mut self, i: usize) {
+        self.put_away();
         self.sel = i;
         self.arrived.remove(&i);
+        (self.problem, self.news) = (None, None);
         self.load_shots();
         self.focus = 0;
         self.show(0);
-        self.composing = false;
         self.confirming = false;
+    }
+
+    /// Closes the composer and keeps what was in it, for when it opens again on this PR.
+    pub fn put_away(&mut self) {
+        if std::mem::take(&mut self.composing) {
+            self.drafts.insert(self.sel, (std::mem::take(&mut self.include), self.note.text.to_string()));
+        }
     }
 
     fn load_shots(&mut self) {
         // Drop the previous PR's handles first so their buffers are free before decoding the next.
-        self.shots = [None, None];
-        let shots = self.pr().evidence.iter().find_map(|e| match e {
-            Evidence::Interface(Capture::Shots(s)) => Some(*s),
-            _ => None,
-        });
+        (self.shots, self.sharp) = ([None, None], [None, None]);
+        let shots = self.captures();
         // Guessing it would decode a big capture at up to four times the pixels it shows.
         self.shots_wait = shots.is_some() && self.scale.get() == 0.0;
         if self.shots_wait {
             return;
         }
         let scale = self.scale.get().clamp(1.0, 4.0);
-        // Captures never render wider than 1320 pt or taller than 640 pt (`evidence::compare`).
-        let load = |(path, _): &(PathBuf, [u32; 2])| self.images.file_resized(path, [1320.0, 640.0], scale, SurfaceFit::Fit);
+        // Captures never render wider than 1320 pt or taller than this.
+        let tall = shots.map_or(0.0, |s| capture::tallest(Capture::Shots(s)));
+        let load = |(path, _): &(PathBuf, [u32; 2])| self.images.file_resized(path, [1320.0, tall], scale, SurfaceFit::Fit);
         self.shots = shots.map_or([None, None], |s| [s.before.as_ref().map(load), Some(load(&s.after))]);
+    }
+
+    fn captures(&self) -> Option<&'static data::Shots> {
+        self.pr().evidence.iter().find_map(|e| match e {
+            Evidence::Interface(Capture::Shots(s)) => Some(*s),
+            _ => None,
+        })
+    }
+
+    /// Decodes the captures at their own size, for looking up close. Fitted ones show until then.
+    fn load_sharp(&mut self) {
+        /// A side the decoder and every graphics card take, and 96 MB.
+        const SIDE: f32 = 8192.0;
+        const PIXELS: f32 = 24e6;
+        if self.sharp[1].is_some() {
+            return;
+        }
+        let Some(s) = self.captures() else { return };
+        let load = |(path, [w, h]): &(PathBuf, [u32; 2])| {
+            let (w, h) = ((*w).max(1) as f32, (*h).max(1) as f32);
+            let less = (SIDE / w.max(h)).min((PIXELS / (w * h)).sqrt()).min(1.0);
+            self.images.file_resized(path, [w * less, h * less], 1.0, SurfaceFit::Fit)
+        };
+        self.sharp = [s.before.as_ref().map(load), Some(load(&s.after))];
+    }
+
+    /// The capture on screen, if there is one to look closer at.
+    pub fn zoomable(&self) -> Option<Capture> {
+        match self.evidence() {
+            Evidence::Interface(c) if self.listed() && !self.broken(1) => Some(c),
+            _ => None,
+        }
+    }
+
+    /// How the capture on screen is laid out.
+    pub fn fit(&self, c: Capture) -> evidence::Fit {
+        evidence::Fit::new(c, self.room.get(), self.zoom, self.side_by_side && capture::has_before(c))
+    }
+
+    /// The next zoom in (1) or out (-1), if there is one.
+    pub fn next_zoom(&self, by: i32) -> Option<f32> {
+        let most = evidence::most_zoom(self.zoomable()?, self.room.get()[0]);
+        if by > 0 { ZOOMS.into_iter().find(|&z| z > self.zoom && z <= most) } else { ZOOMS.into_iter().rev().find(|&z| z < self.zoom) }
+    }
+
+    /// Looks closer (1), from further away (-1) or at the whole capture (0). Returns whether it could.
+    pub fn zoom(&mut self, by: i32) -> bool {
+        let Some(c) = self.zoomable() else { return false };
+        let to = if by == 0 { Some(1.0) } else { self.next_zoom(by) };
+        let Some(to) = to.filter(|&z| z != self.zoom) else { return false };
+        if self.zoom == 1.0 {
+            self.at = self.of_interest(c);
+            self.load_sharp();
+        }
+        self.zoom = to;
+        true
+    }
+
+    /// Where looking closer starts: the part pointed at if it is in view, or the middle of the view.
+    fn of_interest(&self, c: Capture) -> [f32; 2] {
+        let marks = capture::marks(c);
+        let m = marks.iter().enumerate().find(|(i, m)| marks.len() == 1 || self.spot == Some(*i) || m.spot == Spot::Finding(self.focus));
+        let (_, h) = capture::size(c);
+        let shown = self.fit(c).h;
+        m.map(|(_, m)| middle(c, m.rect)).filter(|at| (at[1] - self.seen.get()).abs() * shown <= 320.0 && h > 0.0).unwrap_or([0.5, self.seen.get()])
+    }
+
+    /// Moves the capture under its frame, by a part of what the frame shows.
+    pub fn pan(&mut self, by: [f32; 2]) {
+        let Some(c) = self.zoomable() else { return };
+        let f = self.fit(c);
+        self.at = f.held([self.at[0] + by[0] * f.vw / f.w, self.at[1] + by[1] * f.vh / f.h]);
+    }
+
+    /// Brings `rect` of the capture into its frame and out from under the "before" side.
+    fn uncover(&mut self, c: Capture, rect: [f32; 4]) {
+        if self.zoom > 1.0 {
+            self.at = self.fit(c).held(middle(c, rect));
+        }
+        let f = self.fit(c);
+        let x = (rect[0] / capture::size(c).0 * f.w - f.offset(self.at)[0]) / f.vw;
+        self.split = self.split.min((x - 0.04).max(0.0));
+    }
+
+    /// The open PR's capture, before (0) or after (1), could not be read.
+    pub fn broken(&self, side: usize) -> bool {
+        self.shots[side].as_ref().is_some_and(|i| i.error().is_some())
     }
 
     pub fn show(&mut self, tab: usize) {
         self.tab = tab;
         self.hover = None;
+        self.spot = None;
+        self.lit = None;
         self.split = 0.5;
+        (self.zoom, self.at, self.grab) = (1.0, [0.5, 0.5], None);
         if let Evidence::Interface(c @ Capture::Shots(_)) = self.evidence() {
             // Every change starts uncovered; dragging right brings the old page back over it.
             let first = capture::marks(c).iter().map(|m| m.rect[0]).fold(f32::MAX, f32::min);
@@ -394,8 +568,26 @@ impl App {
         if let Evidence::Interface(c) = self.evidence()
             && let Some(m) = capture::marks(c).iter().find(|m| m.spot == Spot::Finding(f))
         {
-            self.split = self.split.min((m.rect[0] / capture::size(c).0 - 0.04).max(0.0));
+            self.uncover(c, m.rect);
         }
+    }
+
+    /// Uncovers the next part that changed, on a PR without findings. Returns which one.
+    pub fn next_change(&mut self) -> Option<usize> {
+        let c = self.pr().evidence.iter().position(|e| matches!(e, Evidence::Interface(Capture::Shots(_))))?;
+        let Evidence::Interface(shots) = self.pr().evidence[c] else { return None };
+        let marks = capture::marks(shots);
+        if marks.is_empty() {
+            return None;
+        }
+        let last = self.spot;
+        if c != self.tab {
+            self.show(c);
+        }
+        let at = last.map_or(0, |i| (i + 1) % marks.len());
+        self.spot = Some(at);
+        self.uncover(shots, marks[at].rect);
+        Some(at)
     }
 
     pub fn step(&mut self, by: i32) {
@@ -420,18 +612,23 @@ impl App {
     /// Keeps the open PR if the list still has it, and opens the first one if not.
     pub fn settle_selection(&mut self) {
         let v = self.visible();
-        if !v.contains(&self.sel)
-            && let Some(&first) = v.first()
-        {
+        if v.contains(&self.sel) {
+            return;
+        }
+        if let Some(&first) = v.first() {
             self.open(first);
+        } else {
+            self.put_away();
+            self.confirming = false;
         }
     }
 
     fn leave_with(&mut self, to: Status, said: String) {
         let at = self.visible().iter().position(|&i| i == self.sel).unwrap_or(0);
         self.undo = Some((self.sel, self.status[self.sel], said));
+        (self.notice, self.notice_due, self.held) = (true, None, false);
         self.status[self.sel] = to;
-        self.composing = false;
+        self.put_away();
         self.confirming = false;
         // Whatever took its place in the list is next.
         let v = self.visible();
@@ -443,12 +640,12 @@ impl App {
     }
 
     pub fn merge(&mut self) {
-        if !matches!(self.status[self.sel], Status::New | Status::Decision | Status::Ready) {
+        if !self.listed() || !matches!(self.status[self.sel], Status::New | Status::Decision | Status::Ready) {
             return;
         }
         if self.status[self.sel] == Status::Decision && !self.confirming {
             self.confirming = true;
-            self.composing = false;
+            self.put_away();
             return;
         }
         if self.record(self.sel, Some((Verdict::Approved, Vec::new()))) {
@@ -458,13 +655,17 @@ impl App {
     }
 
     pub fn compose(&mut self, tx: &mut Tx) {
-        if !matches!(self.status[self.sel], Status::New | Status::Decision | Status::Ready) {
+        if !self.listed() || !matches!(self.status[self.sel], Status::New | Status::Decision | Status::Ready) {
             return;
         }
-        self.composing = true;
-        self.confirming = false;
-        self.include = vec![true; self.pr().findings.len()];
-        self.note = TextEdit::new("");
+        if !self.composing {
+            self.composing = true;
+            self.confirming = false;
+            let (include, note) = self.drafts.remove(&self.sel).unwrap_or_default();
+            let n = self.pr().findings.len();
+            self.include = if include.len() == n { include } else { vec![true; n] };
+            self.note = TextEdit::new(note);
+        }
         tx.focus_when_shown_in("note", "input", true);
     }
 
@@ -523,6 +724,18 @@ impl App {
     }
 }
 
+/// The middle of a part of the capture, 0 to 1 each way.
+fn middle(c: Capture, [x, y, w, h]: [f32; 4]) -> [f32; 2] {
+    let (cw, ch) = capture::size(c);
+    [((x + w / 2.0) / cw).clamp(0.0, 1.0), ((y + h / 2.0) / ch).clamp(0.0, 1.0)]
+}
+
+/// Full page captures pass the 8192 pixels a side the decoder takes by default. They are read row by
+/// row into the size they are shown at, so the memory they end up taking is the same.
+fn image_limits() -> ImageLimits {
+    ImageLimits::default().with_gpu_only(true).with_max_source_side(32_768).with_max_source_pixels(1 << 28)
+}
+
 fn diff_of(p: &Pr) -> DiffState {
     let files = p
         .code
@@ -548,17 +761,50 @@ pub fn group_label(st: Status) -> &'static str {
 
 fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.key == Key::Escape {
-        let had = s.composing || s.confirming || s.undo.is_some() || s.problem.is_some();
-        s.problem = None;
+        let notice = s.notice && s.undo.is_some();
+        let had = s.composing || s.confirming || notice || s.problem.is_some();
+        let had = had || s.news.is_some();
+        view::leave_toast(s, tx);
+        (s.problem, s.news) = (None, None);
         if s.composing || s.confirming {
             view::cancel(s, tx);
         } else {
-            s.undo = None;
+            s.notice = false;
         }
         return had;
     }
-    if tx.text_focused() {
+    if s.composing && ev.key == Key::Enter && ev.mods.cmd {
+        view::send_it(s, tx);
+        return true;
+    }
+    if tx.text_focused() || ev.is_command_chord() || ev.mods.logo {
         return false;
+    }
+    if let Key::Text(k) = &ev.key {
+        // Option on macOS and AltGr elsewhere type text, so they are not command chords. They are
+        // needed for "[" on some keyboards, but a letter with them is not one of the shortcuts.
+        if ev.mods.alt && k.chars().all(char::is_alphanumeric) {
+            return false;
+        }
+        let k = k.to_lowercase();
+        // One press, one answer: holding a key down must not decide the PRs that follow. And a
+        // stray letter must not decide while a request is being written.
+        if tx.key_repeat() && !matches!(k.as_str(), "j" | "k" | "+" | "=" | "-") || s.composing && matches!(k.as_str(), "a" | "m" | "z") {
+            return true;
+        }
+    }
+    if ev.mods.shift && s.zoom > 1.0 {
+        let by = match ev.key {
+            Key::Left => [-0.2, 0.0],
+            Key::Right => [0.2, 0.0],
+            Key::Up => [0.0, -0.2],
+            Key::Down => [0.0, 0.2],
+            _ => [0.0, 0.0],
+        };
+        if by != [0.0, 0.0] {
+            view::pan(s, by, tx);
+            return true;
+        }
     }
     tx.motion(motion::SNAPPY);
     match &ev.key {
@@ -569,6 +815,9 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             "k" => view::walk(s, -1, tx),
             "b" => s.flip(),
             "s" => s.side_by_side = !s.side_by_side,
+            "+" | "=" => view::zoom(s, 1, tx),
+            "-" => view::zoom(s, -1, tx),
+            "0" => view::zoom(s, 0, tx),
             "a" if s.status[s.sel] == Status::New => view::merge(s, tx),
             "m" if s.status[s.sel] != Status::New => view::merge(s, tx),
             "r" => view::compose(s, tx),
@@ -576,8 +825,10 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             "[" => view::toggle_sidebar(s, tx),
             "n" => {
                 let n = s.pr().findings.len();
-                if n > 0 {
+                if n > 0 && s.listed() {
                     view::point(s, (s.focus + 1) % n, tx);
+                } else if n == 0 {
+                    view::next_change(s, tx);
                 }
             }
             d @ ("1" | "2" | "3") => {
@@ -595,7 +846,9 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// Starts watching the shared folder off the UI thread so frame 1 does no disk I/O.
 fn setup(s: &mut App, wake: Waker) {
-    s.images = ImageCache::new(wake.clone()).with_default_limits(ImageLimits::default().with_gpu_only(true));
+    s.images = ImageCache::new(wake.clone()).with_default_limits(image_limits());
+    s.prefs = Some(s.root.clone());
+    s.dark = inbox::theme(&s.root).or(s.dark);
     let (tx, rx) = channel();
     s.arrivals = Some(rx);
     inbox::watch(s.root.clone(), move |v| {
@@ -605,20 +858,65 @@ fn setup(s: &mut App, wake: Waker) {
     });
 }
 
-fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
+fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     let late = s.shots_wait && s.scale.get() > 0.0;
     if late {
         s.load_shots();
     }
-    let changed = take_in(s, tx);
+    let arrived = take_arrivals(s, tx);
     if s.shots_wait {
-        tx.wake_after(std::time::Duration::ZERO);
+        tx.wake_after(Duration::ZERO);
     }
-    late || changed
+    let closed = close_notice(s, clock, tx);
+    // Last, so a story that just came in is counted.
+    let aged = refresh_ages(s, tx);
+    late || arrived || closed || aged
+}
+
+/// Takes the notice with Undo away once it has been up long enough, unless it is in use.
+fn close_notice(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
+    if !s.notice {
+        return false;
+    }
+    if s.undo.is_none() {
+        s.notice = false;
+        return false;
+    }
+    let due = *s.notice_due.get_or_insert(clock + NOTICE);
+    if clock < due {
+        tx.wake_at_key(NOTICE_WAKE, due);
+        return false;
+    }
+    if s.held || tx.focus_within("toast") {
+        s.notice_due = Some(clock + NOTICE_AGAIN);
+        tx.wake_at_key(NOTICE_WAKE, clock + NOTICE_AGAIN);
+        return false;
+    }
+    s.notice = false;
+    tx.animated();
+    true
+}
+
+/// Draws the ages again when one of them reads differently, and sleeps until the next one does.
+fn refresh_ages(s: &mut App, tx: &mut Tx) -> bool {
+    let now = inbox::now();
+    if now < s.age_due {
+        return false;
+    }
+    let first = s.age_due == 0;
+    let next = s.stories.iter().filter(|p| p.revision > 0).map(|p| data::next_age(now.saturating_sub(p.added))).min();
+    let Some(next) = next else {
+        s.age_due = u64::MAX;
+        tx.cancel_wake(AGE_WAKE);
+        return false;
+    };
+    s.age_due = now + next.max(AGE_REST);
+    tx.wake_at_wall_time_key(AGE_WAKE, UNIX_EPOCH + Duration::from_secs(s.age_due));
+    !first
 }
 
 /// What the watcher found since the last frame.
-fn take_in(s: &mut App, tx: &mut Tx) -> bool {
+fn take_arrivals(s: &mut App, tx: &mut Tx) -> bool {
     let Some(v) = s.arrivals.as_ref().and_then(|r| r.try_iter().last()) else { return false };
     // Only what was already waiting at launch opens by itself. Later arrivals wait in the list.
     let fresh = !std::mem::replace(&mut s.loaded, true) && s.stories.is_empty();
@@ -678,7 +976,32 @@ fn main() {
                 story(s, 2);
                 s.show(1);
             }),
+            ("story-1-speed", |s| {
+                story(s, 0);
+                s.show(1);
+            }),
+            ("empty-view", |s| {
+                s.repo = Some("harbor-web");
+                s.set_filter(Filter::Only(Status::New));
+            }),
             ("sides", |s| s.side_by_side = true),
+            ("zoom", |s| {
+                s.zoom(1);
+                s.zoom(1);
+            }),
+            ("zoom-sides", |s| {
+                s.side_by_side = true;
+                s.zoom(1);
+                s.zoom(1);
+            }),
+            ("story-1-zoom", |s| {
+                story(s, 0);
+                s.zoom(1);
+                s.zoom(1);
+                for i in s.sharp.iter().flatten() {
+                    let _ = i.wait();
+                }
+            }),
             ("code", |s| s.show(1)),
             ("sessions", |s| s.open(1)),
             ("webhooks", |s| s.open(2)),
