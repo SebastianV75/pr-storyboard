@@ -105,12 +105,14 @@ describe("look", { concurrency: 4 }, () => {
   test("a click during a change goes on to the last sample chosen", () =>
     visit({}, async (page) => {
       await show(page);
+      // Slow enough that a busy machine still finds the fade under way.
+      await page.addStyleTag({ content: ":root { --time-state: 3s }" });
       await button(page, "Date picker").click();
-      await page.waitForTimeout(60);
+      await page.waitForTimeout(300);
       const halfway = await page.locator('#look [data-line-clip] [data-sample="picker"]').evaluate((e) => Number(getComputedStyle(e).opacity));
       assert.ok(halfway > 0 && halfway < 1, `it fades: ${halfway}`);
       await button(page, "CSV export").click();
-      await page.waitForTimeout(400);
+      await page.waitForTimeout(3600);
       assert.deepEqual(await seen(page), ["invoices"]);
       assert.deepEqual(await said(page), [sentences["CSV export"]]);
     }));
