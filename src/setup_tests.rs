@@ -324,8 +324,9 @@ fn a_file_that_cannot_be_read_does_not_stop_the_undo_of_another() {
     r.set("AGENTS.md", "One\n");
     symlink("nowhere", r.0.join("CLAUDE.md")).unwrap();
     r.yes("");
+    assert!(r.run("--undo", Some(false)).1.contains("\n\nLeft alone: CLAUDE.md"), "it says so before asking");
     let said = r.yes("--undo");
-    assert!(said.starts_with("Disconnected. Changed AGENTS.md.") && said.contains("Not looked at: CLAUDE.md"), "{said}");
+    assert!(said.starts_with("Disconnected. Changed AGENTS.md.") && said.contains("Left alone: CLAUDE.md"), "{said}");
     assert_eq!(r.get("AGENTS.md"), "One\n");
     assert!(r.run("--undo --file CLAUDE.md", Some(true)).0.is_err());
     assert!(r.run("--undo", Some(true)).0.unwrap_err().contains("isn't there"), "it can't say there is nothing left");

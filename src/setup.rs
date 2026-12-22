@@ -63,7 +63,7 @@ pub fn run(args: &[String], at: &Path, ask: &mut dyn FnMut(&str) -> Option<bool>
     if asked.undo && changes.is_empty() && !skipped.is_empty() {
         return Err(skipped.join("\ntwoup: "));
     }
-    let skipped: String = skipped.iter().map(|e| format!("\nNot looked at: {e}.")).collect();
+    let skipped: String = skipped.iter().map(|e| format!("\nLeft alone: {e}.")).collect();
     if changes.is_empty() {
         let names = |put| files.iter().filter(|f| f.1 == put).map(|f| plain(&f.0)).collect::<Vec<_>>();
         return Ok((0, if asked.undo {
@@ -73,7 +73,7 @@ pub fn run(args: &[String], at: &Path, ask: &mut dyn FnMut(&str) -> Option<bool>
             format!("Already connected: {} in {place} is up to date.", names(true).join(" and "))
         } + &skipped));
     }
-    let shown = changes.iter().map(|c| show(&root, c)).collect::<Vec<_>>().join("\n\n");
+    let shown = changes.iter().map(|c| show(&root, c)).collect::<Vec<_>>().join("\n\n") + &skipped.replacen('\n', "\n\n", 1);
     if asked.yes {
         ask(&shown);
     } else {
