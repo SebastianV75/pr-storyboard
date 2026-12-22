@@ -7,7 +7,7 @@ name: CI
 
 on:
   pull_request:
-    paths-ignore: &docs ["**.md", "docs/**", "index.html"]
+    paths-ignore: &docs ["**.md", "docs/**", "evals/**", "index.html", "LICENSE", ".github/ISSUE_TEMPLATE/**"]
   push:
     branches: [main]
     paths-ignore: *docs
@@ -25,9 +25,10 @@ defaults:
   run:
     shell: bash
 
-# About the cache: GitHub keeps what a pull request saves out of reach of main, so main and the
-# releases only ever read what main saved. Pull requests read main's cache, and only save their
-# own when main has none for their Cargo.lock.
+# About the cache: only main saves it, and pull requests just read it. So nothing compiled by a
+# pull request can reach a release, and their copies don't push main's out of the 10 GB limit.
+# Its key covers every installed toolchain, so the runner's own is removed: otherwise each runner
+# image update would throw the cache away.
 jobs:
   test:
     name: Test (${{ matrix.name }})
@@ -46,10 +47,14 @@ jobs:
           persist-credentials: false
 
       - name: Install the pinned Rust toolchain
-        run: rustup toolchain install --profile minimal
+        run: |
+          rustup toolchain install --profile minimal
+          rustup toolchain list | awk '!/active/ { print $1 }' | xargs -r rustup toolchain uninstall
 
       - name: Cache dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Test
         run: cargo test --locked --profile ci
@@ -71,10 +76,14 @@ jobs:
           persist-credentials: false
 
       - name: Install the pinned Rust toolchain
-        run: rustup toolchain install --profile minimal
+        run: |
+          rustup toolchain install --profile minimal
+          rustup toolchain list | awk '!/active/ { print $1 }' | xargs -r rustup toolchain uninstall
 
       - name: Cache dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build and package
         run: scripts/package.sh
