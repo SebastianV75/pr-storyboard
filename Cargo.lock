@@ -80,16 +80,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
-name = "pr-storyboard"
-version = "0.1.0"
-dependencies = [
- "rune",
- "rune-kit",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "proc-macro2"
 version = "1.0.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -922,6 +912,16 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
+]
+
+[[package]]
+name = "twoup"
+version = "0.1.0"
+dependencies = [
+ "rune",
+ "rune-kit",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

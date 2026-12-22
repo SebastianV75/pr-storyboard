@@ -43,7 +43,7 @@ pub fn capture(from: &str, to: &Path, size: [u32; 2]) -> Result<f32, String> {
         let p = fs::canonicalize(from).map_err(|e| format!("can't read {from}: {e}"))?;
         format!("file://{}", p.display().to_string().replace('%', "%25").replace('#', "%23").replace('?', "%3F"))
     };
-    let profile = env::temp_dir().join(format!("pr-storyboard-{}-{}", std::process::id(), to.file_name().unwrap_or_default().display()));
+    let profile = env::temp_dir().join(format!("twoup-{}-{}", std::process::id(), to.file_name().unwrap_or_default().display()));
     let args = [
         "--headless".into(),
         "--hide-scrollbars".into(),
@@ -58,7 +58,7 @@ pub fn capture(from: &str, to: &Path, size: [u32; 2]) -> Result<f32, String> {
         format!("--screenshot={}", to.display()),
         url,
     ];
-    let set = env::var("PR_STORYBOARD_BROWSER").ok();
+    let set = env::var("TWOUP_BROWSER").ok();
     let mut child = None;
     for b in set.iter().map(String::as_str).chain(BROWSERS.iter().copied()) {
         if let Ok(c) = Command::new(b).args(&args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
@@ -66,7 +66,7 @@ pub fn capture(from: &str, to: &Path, size: [u32; 2]) -> Result<f32, String> {
             break;
         }
     }
-    let mut child = child.ok_or("no Chromium-based browser found; install one, set PR_STORYBOARD_BROWSER, or pass a PNG")?;
+    let mut child = child.ok_or("no Chromium-based browser found; install one, set TWOUP_BROWSER, or pass a PNG")?;
     let start = Instant::now();
     let done = loop {
         match child.try_wait() {

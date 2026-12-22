@@ -104,8 +104,8 @@ jobs:
       - name: Verify the files
         working-directory: dist
         run: |
-          sha256sum -c "pr-storyboard-$VERSION-linux-x86_64.tar.gz.sha256" \
-            "pr-storyboard-$VERSION-macos-universal.dmg.sha256"
+          sha256sum -c "twoup-$VERSION-linux-x86_64.tar.gz.sha256" \
+            "twoup-$VERSION-macos-universal.dmg.sha256"
           files=(*)
           [[ ${#files[@]} -eq 4 ]]
 
@@ -121,6 +121,6 @@ jobs:
           # half-uploaded release is never visible.
           gh release create "v$VERSION" dist/* \
             --target "$GITHUB_SHA" \
-            --title "PR Storyboard $VERSION" \
+            --title "Twoup $VERSION" \
             --latest \
             "${notes[@]}"

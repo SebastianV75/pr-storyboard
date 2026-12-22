@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 # Builds the release download for the system it runs on, in dist/, with its checksum:
 #
-#   Linux   pr-storyboard-<version>-linux-x86_64.tar.gz   (binary and install.sh)
-#   macOS   pr-storyboard-<version>-macos-universal.dmg   (app for Apple silicon and Intel)
+#   Linux   twoup-<version>-linux-x86_64.tar.gz   (binary, icon and install.sh)
+#   macOS   twoup-<version>-macos-universal.dmg   (app for Apple silicon and Intel)
 #
 # GitHub Actions runs this same script. Usage: scripts/package.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-bin=pr-storyboard
-app="PR Storyboard"
-bundle_id=dev.sebasval.pr-storyboard
+bin=twoup
+app="Twoup"
+bundle_id=dev.sebasval.twoup
 min_macos=13.0
 
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
@@ -23,7 +23,7 @@ Linux)
     name="$bin-$version-linux-$(uname -m)"
     cargo build --release --locked
     mkdir "$stage/$name"
-    cp "target/release/$bin" scripts/install.sh "$stage/$name/"
+    cp "target/release/$bin" scripts/install.sh assets/icon/twoup.svg "$stage/$name/"
     "$stage/$name/$bin" help > /dev/null
     file="$name.tar.gz"
     tar -C "$stage" -czf "dist/$file" "$name"
@@ -40,7 +40,14 @@ Darwin)
     done
 
     contents="$stage/dmg/$app.app/Contents"
-    mkdir -p "$contents/MacOS"
+    mkdir -p "$contents/MacOS" "$contents/Resources"
+    iconset="$stage/$bin.iconset"
+    mkdir "$iconset"
+    for size in 16 32 128 256 512; do
+        sips -z $size $size assets/icon/twoup.png --out "$iconset/icon_${size}x${size}.png" > /dev/null
+        sips -z $((size * 2)) $((size * 2)) assets/icon/twoup.png --out "$iconset/icon_${size}x${size}@2x.png" > /dev/null
+    done
+    iconutil -c icns "$iconset" -o "$contents/Resources/$bin.icns"
     lipo -create "${slices[@]}" -output "$contents/MacOS/$bin"
     cat > "$contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -50,6 +57,7 @@ Darwin)
   <key>CFBundleDevelopmentRegion</key><string>en</string>
   <key>CFBundleDisplayName</key><string>$app</string>
   <key>CFBundleExecutable</key><string>$bin</string>
+  <key>CFBundleIconFile</key><string>$bin</string>
   <key>CFBundleIdentifier</key><string>$bundle_id</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleName</key><string>$app</string>

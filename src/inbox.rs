@@ -1,5 +1,5 @@
 //! The folder agents and the app share. Each PR is a folder with `story.json` and its captures,
-//! written by `pr-storyboard add`; the app answers in `decision.json`.
+//! written by `twoup add`; the app answers in `decision.json`.
 
 use crate::data::{Capture, Evidence, Mark, Metric, Perf, Pr, Shots, Spot};
 use serde::{Deserialize, Serialize};
@@ -72,11 +72,11 @@ pub struct Decision {
 
 pub fn root() -> PathBuf {
     let set = |k: &str| env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-    set("PR_STORYBOARD_DIR").unwrap_or_else(|| {
+    set("TWOUP_DIR").unwrap_or_else(|| {
         set("XDG_DATA_HOME")
             .or_else(|| env::home_dir().map(|h| h.join(".local/share")))
             .unwrap_or_else(env::temp_dir)
-            .join("pr-storyboard/inbox")
+            .join("twoup/inbox")
     })
 }
 

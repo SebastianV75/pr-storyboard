@@ -1,6 +1,6 @@
-# PR Storyboard — Anti-Noise Rubric & Eval Framework
+# Twoup — Anti-Noise Rubric & Eval Framework
 
-Triage rules, verdict rubric, evidence thresholds, and offline evaluation plan for **PR Storyboard**, a native Rust desktop app (Rune framework) that turns agent-generated pull requests into fast merge decisions.
+Triage rules, verdict rubric, evidence thresholds, and offline evaluation plan for **Twoup**, a native Rust desktop app (Rune framework) that turns agent-generated pull requests into fast merge decisions.
 
 Each PR storyboard presents four evidence views alongside the original request:
 1. **Interface** — before/after captures with marked regions.
