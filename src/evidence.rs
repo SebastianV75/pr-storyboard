@@ -7,7 +7,7 @@ use crate::data::{Capture, Mark, Perf, Spot};
 use crate::theme::*;
 use crate::ui::*;
 use rune::tok::motion;
-use rune::{Align, Color, Cursor, Drag, El, LineCap, Phase, Shape, Tx, canvas, col, el, row, text};
+use rune::{Align, Color, Cursor, Drag, El, LineCap, Phase, Shape, Tx, canvas, col, el, memo, row, text};
 
 /// A numbered pin: the same number names the finding in the list.
 pub fn pin(t: &Theme, n: usize, on: bool) -> El {
@@ -93,11 +93,27 @@ fn callout(s: &App, c: Capture, at: usize, m: &Mark, k: f32, labels: bool) -> Ve
 }
 
 fn shot(s: &App, c: Capture, after: bool, k: f32, labels: bool) -> El {
-    let mut e = capture::draw(&s.shots, c, after, k);
-    if after {
-        for (i, m) in capture::marks(c).iter().enumerate() {
-            e = e.children(callout(s, c, i, m, k, labels));
+    let base = match c {
+        // Real captures hold `Pixels` handles; never retain them in memo across PR switches.
+        Capture::Shots(_) => capture::draw(&s.shots, c, after, k),
+        _ => {
+            let tag = match c {
+                Capture::Invoices => 1u8,
+                Capture::DatePicker => 2,
+                Capture::Charts => 3,
+                Capture::Shots(_) => 0,
+            };
+            let id = if after { "shot-after" } else { "shot-before" };
+            memo(id, (tag, after, k.to_bits()), || capture::draw(&s.shots, c, after, k))
         }
+    };
+    if !after {
+        return base;
+    }
+    let (cw, ch) = capture::size(c);
+    let mut e = el().size(cw * k, ch * k).child(base);
+    for (i, m) in capture::marks(c).iter().enumerate() {
+        e = e.children(callout(s, c, i, m, k, labels));
     }
     e
 }
@@ -248,7 +264,7 @@ pub fn performance(s: &App, t: &Theme, p: &'static Perf, w: f32) -> El {
         .gap(14.0)
         .child(head)
         .children((p.xs.len() > 1).then(|| chart(s, t, p, w)))
-        .child(metrics(s, t, p, w))
+        .child(memo("perf-metrics", (t.dark, p.title, s.focus, w.to_bits()), || metrics(s, t, p, w)))
 }
 
 fn chart(s: &App, t: &Theme, p: &'static Perf, w: f32) -> El {

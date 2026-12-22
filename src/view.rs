@@ -34,7 +34,9 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let framed = row().grow(1.0).min_w(0.0).h_full().radius(10.0).border(1.0, t.line).child(panel);
     let mut body = row().w_full().h_full().fill(t.ground);
     if side {
-        body = body.child(sidebar(s, &t));
+        let side_fp = s.list_fingerprint();
+        let stories = s.stories.len();
+        body = body.child(memo("sidebar", (dark, side_fp, stories), || sidebar(s, &t)));
     }
     body.child(row().key("panel").grow(1.0).min_w(0.0).h_full().py(8.0).pr(8.0).pl(if side { 0.0 } else { 8.0 }).child(framed))
 }
@@ -240,23 +242,27 @@ fn detail(s: &App, t: &Theme, k: &Kit, w: f32) -> El {
             .child(toast(s, t).unwrap_or(el()));
     }
     let p = s.pr();
+    let pr_key = p.key();
+    let st = s.status[s.sel];
+    let age = p.age();
     let inner = (w - PAD * 2.0).min(1040.0);
+    let inner_bits = inner.to_bits();
     let mut page = col()
-        .key(format!("page-{}", p.key()))
+        .key(format!("page-{pr_key}"))
         .w(inner)
         .pt(26.0)
         .pb(if s.composing { 28.0 } else { 72.0 })
         .child(text(p.title).font(TITLE).color(t.text).wrap())
-        .child(meta(s, t).mt(8.0));
+        .child(memo("detail-meta", (t.dark, pr_key.as_str(), age.as_str()), || meta(s, t).mt(8.0)));
     if !p.prompt.is_empty() || !s.asked[s.sel].is_empty() {
-        page = page.child(ask(s, t).mt(18.0));
+        page = page.child(memo("detail-ask", (t.dark, pr_key.as_str(), st as u8, &s.asked[s.sel]), || ask(s, t).mt(18.0)));
     }
     if !p.findings.is_empty() {
-        page = page.child(findings(s, t).mt(18.0));
+        page = page.child(memo("detail-findings", (t.dark, pr_key.as_str(), s.focus), || findings(s, t).mt(18.0)));
     }
     page = page.child(evidence_panel(s, t, k, inner).mt(26.0));
     if !p.results.is_empty() {
-        page = page.child(results(t, s, inner).mt(32.0));
+        page = page.child(memo("detail-results", (t.dark, pr_key.as_str(), inner_bits), || results(t, s, inner).mt(32.0)));
     }
 
     let scroll = col()
