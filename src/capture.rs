@@ -12,9 +12,7 @@ pub const H: f32 = 420.0;
 pub fn size(c: Capture) -> (f32, f32) {
     let Capture::Shots(s) = c else { return (W, H) };
     // A page that grew is still shown whole.
-    let [w, h] = s.before.as_ref().map_or(s.after.1, |b| {
-        [b.1[0].max(s.after.1[0]), b.1[1].max(s.after.1[1])]
-    });
+    let [w, h] = s.before.as_ref().map_or(s.after.1, |b| [b.1[0].max(s.after.1[0]), b.1[1].max(s.after.1[1])]);
     (w.max(1) as f32, h.max(1) as f32)
 }
 
@@ -37,27 +35,11 @@ pub fn has_before(c: Capture) -> bool {
 pub fn marks(c: Capture) -> &'static [Mark] {
     match c {
         Capture::Invoices => &[
-            Mark {
-                spot: Spot::Finding(0),
-                rect: [532.0, 362.0, 320.0, 48.0],
-                label: "All 1,284 rows, not the 4 on screen",
-            },
-            Mark {
-                spot: Spot::Finding(1),
-                rect: [750.0, 22.0, 102.0, 34.0],
-                label: "Nobody asked for this",
-            },
+            Mark { spot: Spot::Finding(0), rect: [532.0, 362.0, 320.0, 48.0], label: "All 1,284 rows, not the 4 on screen" },
+            Mark { spot: Spot::Finding(1), rect: [750.0, 22.0, 102.0, 34.0], label: "Nobody asked for this" },
         ],
-        Capture::DatePicker => &[Mark {
-            spot: Spot::Fine,
-            rect: [300.0, 150.0, 280.0, 270.0],
-            label: "Now fits the screen",
-        }],
-        Capture::Charts => &[Mark {
-            spot: Spot::Finding(0),
-            rect: [540.0, 24.0, 312.0, 30.0],
-            label: "Different colors",
-        }],
+        Capture::DatePicker => &[Mark { spot: Spot::Fine, rect: [300.0, 150.0, 280.0, 270.0], label: "Now fits the screen" }],
+        Capture::Charts => &[Mark { spot: Spot::Finding(0), rect: [540.0, 24.0, 312.0, 30.0], label: "Different colors" }],
         Capture::Shots(s) => &s.marks,
     }
 }
@@ -78,115 +60,46 @@ impl Pen {
     }
     fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, c: u32) {
         let s = self.s;
-        self.put(
-            el().absolute(x * s, y * s)
-                .size(w * s, h * s)
-                .radius(r * s)
-                .fill(Color::srgb(c)),
-        );
+        self.put(el().absolute(x * s, y * s).size(w * s, h * s).radius(r * s).fill(Color::srgb(c)));
     }
     fn frame(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, c: u32) {
         let s = self.s;
-        self.put(
-            el().absolute(x * s, y * s)
-                .size(w * s, h * s)
-                .radius(r * s)
-                .border(1.0, Color::srgb(c)),
-        );
+        self.put(el().absolute(x * s, y * s).size(w * s, h * s).radius(r * s).border(1.0, Color::srgb(c)));
     }
     fn text(&mut self, x: f32, y: f32, t: &str, size: f32, weight: f32, c: u32) {
         let s = self.s;
         let st = TextStyle::new(size * s, weight).lh(size * 1.3 * s);
-        self.put(
-            text(t)
-                .font(st)
-                .color(Color::srgb(c))
-                .single_line()
-                .absolute(x * s, y * s),
-        );
+        self.put(text(t).font(st).color(Color::srgb(c)).single_line().absolute(x * s, y * s));
     }
     /// Text in a box `w` wide, aligned inside it.
     #[allow(clippy::too_many_arguments)]
-    fn text_in(
-        &mut self,
-        x: f32,
-        y: f32,
-        w: f32,
-        a: Align,
-        t: &str,
-        size: f32,
-        weight: f32,
-        c: u32,
-    ) {
+    fn text_in(&mut self, x: f32, y: f32, w: f32, a: Align, t: &str, size: f32, weight: f32, c: u32) {
         let s = self.s;
-        let st = TextStyle::new(size * s, weight)
-            .lh(size * 1.3 * s)
-            .features("\"tnum\" 1");
-        self.put(
-            text(t)
-                .font(st)
-                .color(Color::srgb(c))
-                .single_line()
-                .align(a)
-                .w(w * s)
-                .absolute(x * s, y * s),
-        );
+        let st = TextStyle::new(size * s, weight).lh(size * 1.3 * s).features("\"tnum\" 1");
+        self.put(text(t).font(st).color(Color::srgb(c)).single_line().align(a).w(w * s).absolute(x * s, y * s));
     }
     fn button(&mut self, x: f32, y: f32, w: f32, t: &str, primary: bool) {
         self.rect(x, y, w, 30.0, 6.0, if primary { BLUE } else { 0xffffff });
         if !primary {
             self.frame(x, y, w, 30.0, 6.0, 0xccd3d8);
         }
-        self.text_in(
-            x,
-            y + 7.0,
-            w,
-            Align::Center,
-            t,
-            12.5,
-            500.0,
-            if primary { 0xffffff } else { INK },
-        );
+        self.text_in(x, y + 7.0, w, Align::Center, t, 12.5, 500.0, if primary { 0xffffff } else { INK });
     }
 }
 
 /// `sharp` goes over `shots` once it is ready.
-pub fn draw(
-    shots: &[Option<Image>; 2],
-    sharp: &[Option<Image>; 2],
-    c: Capture,
-    after: bool,
-    s: f32,
-) -> El {
+pub fn draw(shots: &[Option<Image>; 2], sharp: &[Option<Image>; 2], c: Capture, after: bool, s: f32) -> El {
     if let Capture::Shots(p) = c {
         let (w, h) = size(c);
         let e = el().size(w * s, h * s).fill(Color::WHITE);
-        let side = if after {
-            Some(&p.after)
-        } else {
-            p.before.as_ref()
-        };
-        let (Some((_, [iw, ih])), Some(image)) = (side, &shots[after as usize]) else {
-            return e;
-        };
+        let side = if after { Some(&p.after) } else { p.before.as_ref() };
+        let (Some((_, [iw, ih])), Some(image)) = (side, &shots[after as usize]) else { return e };
         let (iw, ih) = (*iw as f32 * s, *ih as f32 * s);
         let layer = |i: &Image| el().absolute(0.0, 0.0).size(iw, ih).pixels(i.pixels());
-        return e.child(layer(image)).children(
-            sharp[after as usize]
-                .as_ref()
-                .filter(|i| i.is_ready() && i.error().is_none())
-                .map(layer),
-        );
+        return e.child(layer(image)).children(sharp[after as usize].as_ref().filter(|i| i.is_ready() && i.error().is_none()).map(layer));
     }
-    let ground = if matches!(c, Capture::DatePicker) {
-        0xdfe4e8
-    } else {
-        0xffffff
-    };
-    let mut p = Pen {
-        s,
-        out: el().size(W * s, H * s).fill(Color::srgb(ground)),
-    };
+    let ground = if matches!(c, Capture::DatePicker) { 0xdfe4e8 } else { 0xffffff };
+    let mut p = Pen { s, out: el().size(W * s, H * s).fill(Color::srgb(ground)) };
     match c {
         Capture::Invoices => invoices(&mut p, after),
         Capture::DatePicker => picker(&mut p, after),
@@ -207,24 +120,10 @@ fn invoices(p: &mut Pen, after: bool) {
         p.text_in(x, 75.0, w, Align::Center, t, 12.0, 500.0, BLUE);
     }
     p.text(266.0, 75.0, "4 of 1,284 invoices", 12.0, 400.0, MUTED);
-    for (x, t) in [
-        (28.0, "Number"),
-        (170.0, "Client"),
-        (468.0, "Issued"),
-        (600.0, "Status"),
-    ] {
+    for (x, t) in [(28.0, "Number"), (170.0, "Client"), (468.0, "Issued"), (600.0, "Status")] {
         p.text(x, 116.0, t, 11.5, 500.0, MUTED);
     }
-    p.text_in(
-        740.0,
-        116.0,
-        108.0,
-        Align::End,
-        "Amount",
-        11.5,
-        500.0,
-        MUTED,
-    );
+    p.text_in(740.0, 116.0, 108.0, Align::End, "Amount", 11.5, 500.0, MUTED);
     let rows = [
         ("INV-2041", "Northwind Trading", "Dec 18", "$1,240.00"),
         ("INV-2038", "Fabrikam", "Dec 12", "$860.00"),
@@ -246,16 +145,7 @@ fn invoices(p: &mut Pen, after: bool) {
         p.rect(536.0, 366.0, 312.0, 40.0, 8.0, 0xf3f5f7);
         p.frame(536.0, 366.0, 312.0, 40.0, 8.0, 0xdde2e6);
         p.text(550.0, 378.0, "invoices.csv", 13.0, 500.0, INK);
-        p.text_in(
-            640.0,
-            378.0,
-            194.0,
-            Align::End,
-            "1,284 rows, 212 kB",
-            13.0,
-            400.0,
-            MUTED,
-        );
+        p.text_in(640.0, 378.0, 194.0, Align::End, "1,284 rows, 212 kB", 13.0, 400.0, MUTED);
     }
 }
 
@@ -268,36 +158,17 @@ fn picker(p: &mut Pen, after: bool) {
     p.text(x + 20.0, y + 64.0, "Due date", 12.0, 500.0, MUTED);
     p.frame(x + 20.0, y + 84.0, w - 40.0, 36.0, 7.0, 0xc3cbd1);
     p.text(x + 32.0, y + 94.0, "Mar 17, 2027", 13.0, 400.0, INK);
-    let (cx, cell) = if after {
-        (x + 14.0, 36.0)
-    } else {
-        (x + 96.0, 40.0)
-    };
+    let (cx, cell) = if after { (x + 14.0, 36.0) } else { (x + 96.0, 40.0) };
     let cw = cell * 7.0 + 20.0;
     // Inside the phone's screen only, so what runs off its edge is cut.
     let s = p.s;
-    let mut screen = Pen {
-        s,
-        out: el()
-            .absolute(x * s, (y + 128.0) * s)
-            .size(w * s, (H - y - 128.0) * s)
-            .clip_soft(0.0),
-    };
+    let mut screen = Pen { s, out: el().absolute(x * s, (y + 128.0) * s).size(w * s, (H - y - 128.0) * s).clip_soft(0.0) };
     let ox = cx - x;
     screen.rect(ox, 2.0, cw, 262.0, 10.0, 0xffffff);
     screen.frame(ox, 2.0, cw, 262.0, 10.0, 0xc3cbd1);
     screen.text(ox + 16.0, 16.0, "March 2027", 13.5, 600.0, INK);
     for (i, d) in ["M", "T", "W", "T", "F", "S", "S"].iter().enumerate() {
-        screen.text_in(
-            ox + 10.0 + i as f32 * cell,
-            46.0,
-            cell,
-            Align::Center,
-            d,
-            11.0,
-            500.0,
-            MUTED,
-        );
+        screen.text_in(ox + 10.0 + i as f32 * cell, 46.0, cell, Align::Center, d, 11.0, 500.0, MUTED);
     }
     for d in 1..=31 {
         let (c, r) = ((d - 1) % 7, (d - 1) / 7);
@@ -305,27 +176,14 @@ fn picker(p: &mut Pen, after: bool) {
         if d == 17 {
             screen.rect(dx + cell / 2.0 - 15.0, dy, 30.0, 30.0, 15.0, BLUE);
         }
-        screen.text_in(
-            dx,
-            dy + 6.5,
-            cell,
-            Align::Center,
-            &d.to_string(),
-            13.0,
-            400.0,
-            if d == 17 { 0xffffff } else { INK },
-        );
+        screen.text_in(dx, dy + 6.5, cell, Align::Center, &d.to_string(), 13.0, 400.0, if d == 17 { 0xffffff } else { INK });
     }
     let e = std::mem::replace(&mut screen.out, el());
     p.put(e);
 }
 
 fn charts(p: &mut Pen, after: bool) {
-    let (a, b) = if after {
-        (0xd9722e, 0x7a4fc0)
-    } else {
-        (0x275d8c, 0x79b8d1)
-    };
+    let (a, b) = if after { (0xd9722e, 0x7a4fc0) } else { (0x275d8c, 0x79b8d1) };
     p.text(28.0, 24.0, "Revenue by plan", 19.0, 650.0, INK);
     for (x, c, t) in [(556.0, a, "Business"), (652.0, b, "Starter")] {
         p.rect(x, 33.0, 11.0, 11.0, 3.0, c);
@@ -335,40 +193,13 @@ fn charts(p: &mut Pen, after: bool) {
     for i in 0..5 {
         let y = 88.0 + i as f32 * 68.0;
         p.rect(66.0, y, 786.0, 1.0, 0.0, RULE);
-        p.text_in(
-            20.0,
-            y - 8.0,
-            36.0,
-            Align::End,
-            ["$80k", "$60k", "$40k", "$20k", "$0"][i],
-            11.0,
-            400.0,
-            MUTED,
-        );
+        p.text_in(20.0, y - 8.0, 36.0, Align::End, ["$80k", "$60k", "$40k", "$20k", "$0"][i], 11.0, 400.0, MUTED);
     }
-    let v = [
-        (92.0, 58.0),
-        (118.0, 66.0),
-        (109.0, 81.0),
-        (146.0, 88.0),
-        (172.0, 96.0),
-        (163.0, 120.0),
-        (205.0, 131.0),
-        (238.0, 142.0),
-    ];
+    let v = [(92.0, 58.0), (118.0, 66.0), (109.0, 81.0), (146.0, 88.0), (172.0, 96.0), (163.0, 120.0), (205.0, 131.0), (238.0, 142.0)];
     for (i, (h1, h2)) in v.iter().enumerate() {
         let x = 90.0 + i as f32 * 96.0;
         p.rect(x, 360.0 - h1, 30.0, *h1, 3.0, a);
         p.rect(x + 34.0, 360.0 - h2, 30.0, *h2, 3.0, b);
-        p.text_in(
-            x,
-            372.0,
-            64.0,
-            Align::Center,
-            ["May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][i],
-            11.5,
-            400.0,
-            MUTED,
-        );
+        p.text_in(x, 372.0, 64.0, Align::Center, ["May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][i], 11.5, 400.0, MUTED);
     }
 }

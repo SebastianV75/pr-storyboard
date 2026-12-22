@@ -84,11 +84,7 @@ pub fn theme(dark: bool) -> Theme {
 /// The kit's tokens on our surfaces, for the diff view and the text field.
 pub fn kit(dark: bool) -> Kit {
     let t = theme(dark);
-    let mut k = Kit::from_palette(PaletteSeed {
-        bg: t.raised,
-        fg: t.text,
-        accent: t.text_2,
-    });
+    let mut k = Kit::from_palette(PaletteSeed { bg: t.raised, fg: t.text, accent: t.text_2 });
     k.c.bg_base = t.raised;
     k.c.layer_01 = t.raised;
     k.c.border_weak = t.line;
@@ -97,14 +93,8 @@ pub fn kit(dark: bool) -> Kit {
 
 const NUM: &str = "\"tnum\" 1, \"cv11\" 1";
 const SANS: &str = "\"cv11\" 1";
-pub const TITLE: TextStyle = TextStyle::new(22.0, 600.0)
-    .lh(28.0)
-    .tracking(-0.35)
-    .features(SANS);
-pub const LEAD: TextStyle = TextStyle::new(14.5, 400.0)
-    .lh(22.0)
-    .tracking(-0.08)
-    .features(SANS);
+pub const TITLE: TextStyle = TextStyle::new(22.0, 600.0).lh(28.0).tracking(-0.35).features(SANS);
+pub const LEAD: TextStyle = TextStyle::new(14.5, 400.0).lh(22.0).tracking(-0.08).features(SANS);
 pub const BODY: TextStyle = TextStyle::new(13.0, 400.0).lh(19.0).features(SANS);
 pub const MEDIUM: TextStyle = TextStyle::new(13.0, 500.0).lh(19.0).features(SANS);
 pub const SMALL: TextStyle = TextStyle::new(12.0, 400.0).lh(16.0).features(NUM);

@@ -138,11 +138,7 @@ pub struct Pr {
 impl Pr {
     /// Unique across repositories.
     pub fn key(&self) -> String {
-        if self.added.is_some() {
-            format!("{}-{}", self.repo, self.id)
-        } else {
-            self.id.to_string()
-        }
+        if self.added.is_some() { format!("{}-{}", self.repo, self.id) } else { self.id.to_string() }
     }
 
     /// Different for every PR and every revision of it, so nothing drawn for one is reused for
@@ -152,9 +148,7 @@ impl Pr {
     }
 
     pub fn age(&self) -> String {
-        let Some(added) = self.added else {
-            return self.age.into();
-        };
+        let Some(added) = self.added else { return self.age.into() };
         match crate::inbox::now().saturating_sub(added) / 60 {
             0 => "now".into(),
             m @ 1..60 => format!("{m}m"),
@@ -202,30 +196,10 @@ pub const PRS: &[Pr] = &[
             },
         ],
         results: &[
-            (
-                Met::Yes,
-                "Export invoices as CSV",
-                "Button added to the invoices toolbar",
-                "invoices/Toolbar.tsx",
-            ),
-            (
-                Met::No,
-                "Respect the active filters",
-                "Exports all 1,284 invoices instead of the 4 shown",
-                "api/invoices/export.ts",
-            ),
-            (
-                Met::Yes,
-                "Billing role only",
-                "Hidden in the page and rejected by the server",
-                "api/invoices/export.ts",
-            ),
-            (
-                Met::Extra,
-                "Not requested",
-                "PDF export button",
-                "invoices/Toolbar.tsx",
-            ),
+            (Met::Yes, "Export invoices as CSV", "Button added to the invoices toolbar", "invoices/Toolbar.tsx"),
+            (Met::No, "Respect the active filters", "Exports all 1,284 invoices instead of the 4 shown", "api/invoices/export.ts"),
+            (Met::Yes, "Billing role only", "Hidden in the page and rejected by the server", "api/invoices/export.ts"),
+            (Met::Extra, "Not requested", "PDF export button", "invoices/Toolbar.tsx"),
         ],
         checks: &[("CI", "passed", true), ("E2E", "14 of 14", true)],
         undo: "Safe to revert. No data changes.",
@@ -297,10 +271,7 @@ export async function exportInvoices(req: Request) {
         age: "34m",
         added: None,
         title: "Move sessions to Redis",
-        prompt: &[(
-            "Store sessions in Redis so the API stops querying Postgres on every request.",
-            true,
-        )],
+        prompt: &[("Store sessions in Redis so the API stops querying Postgres on every request.", true)],
         findings: &[
             Finding {
                 title: "Deploying this signs out every user",
@@ -316,24 +287,9 @@ export async function exportInvoices(req: Request) {
             },
         ],
         results: &[
-            (
-                Met::Yes,
-                "Store sessions in Redis",
-                "New sessions are written with a 30-day expiry",
-                "src/session/store.ts",
-            ),
-            (
-                Met::Yes,
-                "No Postgres query per request",
-                "The session check reads only from Redis",
-                "src/session/store.ts",
-            ),
-            (
-                Met::Extra,
-                "Not requested",
-                "A migration that deletes the old table",
-                "migrations/0047_sessions.sql",
-            ),
+            (Met::Yes, "Store sessions in Redis", "New sessions are written with a 30-day expiry", "src/session/store.ts"),
+            (Met::Yes, "No Postgres query per request", "The session check reads only from Redis", "src/session/store.ts"),
+            (Met::Extra, "Not requested", "A migration that deletes the old table", "migrations/0047_sessions.sql"),
         ],
         checks: &[("CI", "passed", true), ("E2E", "31 of 31", true)],
         undo: "Reverting does not bring the dropped table back.",
@@ -371,10 +327,7 @@ export async function getSession(id: string) {
         added: None,
         title: "Retry failed webhooks",
         prompt: &[
-            (
-                "Retry failed webhooks up to 5 times with increasing delays. ",
-                true,
-            ),
+            ("Retry failed webhooks up to 5 times with increasing delays. ", true),
             ("Never deliver the same event twice.", false),
         ],
         findings: &[Finding {
@@ -384,24 +337,9 @@ export async function getSession(id: string) {
             evidence: 0,
         }],
         results: &[
-            (
-                Met::Yes,
-                "Retry up to 5 times",
-                "Stops after 5 attempts and marks the event failed",
-                "src/webhooks/send.ts",
-            ),
-            (
-                Met::Yes,
-                "Increasing delays",
-                "30 s, 2 min, 10 min, 1 h, 6 h",
-                "src/webhooks/send.ts",
-            ),
-            (
-                Met::No,
-                "Never deliver twice",
-                "A timeout counts as a failure, even if the receiver accepted",
-                "src/webhooks/send.ts",
-            ),
+            (Met::Yes, "Retry up to 5 times", "Stops after 5 attempts and marks the event failed", "src/webhooks/send.ts"),
+            (Met::Yes, "Increasing delays", "30 s, 2 min, 10 min, 1 h, 6 h", "src/webhooks/send.ts"),
+            (Met::No, "Never deliver twice", "A timeout counts as a failure, even if the receiver accepted", "src/webhooks/send.ts"),
         ],
         checks: &[("CI", "passed", true), ("E2E", "8 of 9", false)],
         undo: "Safe to revert. The new column can stay.",
@@ -441,10 +379,7 @@ export async function send(event: Event, url: string, attempt = 0) {
         age: "2h",
         added: None,
         title: "Rewrite the empty projects page",
-        prompt: &[(
-            "The empty projects page is a dead end. Explain what a project is and add a button to create one.",
-            true,
-        )],
+        prompt: &[("The empty projects page is a dead end. Explain what a project is and add a button to create one.", true)],
         findings: &[Finding {
             title: "It changes a page but shows no captures",
             place: "projects/Empty.tsx",
@@ -452,18 +387,8 @@ export async function send(event: Event, url: string, attempt = 0) {
             evidence: 0,
         }],
         results: &[
-            (
-                Met::Yes,
-                "Explain what a project is",
-                "One sentence under the heading",
-                "projects/Empty.tsx",
-            ),
-            (
-                Met::Yes,
-                "Button to create one",
-                "Opens the existing form",
-                "projects/Empty.tsx",
-            ),
+            (Met::Yes, "Explain what a project is", "One sentence under the heading", "projects/Empty.tsx"),
+            (Met::Yes, "Button to create one", "Opens the existing form", "projects/Empty.tsx"),
         ],
         checks: &[("CI", "passed", true), ("E2E", "14 of 14", true)],
         undo: "Safe to revert.",
@@ -497,24 +422,11 @@ export async function send(event: Event, url: string, attempt = 0) {
         age: "3h",
         added: None,
         title: "Speed up the invoice list",
-        prompt: &[(
-            "The invoice list is slow for big accounts. Make it faster without changing the response.",
-            true,
-        )],
+        prompt: &[("The invoice list is slow for big accounts. Make it faster without changing the response.", true)],
         findings: &[],
         results: &[
-            (
-                Met::Yes,
-                "Faster for big accounts",
-                "A new index covers the account and date lookup",
-                "migrations/0048_invoice_index.sql",
-            ),
-            (
-                Met::Yes,
-                "Same response",
-                "Matches the recorded response exactly",
-                "test/invoices.snapshot.ts",
-            ),
+            (Met::Yes, "Faster for big accounts", "A new index covers the account and date lookup", "migrations/0048_invoice_index.sql"),
+            (Met::Yes, "Same response", "Matches the recorded response exactly", "test/invoices.snapshot.ts"),
         ],
         checks: &[("CI", "passed", true), ("E2E", "31 of 31", true)],
         undo: "Safe to revert. The index can be dropped at any time.",
@@ -538,17 +450,9 @@ export async function send(event: Event, url: string, attempt = 0) {
         age: "26m",
         added: None,
         title: "Fix date picker cut off on phones",
-        prompt: &[(
-            "On phones the date picker goes off the right edge. Make it fit.",
-            true,
-        )],
+        prompt: &[("On phones the date picker goes off the right edge. Make it fit.", true)],
         findings: &[],
-        results: &[(
-            Met::Yes,
-            "Date picker fits on phones",
-            "Fits every width from 320 px up",
-            "ui/DatePicker.tsx",
-        )],
+        results: &[(Met::Yes, "Date picker fits on phones", "Fits every width from 320 px up", "ui/DatePicker.tsx")],
         checks: &[("CI", "passed", true), ("E2E", "14 of 14", true)],
         undo: "Safe to revert.",
         evidence: &[Evidence::Interface(Capture::DatePicker), Evidence::Code],
@@ -598,26 +502,12 @@ export async function send(event: Event, url: string, attempt = 0) {
             },
         ],
         results: &[
-            (
-                Met::Yes,
-                "Upgrade to v5",
-                "All 6 charts run on v5",
-                "package.json",
-            ),
-            (
-                Met::No,
-                "Charts look the same",
-                "Series use the new library defaults",
-                "charts/theme.ts",
-            ),
+            (Met::Yes, "Upgrade to v5", "All 6 charts run on v5", "package.json"),
+            (Met::No, "Charts look the same", "Series use the new library defaults", "charts/theme.ts"),
         ],
         checks: &[("CI", "passed", true), ("E2E", "14 of 14", true)],
         undo: "Safe to revert.",
-        evidence: &[
-            Evidence::Interface(Capture::Charts),
-            Evidence::Performance(&CHARTS),
-            Evidence::Code,
-        ],
+        evidence: &[Evidence::Interface(Capture::Charts), Evidence::Performance(&CHARTS), Evidence::Code],
         code: &[(
             "charts/theme.ts",
             "export const theme = {
@@ -649,38 +539,10 @@ pub const INVOICES: Perf = Perf {
     budget: Some(200.0),
     source: "p95 in CI, 200 requests per size",
     metrics: &[
-        Metric {
-            name: "Typical request",
-            before: 410.0,
-            after: 52.0,
-            unit: "ms",
-            finding: None,
-            up: false,
-        },
-        Metric {
-            name: "Slowest 5%",
-            before: 840.0,
-            after: 95.0,
-            unit: "ms",
-            finding: None,
-            up: false,
-        },
-        Metric {
-            name: "Rows read per request",
-            before: 50_000.0,
-            after: 50.0,
-            unit: "",
-            finding: None,
-            up: false,
-        },
-        Metric {
-            name: "Saving an invoice",
-            before: 4.1,
-            after: 4.6,
-            unit: "ms",
-            finding: None,
-            up: false,
-        },
+        Metric { name: "Typical request", before: 410.0, after: 52.0, unit: "ms", finding: None, up: false },
+        Metric { name: "Slowest 5%", before: 840.0, after: 95.0, unit: "ms", finding: None, up: false },
+        Metric { name: "Rows read per request", before: 50_000.0, after: 50.0, unit: "", finding: None, up: false },
+        Metric { name: "Saving an invoice", before: 4.1, after: 4.6, unit: "ms", finding: None, up: false },
     ],
 };
 
@@ -695,30 +557,9 @@ pub const SESSIONS: Perf = Perf {
     budget: None,
     source: "p95 in staging, 60 s per step",
     metrics: &[
-        Metric {
-            name: "Session check, slowest 5%",
-            before: 71.0,
-            after: 4.0,
-            unit: "ms",
-            finding: None,
-            up: false,
-        },
-        Metric {
-            name: "Postgres queries per request",
-            before: 1.0,
-            after: 0.0,
-            unit: "",
-            finding: None,
-            up: false,
-        },
-        Metric {
-            name: "People still signed in after deploy",
-            before: 12_480.0,
-            after: 0.0,
-            unit: "",
-            finding: Some(0),
-            up: false,
-        },
+        Metric { name: "Session check, slowest 5%", before: 71.0, after: 4.0, unit: "ms", finding: None, up: false },
+        Metric { name: "Postgres queries per request", before: 1.0, after: 0.0, unit: "", finding: None, up: false },
+        Metric { name: "People still signed in after deploy", before: 12_480.0, after: 0.0, unit: "", finding: Some(0), up: false },
     ],
 };
 
@@ -733,29 +574,8 @@ pub const CHARTS: Perf = Perf {
     budget: None,
     source: "median of 30 runs in CI",
     metrics: &[
-        Metric {
-            name: "Draw 10k points",
-            before: 171.0,
-            after: 58.0,
-            unit: "ms",
-            finding: None,
-            up: false,
-        },
-        Metric {
-            name: "Reports bundle",
-            before: 212.0,
-            after: 264.0,
-            unit: "kB",
-            finding: Some(1),
-            up: false,
-        },
-        Metric {
-            name: "Memory on the page",
-            before: 48.0,
-            after: 41.0,
-            unit: "MB",
-            finding: None,
-            up: false,
-        },
+        Metric { name: "Draw 10k points", before: 171.0, after: 58.0, unit: "ms", finding: None, up: false },
+        Metric { name: "Reports bundle", before: 212.0, after: 264.0, unit: "kB", finding: Some(1), up: false },
+        Metric { name: "Memory on the page", before: 48.0, after: 41.0, unit: "MB", finding: None, up: false },
     ],
 };

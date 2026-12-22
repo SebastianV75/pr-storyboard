@@ -3,10 +3,7 @@
 use crate::data::Status;
 use crate::theme::*;
 use rune::tok::motion;
-use rune::{
-    Anim, Color, Curve, Easing, El, FocusGroupAxis, LineCap, Shape, Transition, canvas, el, row,
-    text,
-};
+use rune::{Anim, Color, Curve, Easing, El, FocusGroupAxis, LineCap, Shape, Transition, canvas, el, row, text};
 
 /// A strong ease-out, for what enters and for presses.
 pub const OUT: Easing = Easing::cubic(0.23, 1.0, 0.32, 1.0);
@@ -15,14 +12,12 @@ pub const IN_OUT: Easing = Easing::cubic(0.77, 0.0, 0.175, 1.0);
 
 /// Answers a press within a frame or two, and lets go a little slower.
 pub fn pressable(e: El) -> El {
-    e.press_scale(0.97)
-        .press_motion(Curve::tween(0.1, OUT), Curve::tween(0.16, OUT))
+    e.press_scale(0.97).press_motion(Curve::tween(0.1, OUT), Curve::tween(0.16, OUT))
 }
 
 /// Fades in, and leaves at once: two versions of the same content never show through each other.
 pub fn swaps(e: El) -> El {
-    e.transition(Transition::opacity())
-        .transition_motion(Curve::tween(0.15, OUT), Anim::INSTANT)
+    e.transition(Transition::opacity()).transition_motion(Curve::tween(0.15, OUT), Anim::INSTANT)
 }
 
 /// The mark behind the chosen option. It slides from the option it was on; `group` names the
@@ -40,13 +35,7 @@ fn thumb(t: &Theme, group: &str, radius: f32) -> El {
 
 /// A 16-unit stroked icon.
 pub fn icon(d: &str, size: f32, c: Color) -> El {
-    canvas(
-        Shape::new()
-            .stroke_svg(d, 1.4, LineCap::Round, c)
-            .view_box(16.0, 16.0),
-    )
-    .size(size, size)
-    .a11y_hidden()
+    canvas(Shape::new().stroke_svg(d, 1.4, LineCap::Round, c).view_box(16.0, 16.0)).size(size, size).a11y_hidden()
 }
 
 pub const CROSS: &str = "M5.500 5.500l5 5M10.500 5.500l-5 5";
@@ -56,27 +45,13 @@ pub fn status(t: &Theme, s: Status, size: f32) -> El {
     const RING: &str = "M8 1.700A6.300 6.300 0 1 1 8 14.300A6.300 6.300 0 1 1 8 1.700Z";
     let sh = Shape::new();
     let sh = match s {
-        Status::New => sh.stroke_svg(RING, 1.5, LineCap::Round, t.text_2).fill_svg(
-            "M8 5.800A2.200 2.200 0 1 1 8 10.200A2.200 2.200 0 1 1 8 5.800Z",
-            t.text,
-        ),
-        Status::Decision => sh.stroke_svg(RING, 1.5, LineCap::Round, t.red).fill_svg(
-            "M8 4.800A3.200 3.200 0 1 1 8 11.200A3.200 3.200 0 1 1 8 4.800Z",
-            t.red,
-        ),
-        Status::Ready => sh
-            .fill_svg("M8 1A7 7 0 1 1 8 15A7 7 0 1 1 8 1Z", t.green)
-            .stroke_svg(CHECK, 1.6, LineCap::Round, t.panel),
-        Status::Agent => sh
-            .stroke_svg(RING, 1.5, LineCap::Round, t.text_3)
-            .fill_svg("M8 4.500A3.500 3.500 0 0 1 8 11.500Z", t.text_2),
-        Status::Merged => sh
-            .fill_svg("M8 1A7 7 0 1 1 8 15A7 7 0 1 1 8 1Z", t.text_3)
-            .stroke_svg(CHECK, 1.6, LineCap::Round, t.panel),
+        Status::New => sh.stroke_svg(RING, 1.5, LineCap::Round, t.text_2).fill_svg("M8 5.800A2.200 2.200 0 1 1 8 10.200A2.200 2.200 0 1 1 8 5.800Z", t.text),
+        Status::Decision => sh.stroke_svg(RING, 1.5, LineCap::Round, t.red).fill_svg("M8 4.800A3.200 3.200 0 1 1 8 11.200A3.200 3.200 0 1 1 8 4.800Z", t.red),
+        Status::Ready => sh.fill_svg("M8 1A7 7 0 1 1 8 15A7 7 0 1 1 8 1Z", t.green).stroke_svg(CHECK, 1.6, LineCap::Round, t.panel),
+        Status::Agent => sh.stroke_svg(RING, 1.5, LineCap::Round, t.text_3).fill_svg("M8 4.500A3.500 3.500 0 0 1 8 11.500Z", t.text_2),
+        Status::Merged => sh.fill_svg("M8 1A7 7 0 1 1 8 15A7 7 0 1 1 8 1Z", t.text_3).stroke_svg(CHECK, 1.6, LineCap::Round, t.panel),
     };
-    canvas(sh.view_box(16.0, 16.0))
-        .size(size, size)
-        .a11y_hidden()
+    canvas(sh.view_box(16.0, 16.0)).size(size, size).a11y_hidden()
 }
 
 pub fn keycap(t: &Theme, k: &str, on_primary: bool) -> El {
@@ -103,16 +78,9 @@ pub fn button(t: &Theme, key: &str, label: &str, shortcut: Option<&str>, primary
     b = if primary {
         b.fill(t.button).hover_fill(t.button_hover)
     } else {
-        b.fill(t.raised)
-            .border(1.0, t.line_strong)
-            .hover_fill(t.active)
+        b.fill(t.raised).border(1.0, t.line_strong).hover_fill(t.active)
     };
-    b = b.child(
-        text(label.to_owned())
-            .font(MEDIUM)
-            .color(if primary { t.on_button } else { t.text })
-            .single_line(),
-    );
+    b = b.child(text(label.to_owned()).font(MEDIUM).color(if primary { t.on_button } else { t.text }).single_line());
     if let Some(k) = shortcut {
         b = b.child(keycap(t, k, primary));
     }
@@ -153,12 +121,7 @@ pub fn tab(t: &Theme, group: &str, key: String, label: &str, on: bool, count: Op
         // Under its neighbours, so the thumb passes behind their labels.
         e = e.paint_order(-1).child(thumb(t, group, 14.0));
     }
-    e = e.child(
-        text(label.to_owned())
-            .font(MEDIUM)
-            .color(if on { t.text } else { t.text_2 })
-            .single_line(),
-    );
+    e = e.child(text(label.to_owned()).font(MEDIUM).color(if on { t.text } else { t.text_2 }).single_line());
     if let Some(n) = count.filter(|n| *n > 0) {
         e = e.child(text(n.to_string()).font(SMALL_MEDIUM).color(t.red));
     }
@@ -167,38 +130,13 @@ pub fn tab(t: &Theme, group: &str, key: String, label: &str, on: bool, count: Op
 
 /// One side of a two-way switch. Wrap the options in [`switch`].
 pub fn option(t: &Theme, group: &str, key: &str, label: &str, on: bool) -> El {
-    let mut e = row()
-        .key(key.to_owned())
-        .role("radio")
-        .label(label.to_owned())
-        .checked(on)
-        .focusable(true)
-        .focus_selected(on)
-        .h(24.0)
-        .px(9.0)
-        .items_center()
-        .radius(6.0);
+    let mut e = row().key(key.to_owned()).role("radio").label(label.to_owned()).checked(on).focusable(true).focus_selected(on).h(24.0).px(9.0).items_center().radius(6.0);
     if on {
         e = e.paint_order(-1).child(thumb(t, group, 6.0));
     }
-    e.child(
-        text(label.to_owned())
-            .font(SMALL_MEDIUM)
-            .color(if on { t.text } else { t.text_2 })
-            .single_line(),
-    )
+    e.child(text(label.to_owned()).font(SMALL_MEDIUM).color(if on { t.text } else { t.text_2 }).single_line())
 }
 
 pub fn switch(t: &Theme) -> El {
-    row()
-        .role("radiogroup")
-        .label("Comparison")
-        .focus_group()
-        .focus_group_axis(FocusGroupAxis::Horizontal)
-        .h(28.0)
-        .px(1.0)
-        .items_center()
-        .radius(8.0)
-        .fill(t.raised)
-        .border(1.0, t.line)
+    row().role("radiogroup").label("Comparison").focus_group().focus_group_axis(FocusGroupAxis::Horizontal).h(28.0).px(1.0).items_center().radius(8.0).fill(t.raised).border(1.0, t.line)
 }

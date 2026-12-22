@@ -15,10 +15,7 @@ mod view;
 use data::{Capture, Evidence, PRS, Pr, Spot, Status};
 use inbox::{Story, Verdict};
 use rune::tok::motion;
-use rune::{
-    App as RuneApp, AppSpec, Image, ImageCache, ImageLimits, Key, KeyEvent, SurfaceFit, TextEdit,
-    Tx, WakeKey, Waker,
-};
+use rune::{App as RuneApp, AppSpec, Image, ImageCache, ImageLimits, Key, KeyEvent, SurfaceFit, TextEdit, Tx, WakeKey, Waker};
 use rune_kit::Kit;
 use rune_kit::diff::{Annotation, DiffMode, DiffState, FileDiff, LineRef, Side};
 use std::cell::{Cell, RefCell};
@@ -162,10 +159,7 @@ impl App {
             news: None,
             spot: None,
             status,
-            asked: PRS
-                .iter()
-                .map(|p| p.working_on.iter().map(|w| w.to_string()).collect())
-                .collect(),
+            asked: PRS.iter().map(|p| p.working_on.iter().map(|w| w.to_string()).collect()).collect(),
             filter: Filter::All,
             repo: None,
             sel: 0,
@@ -303,10 +297,7 @@ impl App {
     /// Whether the open PR is in the list. It isn't when the view is empty.
     pub fn listed(&self) -> bool {
         self.ensure_list_cache();
-        self.list_cache
-            .borrow()
-            .entries
-            .contains(&ListEntry::Pr(self.sel))
+        self.list_cache.borrow().entries.contains(&ListEntry::Pr(self.sel))
     }
 
     pub fn count(&self, st: Option<Status>) -> usize {
@@ -315,13 +306,8 @@ impl App {
 
     /// How many PRs a view would list.
     pub fn count_in(&self, st: Option<Status>, repo: Option<&str>) -> usize {
-        let open = self
-            .status
-            .iter()
-            .zip(&self.prs)
-            .filter(|(s, _)| **s != Status::Merged && st.is_none_or(|w| w == **s));
-        open.filter(|(_, p)| repo.is_none_or(|r| p.repo == r))
-            .count()
+        let open = self.status.iter().zip(&self.prs).filter(|(s, _)| **s != Status::Merged && st.is_none_or(|w| w == **s));
+        open.filter(|(_, p)| repo.is_none_or(|r| p.repo == r)).count()
     }
 
     /// Repositories with something open, and the one picked even if it has nothing left.
@@ -350,10 +336,7 @@ impl App {
             }
         }
         for n in now {
-            let known = self
-                .stories
-                .iter()
-                .position(|o| (o.pr, &o.repo) == (n.pr, &n.repo));
+            let known = self.stories.iter().position(|o| (o.pr, &o.repo) == (n.pr, &n.repo));
             if known.is_some_and(|i| self.stories[i] == n) {
                 continue;
             }
@@ -384,12 +367,7 @@ impl App {
                     // A note being written stays, and so does the kind of evidence being read.
                     self.load_shots();
                     let kind = kind.filter(|_| status == Status::New);
-                    self.show(
-                        pr.evidence
-                            .iter()
-                            .position(|e| Some(e.name()) == kind)
-                            .unwrap_or(0),
-                    );
+                    self.show(pr.evidence.iter().position(|e| Some(e.name()) == kind).unwrap_or(0));
                     self.news = kind.map(|_| format!("Updated just now to revision {revision}"));
                 }
             } else {
@@ -410,14 +388,9 @@ impl App {
 
     /// Writes the answer where the agent reads it. Samples have nowhere to write it.
     fn record(&mut self, i: usize, answer: Option<(Verdict, Vec<String>)>) -> bool {
-        let Some(story) = i.checked_sub(PRS.len()).map(|n| &self.stories[n]) else {
-            return true;
-        };
+        let Some(story) = i.checked_sub(PRS.len()).map(|n| &self.stories[n]) else { return true };
         let done = story.decide(&self.root, answer);
-        self.problem = done
-            .as_ref()
-            .err()
-            .map(|e| format!("Your answer was not saved: {e}"));
+        self.problem = done.as_ref().err().map(|e| format!("Your answer was not saved: {e}"));
         done.is_ok()
     }
 
@@ -435,13 +408,7 @@ impl App {
     /// Closes the composer and keeps what was in it, for when it opens again on this PR.
     pub fn put_away(&mut self) {
         if std::mem::take(&mut self.composing) {
-            self.drafts.insert(
-                self.sel,
-                (
-                    std::mem::take(&mut self.include),
-                    self.note.text.to_string(),
-                ),
-            );
+            self.drafts.insert(self.sel, (std::mem::take(&mut self.include), self.note.text.to_string()));
         }
     }
 
@@ -452,13 +419,8 @@ impl App {
         let scale = self.scale.get().clamp(1.0, 4.0);
         // Captures never render wider than 1320 pt or taller than this.
         let tall = shots.map_or(0.0, |s| capture::tallest(Capture::Shots(s)));
-        let load = |(path, _): &(PathBuf, [u32; 2])| {
-            self.images
-                .file_resized(path, [1320.0, tall], scale, SurfaceFit::Fit)
-        };
-        self.shots = shots.map_or([None, None], |s| {
-            [s.before.as_ref().map(load), Some(load(&s.after))]
-        });
+        let load = |(path, _): &(PathBuf, [u32; 2])| self.images.file_resized(path, [1320.0, tall], scale, SurfaceFit::Fit);
+        self.shots = shots.map_or([None, None], |s| [s.before.as_ref().map(load), Some(load(&s.after))]);
     }
 
     fn captures(&self) -> Option<&'static data::Shots> {
@@ -480,8 +442,7 @@ impl App {
         let load = |(path, [w, h]): &(PathBuf, [u32; 2])| {
             let (w, h) = ((*w).max(1) as f32, (*h).max(1) as f32);
             let less = (SIDE / w.max(h)).min((PIXELS / (w * h)).sqrt()).min(1.0);
-            self.images
-                .file_resized(path, [w * less, h * less], 1.0, SurfaceFit::Fit)
+            self.images.file_resized(path, [w * less, h * less], 1.0, SurfaceFit::Fit)
         };
         self.sharp = [s.before.as_ref().map(load), Some(load(&s.after))];
     }
@@ -496,37 +457,20 @@ impl App {
 
     /// How the capture on screen is laid out.
     pub fn fit(&self, c: Capture) -> evidence::Fit {
-        evidence::Fit::new(
-            c,
-            self.room.get(),
-            self.zoom,
-            self.side_by_side && capture::has_before(c),
-        )
+        evidence::Fit::new(c, self.room.get(), self.zoom, self.side_by_side && capture::has_before(c))
     }
 
     /// The next zoom in (1) or out (-1), if there is one.
     pub fn next_zoom(&self, by: i32) -> Option<f32> {
         let most = evidence::most_zoom(self.zoomable()?, self.room.get()[0]);
-        if by > 0 {
-            ZOOMS.into_iter().find(|&z| z > self.zoom && z <= most)
-        } else {
-            ZOOMS.into_iter().rev().find(|&z| z < self.zoom)
-        }
+        if by > 0 { ZOOMS.into_iter().find(|&z| z > self.zoom && z <= most) } else { ZOOMS.into_iter().rev().find(|&z| z < self.zoom) }
     }
 
     /// Looks closer (1), from further away (-1) or at the whole capture (0). Returns whether it could.
     pub fn zoom(&mut self, by: i32) -> bool {
-        let Some(c) = self.zoomable() else {
-            return false;
-        };
-        let to = if by == 0 {
-            Some(1.0)
-        } else {
-            self.next_zoom(by)
-        };
-        let Some(to) = to.filter(|&z| z != self.zoom) else {
-            return false;
-        };
+        let Some(c) = self.zoomable() else { return false };
+        let to = if by == 0 { Some(1.0) } else { self.next_zoom(by) };
+        let Some(to) = to.filter(|&z| z != self.zoom) else { return false };
         if self.zoom == 1.0 {
             self.at = self.of_interest(c);
             self.load_sharp();
@@ -538,24 +482,17 @@ impl App {
     /// Where looking closer starts: the part pointed at if it is in view, or the middle of the view.
     fn of_interest(&self, c: Capture) -> [f32; 2] {
         let marks = capture::marks(c);
-        let m = marks.iter().enumerate().find(|(i, m)| {
-            marks.len() == 1 || self.spot == Some(*i) || m.spot == Spot::Finding(self.focus)
-        });
+        let m = marks.iter().enumerate().find(|(i, m)| marks.len() == 1 || self.spot == Some(*i) || m.spot == Spot::Finding(self.focus));
         let (_, h) = capture::size(c);
         let shown = self.fit(c).h;
-        m.map(|(_, m)| middle(c, m.rect))
-            .filter(|at| (at[1] - self.seen.get()).abs() * shown <= 320.0 && h > 0.0)
-            .unwrap_or([0.5, self.seen.get()])
+        m.map(|(_, m)| middle(c, m.rect)).filter(|at| (at[1] - self.seen.get()).abs() * shown <= 320.0 && h > 0.0).unwrap_or([0.5, self.seen.get()])
     }
 
     /// Moves the capture under its frame, by a part of what the frame shows.
     pub fn pan(&mut self, by: [f32; 2]) {
         let Some(c) = self.zoomable() else { return };
         let f = self.fit(c);
-        self.at = f.held([
-            self.at[0] + by[0] * f.vw / f.w,
-            self.at[1] + by[1] * f.vh / f.h,
-        ]);
+        self.at = f.held([self.at[0] + by[0] * f.vw / f.w, self.at[1] + by[1] * f.vh / f.h]);
     }
 
     /// Brings `rect` of the capture into its frame and out from under the "before" side.
@@ -570,9 +507,7 @@ impl App {
 
     /// The open PR's capture, before (0) or after (1), could not be read.
     pub fn broken(&self, side: usize) -> bool {
-        self.shots[side]
-            .as_ref()
-            .is_some_and(|i| i.error().is_some())
+        self.shots[side].as_ref().is_some_and(|i| i.error().is_some())
     }
 
     pub fn show(&mut self, tab: usize) {
@@ -584,10 +519,7 @@ impl App {
         (self.zoom, self.at, self.grab) = (1.0, [0.5, 0.5], None);
         if let Evidence::Interface(c @ Capture::Shots(_)) = self.evidence() {
             // Every change starts uncovered; dragging right brings the old page back over it.
-            let first = capture::marks(c)
-                .iter()
-                .map(|m| m.rect[0])
-                .fold(f32::MAX, f32::min);
+            let first = capture::marks(c).iter().map(|m| m.rect[0]).fold(f32::MAX, f32::min);
             self.split = self.split.min((first / capture::size(c).0 - 0.03).max(0.0));
         }
         self.side_by_side = match self.evidence() {
@@ -607,9 +539,7 @@ impl App {
         self.focus = f;
         // Uncover the spot if the "before" side is over it.
         if let Evidence::Interface(c) = self.evidence()
-            && let Some(m) = capture::marks(c)
-                .iter()
-                .find(|m| m.spot == Spot::Finding(f))
+            && let Some(m) = capture::marks(c).iter().find(|m| m.spot == Spot::Finding(f))
         {
             self.uncover(c, m.rect);
         }
@@ -617,14 +547,8 @@ impl App {
 
     /// Uncovers the next part that changed, on a PR without findings. Returns which one.
     pub fn next_change(&mut self) -> Option<usize> {
-        let c = self
-            .pr()
-            .evidence
-            .iter()
-            .position(|e| matches!(e, Evidence::Interface(Capture::Shots(_))))?;
-        let Evidence::Interface(shots) = self.pr().evidence[c] else {
-            return None;
-        };
+        let c = self.pr().evidence.iter().position(|e| matches!(e, Evidence::Interface(Capture::Shots(_))))?;
+        let Evidence::Interface(shots) = self.pr().evidence[c] else { return None };
         let marks = capture::marks(shots);
         if marks.is_empty() {
             return None;
@@ -673,11 +597,7 @@ impl App {
     }
 
     fn leave_with(&mut self, to: Status, said: String) {
-        let at = self
-            .visible()
-            .iter()
-            .position(|&i| i == self.sel)
-            .unwrap_or(0);
+        let at = self.visible().iter().position(|&i| i == self.sel).unwrap_or(0);
         self.undo = Some((self.sel, self.status[self.sel], said));
         (self.notice, self.notice_due, self.held) = (true, None, false);
         self.status[self.sel] = to;
@@ -693,12 +613,7 @@ impl App {
     }
 
     pub fn merge(&mut self) {
-        if !self.listed()
-            || !matches!(
-                self.status[self.sel],
-                Status::New | Status::Decision | Status::Ready
-            )
-        {
+        if !self.listed() || !matches!(self.status[self.sel], Status::New | Status::Decision | Status::Ready) {
             return;
         }
         if self.status[self.sel] == Status::Decision && !self.confirming {
@@ -707,22 +622,13 @@ impl App {
             return;
         }
         if self.record(self.sel, Some((Verdict::Approved, Vec::new()))) {
-            let did = if self.status[self.sel] == Status::New {
-                "Approved"
-            } else {
-                "Merged"
-            };
+            let did = if self.status[self.sel] == Status::New { "Approved" } else { "Merged" };
             self.leave_with(Status::Merged, format!("{did} #{}", self.pr().id));
         }
     }
 
     pub fn compose(&mut self, tx: &mut Tx) {
-        if !self.listed()
-            || !matches!(
-                self.status[self.sel],
-                Status::New | Status::Decision | Status::Ready
-            )
-        {
+        if !self.listed() || !matches!(self.status[self.sel], Status::New | Status::Decision | Status::Ready) {
             return;
         }
         if !self.composing {
@@ -730,11 +636,7 @@ impl App {
             self.confirming = false;
             let (include, note) = self.drafts.remove(&self.sel).unwrap_or_default();
             let n = self.pr().findings.len();
-            self.include = if include.len() == n {
-                include
-            } else {
-                vec![true; n]
-            };
+            self.include = if include.len() == n { include } else { vec![true; n] };
             self.note = TextEdit::new(note);
         }
         tx.focus_when_shown_in("note", "input", true);
@@ -749,13 +651,8 @@ impl App {
             return;
         }
         let pr = self.pr();
-        let mut said: Vec<String> = pr
-            .findings
-            .iter()
-            .zip(&self.include)
-            .filter(|(_, on)| **on)
-            .map(|(f, _)| f.request.to_owned())
-            .collect();
+        let mut said: Vec<String> =
+            pr.findings.iter().zip(&self.include).filter(|(_, on)| **on).map(|(f, _)| f.request.to_owned()).collect();
         let note = self.note.text.trim().to_owned();
         if !note.is_empty() {
             said.push(note);
@@ -764,11 +661,7 @@ impl App {
             return;
         }
         self.asked[self.sel] = said;
-        let to = if pr.added.is_some() {
-            "Ready for"
-        } else {
-            "Sent to"
-        };
+        let to = if pr.added.is_some() { "Ready for" } else { "Sent to" };
         self.leave_with(Status::Agent, format!("{to} {}", pr.agent));
     }
 
@@ -807,19 +700,13 @@ impl App {
 /// The middle of a part of the capture, 0 to 1 each way.
 fn middle(c: Capture, [x, y, w, h]: [f32; 4]) -> [f32; 2] {
     let (cw, ch) = capture::size(c);
-    [
-        ((x + w / 2.0) / cw).clamp(0.0, 1.0),
-        ((y + h / 2.0) / ch).clamp(0.0, 1.0),
-    ]
+    [((x + w / 2.0) / cw).clamp(0.0, 1.0), ((y + h / 2.0) / ch).clamp(0.0, 1.0)]
 }
 
 /// Full page captures pass the 8192 pixels a side the decoder takes by default. They are read row by
 /// row into the size they are shown at, so the memory they end up taking is the same.
 fn image_limits() -> ImageLimits {
-    ImageLimits::default()
-        .with_gpu_only(true)
-        .with_max_source_side(32_768)
-        .with_max_source_pixels(1 << 28)
+    ImageLimits::default().with_gpu_only(true).with_max_source_side(32_768).with_max_source_pixels(1 << 28)
 }
 
 fn diff_of(p: &Pr) -> DiffState {
@@ -827,21 +714,12 @@ fn diff_of(p: &Pr) -> DiffState {
         .code
         .iter()
         .map(|(path, old, new)| {
-            if old.is_empty() {
-                FileDiff::between(None, Some((*path).into()), "", new)
-            } else {
-                FileDiff::from_texts(*path, old, new)
-            }
+            if old.is_empty() { FileDiff::between(None, Some((*path).into()), "", new) } else { FileDiff::from_texts(*path, old, new) }
         })
         .collect();
     let mut d = DiffState::new(files);
     d.set_mode(DiffMode::Unified);
-    d.set_annotations(
-        p.notes
-            .iter()
-            .map(|&(f, line, i)| Annotation::new(f, LineRef::new(Side::New, line), i.to_string()))
-            .collect(),
-    );
+    d.set_annotations(p.notes.iter().map(|&(f, line, i)| Annotation::new(f, LineRef::new(Side::New, line), i.to_string())).collect());
     d
 }
 
@@ -879,9 +757,7 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         let k = k.to_lowercase();
         // One press, one answer: holding a key down must not decide the PRs that follow. And a
         // stray letter must not decide while a request is being written.
-        if tx.key_repeat() && !matches!(k.as_str(), "j" | "k" | "+" | "=" | "-")
-            || s.composing && matches!(k.as_str(), "a" | "m" | "z")
-        {
+        if tx.key_repeat() && !matches!(k.as_str(), "j" | "k" | "+" | "=" | "-") || s.composing && matches!(k.as_str(), "a" | "m" | "z") {
             return true;
         }
     }
@@ -989,12 +865,7 @@ fn refresh_ages(s: &mut App, tx: &mut Tx) -> bool {
         return false;
     }
     let first = s.age_due == 0;
-    let next = s
-        .stories
-        .iter()
-        .filter(|p| p.revision > 0)
-        .map(|p| data::next_age(now.saturating_sub(p.added)))
-        .min();
+    let next = s.stories.iter().filter(|p| p.revision > 0).map(|p| data::next_age(now.saturating_sub(p.added))).min();
     let Some(next) = next else {
         s.age_due = u64::MAX;
         tx.cancel_wake(AGE_WAKE);
@@ -1006,9 +877,7 @@ fn refresh_ages(s: &mut App, tx: &mut Tx) -> bool {
 }
 
 fn take_arrivals(s: &mut App, tx: &mut Tx) -> bool {
-    let Some(v) = s.arrivals.as_ref().and_then(|r| r.try_iter().last()) else {
-        return false;
-    };
+    let Some(v) = s.arrivals.as_ref().and_then(|r| r.try_iter().last()) else { return false };
     // Only what was already waiting at launch opens by itself. Later arrivals wait in the list.
     let fresh = !std::mem::replace(&mut s.loaded, true) && s.stories.is_empty();
     let changed = s.receive(v);

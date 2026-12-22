@@ -9,14 +9,7 @@ use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
 #[cfg(not(target_os = "macos"))]
-const BROWSERS: &[&str] = &[
-    "chromium",
-    "chromium-browser",
-    "google-chrome-stable",
-    "google-chrome",
-    "brave",
-    "microsoft-edge-stable",
-];
+const BROWSERS: &[&str] = &["chromium", "chromium-browser", "google-chrome-stable", "google-chrome", "brave", "microsoft-edge-stable"];
 /// macOS apps are not on `PATH`, so they are started from where they get installed.
 #[cfg(target_os = "macos")]
 const BROWSERS: &[&str] = &[
@@ -39,9 +32,7 @@ pub struct Pixels {
 /// Saves `from` as a PNG at `to`. Returns how many image pixels one of its own pixels takes.
 pub fn capture(from: &str, to: &Path, size: [u32; 2]) -> Result<f32, String> {
     let web = from.starts_with("http://") || from.starts_with("https://");
-    let html = [".html", ".htm"]
-        .iter()
-        .any(|e| from.to_lowercase().ends_with(e));
+    let html = [".html", ".htm"].iter().any(|e| from.to_lowercase().ends_with(e));
     if !web && !html {
         fs::copy(from, to).map_err(|e| format!("can't read {from}: {e}"))?;
         return Ok(1.0);
@@ -50,20 +41,9 @@ pub fn capture(from: &str, to: &Path, size: [u32; 2]) -> Result<f32, String> {
         from.to_owned()
     } else {
         let p = fs::canonicalize(from).map_err(|e| format!("can't read {from}: {e}"))?;
-        format!(
-            "file://{}",
-            p.display()
-                .to_string()
-                .replace('%', "%25")
-                .replace('#', "%23")
-                .replace('?', "%3F")
-        )
+        format!("file://{}", p.display().to_string().replace('%', "%25").replace('#', "%23").replace('?', "%3F"))
     };
-    let profile = env::temp_dir().join(format!(
-        "pr-storyboard-{}-{}",
-        std::process::id(),
-        to.file_name().unwrap_or_default().display()
-    ));
+    let profile = env::temp_dir().join(format!("pr-storyboard-{}-{}", std::process::id(), to.file_name().unwrap_or_default().display()));
     let args = [
         "--headless".into(),
         "--hide-scrollbars".into(),
@@ -80,25 +60,13 @@ pub fn capture(from: &str, to: &Path, size: [u32; 2]) -> Result<f32, String> {
     ];
     let set = env::var("PR_STORYBOARD_BROWSER").ok();
     let mut child = None;
-    for b in set
-        .iter()
-        .map(String::as_str)
-        .chain(BROWSERS.iter().copied())
-    {
-        if let Ok(c) = Command::new(b)
-            .args(&args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        {
+    for b in set.iter().map(String::as_str).chain(BROWSERS.iter().copied()) {
+        if let Ok(c) = Command::new(b).args(&args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
             child = Some(c);
             break;
         }
     }
-    let mut child = child.ok_or(
-        "no Chromium-based browser found; install one, set PR_STORYBOARD_BROWSER, or pass a PNG",
-    )?;
+    let mut child = child.ok_or("no Chromium-based browser found; install one, set PR_STORYBOARD_BROWSER, or pass a PNG")?;
     let start = Instant::now();
     let done = loop {
         match child.try_wait() {
@@ -112,19 +80,14 @@ pub fn capture(from: &str, to: &Path, size: [u32; 2]) -> Result<f32, String> {
         }
     };
     let _ = fs::remove_dir_all(&profile);
-    if done && to.exists() {
-        Ok(SCALE)
-    } else {
-        Err(format!("the browser could not capture {from}"))
-    }
+    if done && to.exists() { Ok(SCALE) } else { Err(format!("the browser could not capture {from}")) }
 }
 
 pub fn open(path: &Path) -> Result<Pixels, String> {
     let bytes = fs::read(path).map_err(|e| format!("can't read {}: {e}", path.display()))?;
     // Decode PNGs directly without building an unused mip pyramid or cloning mip 0.
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        let img = rune::image::png_rgba8(&bytes)
-            .map_err(|e| format!("{} is not an image: {e}", path.display()))?;
+        let img = rune::image::png_rgba8(&bytes).map_err(|e| format!("{} is not an image: {e}", path.display()))?;
         let (w, h) = img.dimensions();
         let mut rgba = img.into_raw();
         if rgba.as_chunks::<4>().0.iter().any(|px| px[3] != 255) {
@@ -148,13 +111,8 @@ pub fn open(path: &Path) -> Result<Pixels, String> {
         return Ok(Pixels { size: [w, h], rgba });
     }
     let img = ImageCache::new(Arc::new(|| {})).load(bytes);
-    img.wait()
-        .map_err(|e| format!("{} is not an image: {e}", path.display()))?;
-    img.with_mip(0, |w, h, px| Pixels {
-        size: [w, h],
-        rgba: px.to_vec(),
-    })
-    .ok_or_else(|| "empty image".into())
+    img.wait().map_err(|e| format!("{} is not an image: {e}", path.display()))?;
+    img.with_mip(0, |w, h, px| Pixels { size: [w, h], rgba: px.to_vec() }).ok_or_else(|| "empty image".into())
 }
 
 /// The parts that differ, biggest first, as `[x, y, w, h]` in pixels of `b`. Nearby changes
@@ -194,27 +152,16 @@ pub fn changed(a: &Pixels, b: &Pixels, unit: f32) -> Vec<[f32; 4]> {
                         let sa = &row_a[x0_b..overlap_b];
                         let sb = &row_b[x0_b..overlap_b];
                         if sa != sb
-                            && sa
-                                .as_chunks::<4>()
-                                .0
-                                .iter()
-                                .zip(sb.as_chunks::<4>().0.iter())
-                                .any(|(pa, pb)| {
-                                    pa[0].abs_diff(pb[0]) > 24
-                                        || pa[1].abs_diff(pb[1]) > 24
-                                        || pa[2].abs_diff(pb[2]) > 24
-                                })
+                            && sa.as_chunks::<4>().0.iter().zip(sb.as_chunks::<4>().0.iter()).any(|(pa, pb)| {
+                                pa[0].abs_diff(pb[0]) > 24 || pa[1].abs_diff(pb[1]) > 24 || pa[2].abs_diff(pb[2]) > 24
+                            })
                         {
                             *cell_hit = true;
                             continue;
                         }
                     }
                     if overlap_x1 < x1
-                        && row_b[overlap_b.max(x0_b)..x1_b]
-                            .as_chunks::<4>()
-                            .0
-                            .iter()
-                            .any(|pb| pb[0] < 231 || pb[1] < 231 || pb[2] < 231)
+                        && row_b[overlap_b.max(x0_b)..x1_b].as_chunks::<4>().0.iter().any(|pb| pb[0] < 231 || pb[1] < 231 || pb[2] < 231)
                     {
                         *cell_hit = true;
                     }
@@ -226,12 +173,7 @@ pub fn changed(a: &Pixels, b: &Pixels, unit: f32) -> Vec<[f32; 4]> {
                     }
                     let x0 = cx as u32 * cell;
                     let x1 = (x0 + cell).min(w);
-                    if row_b[x0 as usize * 4..x1 as usize * 4]
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .any(|pb| pb[0] < 231 || pb[1] < 231 || pb[2] < 231)
-                    {
+                    if row_b[x0 as usize * 4..x1 as usize * 4].as_chunks::<4>().0.iter().any(|pb| pb[0] < 231 || pb[1] < 231 || pb[2] < 231) {
                         *cell_hit = true;
                     }
                 }
@@ -267,33 +209,16 @@ pub fn changed(a: &Pixels, b: &Pixels, unit: f32) -> Vec<[f32; 4]> {
         out.push(b);
     }
     // One outline inside another says nothing new.
-    while let Some((i, j)) = (0..out.len())
-        .flat_map(|i| (0..i).map(move |j| (j, i)))
-        .find(|&(i, j)| {
-            let (p, q) = (out[i], out[j]);
-            p[0] < q[2] && q[0] < p[2] && p[1] < q[3] && q[1] < p[3]
-        })
-    {
+    while let Some((i, j)) = (0..out.len()).flat_map(|i| (0..i).map(move |j| (j, i))).find(|&(i, j)| {
+        let (p, q) = (out[i], out[j]);
+        p[0] < q[2] && q[0] < p[2] && p[1] < q[3] && q[1] < p[3]
+    }) {
         let q = out.remove(j);
         let p = &mut out[i];
-        *p = [
-            p[0].min(q[0]),
-            p[1].min(q[1]),
-            p[2].max(q[2]),
-            p[3].max(q[3]),
-        ];
+        *p = [p[0].min(q[0]), p[1].min(q[1]), p[2].max(q[2]), p[3].max(q[3])];
     }
     out.sort_by_key(|b| std::cmp::Reverse((b[2] - b[0]) * (b[3] - b[1])));
     out.truncate(MOST);
     let px = |c: usize, max: u32| (c as u32 * cell).min(max) as f32;
-    out.iter()
-        .map(|b| {
-            [
-                px(b[0], w),
-                px(b[1], h),
-                px(b[2], w) - px(b[0], w),
-                px(b[3], h) - px(b[1], h),
-            ]
-        })
-        .collect()
+    out.iter().map(|b| [px(b[0], w), px(b[1], h), px(b[2], w) - px(b[0], w), px(b[3], h) - px(b[1], h)]).collect()
 }

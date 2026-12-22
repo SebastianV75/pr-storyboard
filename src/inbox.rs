@@ -82,23 +82,12 @@ pub fn root() -> PathBuf {
 
 /// The PR's folder. Anything in the repository name that could leave `root` is replaced.
 pub fn folder(root: &Path, repo: &str, pr: u32) -> PathBuf {
-    let safe: String = repo
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || "-_".contains(c) {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
+    let safe: String = repo.chars().map(|c| if c.is_ascii_alphanumeric() || "-_".contains(c) { c } else { '_' }).collect();
     root.join(format!("{safe}-{pr}"))
 }
 
 pub fn now() -> u64 {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     #[cfg(test)]
     let now = now + LATER.get();
     now
@@ -147,23 +136,14 @@ impl Story {
     }
 
     pub fn decision(&self, root: &Path) -> Option<Decision> {
-        read(&folder(root, &self.repo, self.pr).join("decision.json"))
-            .filter(|d: &Decision| d.revision == self.revision)
+        read(&folder(root, &self.repo, self.pr).join("decision.json")).filter(|d: &Decision| d.revision == self.revision)
     }
 
     /// Records the answer, or takes it back.
     pub fn decide(&self, root: &Path, d: Option<(Verdict, Vec<String>)>) -> io::Result<()> {
         let dir = folder(root, &self.repo, self.pr);
         match d {
-            Some((verdict, requests)) => write(
-                &dir,
-                "decision.json",
-                &Decision {
-                    revision: self.revision,
-                    verdict,
-                    requests,
-                },
-            ),
+            Some((verdict, requests)) => write(&dir, "decision.json", &Decision { revision: self.revision, verdict, requests }),
             None => match fs::remove_file(dir.join("decision.json")) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
                 _ => Ok(()),
@@ -178,41 +158,19 @@ impl Story {
         let mut evidence = Vec::new();
         if let Some(after) = &self.after {
             // A file name only: a story can't point the app at something outside its folder.
-            let at = |s: &Shot| {
-                (
-                    dir.join(Path::new(&s.file).file_name().unwrap_or_default()),
-                    s.size,
-                )
-            };
+            let at = |s: &Shot| (dir.join(Path::new(&s.file).file_name().unwrap_or_default()), s.size);
             let marks = self
                 .regions
                 .iter()
-                .map(|r| Mark {
-                    spot: Spot::Changed,
-                    rect: r.rect,
-                    label: r.label.clone().leak(),
-                })
+                .map(|r| Mark { spot: Spot::Changed, rect: r.rect, label: r.label.clone().leak() })
                 .collect();
-            evidence.push(Evidence::Interface(Capture::Shots(Box::leak(Box::new(
-                Shots {
-                    before: self.before.as_ref().map(at),
-                    after: at(after),
-                    marks,
-                },
-            )))));
+            evidence.push(Evidence::Interface(Capture::Shots(Box::leak(Box::new(Shots { before: self.before.as_ref().map(at), after: at(after), marks })))));
         }
         if !self.metrics.is_empty() {
             let metrics: Vec<Metric> = self
                 .metrics
                 .iter()
-                .map(|m| Metric {
-                    name: m.name.clone().leak(),
-                    before: m.before,
-                    after: m.after,
-                    unit: m.unit.clone().leak(),
-                    finding: None,
-                    up: m.up,
-                })
+                .map(|m| Metric { name: m.name.clone().leak(), before: m.before, after: m.after, unit: m.unit.clone().leak(), finding: None, up: m.up })
                 .collect();
             evidence.push(Evidence::Performance(Box::leak(Box::new(Perf {
                 title: "Measured by the agent",
@@ -242,11 +200,7 @@ impl Story {
             age: "",
             added: Some(self.added),
             title: self.title.clone().leak(),
-            prompt: if self.ask.is_empty() {
-                &[]
-            } else {
-                vec![(&*self.ask.clone().leak(), true)].leak()
-            },
+            prompt: if self.ask.is_empty() { &[] } else { vec![(&*self.ask.clone().leak(), true)].leak() },
             findings: &[],
             results: &[],
             checks: &[],
@@ -263,9 +217,7 @@ impl Story {
 
 /// Every story in the folder, oldest first. Unreadable ones are skipped.
 pub fn load_all(root: &Path) -> Vec<Story> {
-    let Ok(dir) = fs::read_dir(root) else {
-        return Vec::new();
-    };
+    let Ok(dir) = fs::read_dir(root) else { return Vec::new() };
     let mut v: Vec<Story> = dir
         .flatten()
         .filter_map(|e| read::<Story>(&e.path().join("story.json")))
@@ -278,9 +230,7 @@ pub fn load_all(root: &Path) -> Vec<Story> {
 /// Order-independent fingerprint of every `story.json` in `root`, reusing `buf` to avoid
 /// per-poll heap allocations.
 fn stamps(root: &Path, buf: &mut PathBuf) -> (u64, u64, usize) {
-    let Ok(dir) = fs::read_dir(root) else {
-        return (0, 0, 0);
-    };
+    let Ok(dir) = fs::read_dir(root) else { return (0, 0, 0) };
     let (mut h1, mut h2, mut count) = (0u64, 0u64, 0usize);
     for entry in dir.flatten() {
         let name = entry.file_name();
@@ -288,9 +238,7 @@ fn stamps(root: &Path, buf: &mut PathBuf) -> (u64, u64, usize) {
         buf.push(root);
         buf.push(&name);
         buf.push("story.json");
-        let Ok(meta) = fs::metadata(&*buf) else {
-            continue;
-        };
+        let Ok(meta) = fs::metadata(&*buf) else { continue };
         let Ok(mtime) = meta.modified() else { continue };
         let dur = mtime.duration_since(UNIX_EPOCH).unwrap_or_default();
         let mut a: u64 = 0xcbf29ce484222325;
