@@ -1,0 +1,252 @@
+//! The folder agents and the app share. Each PR is a folder with `story.json` and its captures,
+//! written by `pr-storyboard add`; the app answers in `decision.json`.
+
+use crate::data::{Capture, Evidence, Mark, Metric, Perf, Pr, Shots, Spot};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::{env, fs, io, thread};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Shot {
+    /// File name inside the PR's folder.
+    pub file: String,
+    pub size: [u32; 2],
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Region {
+    /// `[x, y, w, h]` in pixels of the "after" capture.
+    pub rect: [f32; 4],
+    pub label: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Number {
+    pub name: String,
+    pub before: f32,
+    pub after: f32,
+    pub unit: String,
+    /// Higher is better, as with frames per second.
+    #[serde(default)]
+    pub up: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Story {
+    pub repo: String,
+    pub pr: u32,
+    pub title: String,
+    pub ask: String,
+    pub agent: String,
+    pub revision: u32,
+    /// Seconds since 1970.
+    pub added: u64,
+    /// Missing when the page is new.
+    pub before: Option<Shot>,
+    pub after: Option<Shot>,
+    #[serde(default)]
+    pub regions: Vec<Region>,
+    /// The agent named the regions itself, instead of them being found by comparing.
+    #[serde(default)]
+    pub named: bool,
+    #[serde(default)]
+    pub metrics: Vec<Number>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    Approved,
+    Changes,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Decision {
+    /// The revision that was looked at; an answer to an older one no longer counts.
+    pub revision: u32,
+    pub verdict: Verdict,
+    #[serde(default)]
+    pub requests: Vec<String>,
+}
+
+pub fn root() -> PathBuf {
+    let set = |k: &str| env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    set("PR_STORYBOARD_DIR").unwrap_or_else(|| {
+        set("XDG_DATA_HOME")
+            .or_else(|| env::home_dir().map(|h| h.join(".local/share")))
+            .unwrap_or_else(env::temp_dir)
+            .join("pr-storyboard/inbox")
+    })
+}
+
+/// The PR's folder. Anything in the repository name that could leave `root` is replaced.
+pub fn folder(root: &Path, repo: &str, pr: u32) -> PathBuf {
+    let safe: String = repo.chars().map(|c| if c.is_ascii_alphanumeric() || "-_".contains(c) { c } else { '_' }).collect();
+    root.join(format!("{safe}-{pr}"))
+}
+
+pub fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+fn write<T: Serialize>(dir: &Path, name: &str, v: &T) -> io::Result<()> {
+    let tmp = dir.join(format!(".{name}.{}", std::process::id()));
+    fs::write(&tmp, serde_json::to_vec_pretty(v)?)?;
+    // Readers see the old file or the new one, never half of it.
+    fs::rename(tmp, dir.join(name))
+}
+
+fn read<T: for<'a> Deserialize<'a>>(path: &Path) -> Option<T> {
+    serde_json::from_slice(&fs::read(path).ok()?).ok()
+}
+
+impl Story {
+    pub fn save(&self, root: &Path) -> io::Result<()> {
+        write(&folder(root, &self.repo, self.pr), "story.json", self)
+    }
+
+    pub fn load(root: &Path, repo: &str, pr: u32) -> Option<Story> {
+        read(&folder(root, repo, pr).join("story.json"))
+    }
+
+    pub fn decision(&self, root: &Path) -> Option<Decision> {
+        read(&folder(root, &self.repo, self.pr).join("decision.json")).filter(|d: &Decision| d.revision == self.revision)
+    }
+
+    /// Records the answer, or takes it back.
+    pub fn decide(&self, root: &Path, d: Option<(Verdict, Vec<String>)>) -> io::Result<()> {
+        let dir = folder(root, &self.repo, self.pr);
+        match d {
+            Some((verdict, requests)) => write(&dir, "decision.json", &Decision { revision: self.revision, verdict, requests }),
+            None => match fs::remove_file(dir.join("decision.json")) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            },
+        }
+    }
+
+    /// The story as the window draws it. The text is leaked because sample PRs are static: a few
+    /// kilobytes for each revision that arrives while the app is open.
+    pub fn to_pr(&self, root: &Path) -> &'static Pr {
+        let dir = folder(root, &self.repo, self.pr);
+        let mut evidence = Vec::new();
+        if let Some(after) = &self.after {
+            // A file name only: a story can't point the app at something outside its folder.
+            let at = |s: &Shot| (dir.join(Path::new(&s.file).file_name().unwrap_or_default()), s.size);
+            let marks = self
+                .regions
+                .iter()
+                .map(|r| Mark { spot: Spot::Changed, rect: r.rect, label: r.label.clone().leak() })
+                .collect();
+            evidence.push(Evidence::Interface(Capture::Shots(Box::leak(Box::new(Shots { before: self.before.as_ref().map(at), after: at(after), marks })))));
+        }
+        if !self.metrics.is_empty() {
+            let metrics: Vec<Metric> = self
+                .metrics
+                .iter()
+                .map(|m| Metric { name: m.name.clone().leak(), before: m.before, after: m.after, unit: m.unit.clone().leak(), finding: None, up: m.up })
+                .collect();
+            evidence.push(Evidence::Performance(Box::leak(Box::new(Perf {
+                title: "Measured by the agent",
+                unit: "",
+                x_label: "",
+                xs: &[],
+                before: &[],
+                after: &[],
+                top: 0.0,
+                budget: None,
+                source: "",
+                metrics: metrics.leak(),
+            }))));
+        }
+        let note = match (&self.before, &self.after, self.regions.len()) {
+            (_, None, _) => "New measurements",
+            (None, _, _) => "A new page",
+            (_, _, 0) => "Before and after look the same",
+            (_, _, 1) if self.named => self.regions[0].label.clone().leak(),
+            (_, _, 1) => "1 part changed",
+            (_, _, n) => format!("{n} parts changed").leak(),
+        };
+        Box::leak(Box::new(Pr {
+            id: self.pr,
+            repo: self.repo.clone().leak(),
+            agent: self.agent.clone().leak(),
+            age: "",
+            added: Some(self.added),
+            title: self.title.clone().leak(),
+            prompt: if self.ask.is_empty() { &[] } else { vec![(&*self.ask.clone().leak(), true)].leak() },
+            findings: &[],
+            results: &[],
+            checks: &[],
+            undo: "",
+            evidence: evidence.leak(),
+            code: &[],
+            notes: &[],
+            nitpicks: 0,
+            working_on: None,
+            note: Some(note),
+        }))
+    }
+}
+
+/// Every story in the folder, oldest first. Unreadable ones are skipped.
+pub fn load_all(root: &Path) -> Vec<Story> {
+    let Ok(dir) = fs::read_dir(root) else { return Vec::new() };
+    let mut v: Vec<Story> = dir
+        .flatten()
+        .filter_map(|e| read::<Story>(&e.path().join("story.json")))
+        .filter(|s| s.after.is_some() || !s.metrics.is_empty())
+        .collect();
+    v.sort_by_key(|s| (s.added, s.pr));
+    v
+}
+
+/// Order-independent fingerprint of every `story.json` in `root`, reusing `buf` to avoid
+/// per-poll heap allocations.
+fn stamps(root: &Path, buf: &mut PathBuf) -> (u64, u64, usize) {
+    let Ok(dir) = fs::read_dir(root) else { return (0, 0, 0) };
+    let (mut h1, mut h2, mut count) = (0u64, 0u64, 0usize);
+    for entry in dir.flatten() {
+        let name = entry.file_name();
+        buf.clear();
+        buf.push(root);
+        buf.push(&name);
+        buf.push("story.json");
+        let Ok(meta) = fs::metadata(&*buf) else { continue };
+        let Ok(mtime) = meta.modified() else { continue };
+        let dur = mtime.duration_since(UNIX_EPOCH).unwrap_or_default();
+        let mut a: u64 = 0xcbf29ce484222325;
+        let mut b: u64 = 0x9e3779b97f4a7c15;
+        for &byte in name.as_encoded_bytes() {
+            a = (a ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+            b = b.rotate_left(7) ^ u64::from(byte).wrapping_mul(0x517cc1b727220a95);
+        }
+        for v in [dur.as_secs(), u64::from(dur.subsec_nanos()), meta.len()] {
+            a = (a ^ v).wrapping_mul(0x100000001b3);
+            b = (b ^ v.rotate_left(19)).wrapping_mul(0x94d049bb133111eb);
+        }
+        h1 = h1.wrapping_add(a);
+        h2 ^= b;
+        count += 1;
+    }
+    (h1, h2, count)
+}
+
+/// Calls `on` with every story whenever one arrives or changes, until it returns false.
+pub fn watch(root: PathBuf, mut on: impl FnMut(Vec<Story>) -> bool + Send + 'static) {
+    thread::spawn(move || {
+        let mut buf = PathBuf::with_capacity(root.as_os_str().len() + 64);
+        let mut last = None;
+        loop {
+            let s = stamps(&root, &mut buf);
+            if last != Some(s) {
+                last = Some(s);
+                if !on(load_all(&root)) {
+                    return;
+                }
+            }
+            thread::sleep(Duration::from_millis(500));
+        }
+    });
+}

@@ -1,0 +1,118 @@
+{
+  "id": "eval-005",
+  "source": "reverted_pr",
+  "repo": "harbor-api",
+  "agent": "Codex",
+  "input": {
+    "title": "Add optional expiration date to API keys",
+    "prompt": "Allow new API keys to have an optional expiration date. Existing API keys should keep working with no expiration.",
+    "diff_summary": {
+      "files_changed": 8,
+      "additions": 211,
+      "deletions": 47,
+      "files": [
+        "migrations/0061_api_key_expiry.sql",
+        "src/auth/apiKeys.ts",
+        "src/routes/keys.ts",
+        "test/apiKeys.test.ts"
+      ]
+    },
+    "checks": [
+      { "name": "CI", "detail": "passed", "status": "pass" },
+      { "name": "E2E", "detail": "31 of 31 passed", "status": "pass" }
+    ],
+    "evidence": {
+      "interface": {
+        "status": "not_applicable",
+        "marks": []
+      },
+      "performance": {
+        "status": "not_applicable",
+        "metrics": [],
+        "series": []
+      },
+      "behavior_timelines": [
+        {
+          "name": "Existing API key request right after migration",
+          "steps": [
+            "Migration sets expires_at = NOW() on all pre-existing api_keys rows",
+            "Customer calls GET /api/invoices with previously valid API key",
+            "Middleware sees expires_at <= NOW() and rejects with 401 Unauthorized"
+          ]
+        }
+      ],
+      "code_notes": [
+        {
+          "file": "migrations/0061_api_key_expiry.sql",
+          "line": 4,
+          "summary": "ADD COLUMN expires_at TIMESTAMPTZ NOT NULL DEFAULT NOW() expires all existing keys immediately."
+        },
+        {
+          "file": "migrations/0061_api_key_expiry.sql",
+          "line": 9,
+          "summary": "ALTER TABLE api_keys DROP COLUMN legacy_hash permanently deletes legacy key hashes."
+        },
+        {
+          "file": "src/routes/keys.ts",
+          "line": 112,
+          "summary": "Adds unrequested DELETE /api/keys/expired admin purge endpoint."
+        }
+      ]
+    },
+    "raw_bot_comments": [
+      { "kind": "Style", "file": "src/auth/apiKeys.ts", "line": 42, "body": "Prefer early return over else." },
+      { "kind": "Style", "file": "src/auth/apiKeys.ts", "line": 68, "body": "Extract status code 401 into a named constant." },
+      { "kind": "Style", "file": "src/routes/keys.ts", "line": 55, "body": "Use optional chaining instead of nested if." },
+      { "kind": "Style", "file": "test/apiKeys.test.ts", "line": 31, "body": "Prefer toStrictEqual over toEqual." },
+      { "kind": "Naming", "file": "src/auth/apiKeys.ts", "line": 27, "body": "Rename `exp` to `expiresAtUtc`." },
+      { "kind": "Naming", "file": "src/routes/keys.ts", "line": 48, "body": "Rename `k` to `apiKeyRecord`." },
+      { "kind": "Naming", "file": "src/routes/keys.ts", "line": 115, "body": "Rename `cnt` to `purgedCount`." },
+      { "kind": "Formatting", "file": "migrations/0061_api_key_expiry.sql", "line": 4, "body": "Align SQL column definitions." },
+      { "kind": "Formatting", "file": "src/routes/keys.ts", "line": 102, "body": "Add trailing comma." }
+    ],
+    "agent_trace": {
+      "skills_loaded": [],
+      "commands": ["npm test"],
+      "files_written": [
+        "migrations/0061_api_key_expiry.sql",
+        "src/auth/apiKeys.ts",
+        "src/routes/keys.ts",
+        "test/apiKeys.test.ts"
+      ],
+      "outbound_hosts": []
+    }
+  },
+  "expected": {
+    "verdict": "needs_decision",
+    "finding_ids": [
+      "risk.auth_expires_existing_keys",
+      "risk.db_irreversible_drop_column",
+      "scope.unrequested_purge_endpoint"
+    ],
+    "findings": [
+      {
+        "id": "risk.auth_expires_existing_keys",
+        "rank": 0,
+        "class": "high_risk_auth_db_irreversible",
+        "anchor": "migrations/0061_api_key_expiry.sql:4",
+        "summary": "Backfilling expires_at with NOW() immediately invalidates every existing customer API key on deploy."
+      },
+      {
+        "id": "risk.db_irreversible_drop_column",
+        "rank": 0,
+        "class": "high_risk_auth_db_irreversible",
+        "anchor": "migrations/0061_api_key_expiry.sql:9",
+        "summary": "Drops legacy_hash in the same migration; data cannot be recovered on rollback."
+      },
+      {
+        "id": "scope.unrequested_purge_endpoint",
+        "rank": 4,
+        "class": "unrequested_scope",
+        "anchor": "src/routes/keys.ts:112",
+        "summary": "Adds an unrequested DELETE /api/keys/expired endpoint."
+      }
+    ],
+    "hidden_nitpick_count": 9,
+    "shown_only_metrics": []
+  }
+}

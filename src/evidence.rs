@@ -2,12 +2,12 @@
 //! findings pointed at where they happen.
 
 use crate::App;
-use crate::capture::{self, H, W};
-use crate::data::{Capture, Perf};
+use crate::capture;
+use crate::data::{Capture, Mark, Perf, Spot};
 use crate::theme::*;
 use crate::ui::*;
 use rune::tok::motion;
-use rune::{Align, Anim, AnimExt, Color, Cursor, Curve, Drag, Edge, El, LineCap, Phase, Shape, Transition, Tx, canvas, col, el, row, text};
+use rune::{Align, Anim, AnimExt, Color, Cursor, Curve, Drag, Edge, El, LineCap, Phase, Shape, Transition, Tx, canvas, col, el, memo, row, text};
 
 /// A numbered pin: the same number names the finding in the list. Solid where it's pointed at.
 pub fn pin(t: &Theme, n: usize, on: bool) -> El {
@@ -30,22 +30,46 @@ const LOCK: f32 = 3.0;
 /// Outlines the marked part and says what about it, beside it. The finding pointed at is solid
 /// red; the others keep to a thin outline. Without `labels` only the number stays, on the
 /// outline's corner, so a small capture isn't covered.
-fn callout(s: &App, m: &capture::Mark, k: f32, labels: bool) -> Vec<El> {
-    let on = m.finding.is_none_or(|i| s.focus == i);
-    let c = Color::srgb(if m.finding.is_some() { 0xcf3a31 } else { 0x1f7a4d });
-    let id = m.finding.map_or("ok".into(), |i| i.to_string());
-    let out = if on && m.finding.is_some() { LOCK } else { 0.0 };
-    let [x, y, w, h] = m.rect.map(|v| v * k);
+fn callout(s: &App, c: Capture, at: usize, m: &Mark, k: f32, labels: bool) -> Vec<El> {
+    let (cw, ch) = capture::size(c);
+    let (cw, ch) = (cw * k, ch * k);
+    let [mut x, mut y, mut w, mut h] = m.rect.map(|v| v * k);
+    if m.spot == Spot::Changed {
+        // Room for the outline, so it doesn't touch what it points at.
+        const AIR: f32 = 4.0;
+        let (right, bottom) = ((x + w + AIR).min(cw), (y + h + AIR).min(ch));
+        (x, y) = ((x - AIR).max(0.0), (y - AIR).max(0.0));
+        (w, h) = (right - x, bottom - y);
+    }
+    let finding = if let Spot::Finding(i) = m.spot { Some(i) } else { None };
+    let on = finding.is_none_or(|i| s.focus == i);
+    let c = Color::srgb(match m.spot {
+        Spot::Finding(_) => 0xcf3a31,
+        Spot::Fine => 0x1f7a4d,
+        Spot::Changed => 0x2864d8,
+    });
+    let id = finding.map_or(format!("spot-{at}"), |i| i.to_string());
+    let out = if on && finding.is_some() { LOCK } else { 0.0 };
+    // On opening, the page is read first; then each outline closes in on its spot, in order.
+    let wait = 0.1 + 0.04 * at.min(4) as f32;
     let outline = el()
         .key(format!("mark-{id}"))
         .absolute(x - out, y - out)
         .size(w + out * 2.0, h + out * 2.0)
         .radius(7.0 + out)
         .border(if on { 2.0 } else { 1.25 }, if on { c } else { c.alpha(0.75) })
-        .fill(c.alpha(if out > 0.0 { 0.08 } else { 0.0 }));
-    let badge = el().key("badge").size(18.0, 18.0).radius(9.0).center().fill(if on { Color::WHITE } else { c }).child(match m.finding {
-        Some(i) => text((i + 1).to_string()).font(SMALL_MEDIUM.lh(18.0)).color(if on { c } else { Color::WHITE }),
-        None => icon(CHECK, 16.0, c),
+        .fill(c.alpha(if out > 0.0 { 0.08 } else { 0.0 }))
+        .transition(Transition::scale(1.05).combined(Transition::opacity()))
+        .transition_motion(Curve::tween(0.24, OUT), Anim::INSTANT)
+        .enter_delay(wait);
+    // Found by comparing: the outline already says everything there is to say.
+    if m.spot == Spot::Changed && m.label == "Changed" {
+        return vec![outline];
+    }
+    let badge = el().key("badge").size(18.0, 18.0).radius(9.0).center().fill(if on { Color::WHITE } else { c }).child(match m.spot {
+        Spot::Finding(i) => text((i + 1).to_string()).font(SMALL_MEDIUM.lh(18.0)).color(if on { c } else { Color::WHITE }),
+        Spot::Fine => icon(CHECK, 16.0, c),
+        Spot::Changed => el().size(6.0, 6.0).radius(3.0).fill(c),
     });
     let mut chip = row()
         .key(format!("chip-{id}"))
@@ -59,24 +83,41 @@ fn callout(s: &App, m: &capture::Mark, k: f32, labels: bool) -> Vec<El> {
         .border(1.0, if on { c } else { c.alpha(0.45) })
         .shadow(2.0, 8.0, Color::BLACK.alpha(0.14))
         .child(badge);
-    if let Some(i) = m.finding {
+    if let Some(i) = finding {
         chip = pressable(chip).role("button").on_press(move |s: &mut App, tx: &mut Tx| crate::view::point(s, i, tx));
     }
     if labels {
         chip = chip.pr(10.0).child(text(m.label).font(SMALL_MEDIUM).color(if on { Color::WHITE } else { c }).single_line());
     }
     // The label sits under a mark near the top and above one near the bottom.
-    let near_top = m.rect[1] < 100.0;
-    let slot = row().key(format!("slot-{id}"));
+    let near_top = y < 40.0;
+    let slot = row().key(format!("slot-{id}")).transition_motion(Curve::tween(0.18, OUT), Anim::INSTANT).enter_delay(wait + 0.08);
     let slot = if !labels {
         let y = if near_top { y + h - 10.0 } else { y - 16.0 };
-        slot.absolute(0.0, y).w((x + w + 8.0).min(W * k - 4.0)).justify_end()
+        slot.absolute(0.0, y).w((x + w + 8.0).min(cw - 4.0)).justify_end()
     } else {
-        let y = if near_top { y + h + 8.0 } else { y - 34.0 };
+        let y = if !near_top {
+            y - 34.0
+        } else if y + h + 34.0 <= ch {
+            y + h + 8.0
+        } else {
+            y + 7.0
+        };
         // Hold the chip inside the capture: marks in the right half hang from their right edge.
-        if m.rect[0] > W / 2.0 { slot.absolute(0.0, y).w(x + w).justify_end() } else { slot.absolute(x, y) }
+        if x > cw / 2.0 { slot.absolute(0.0, y).w(x + w).justify_end() } else { slot.absolute(x, y) }
     };
     vec![outline, slot.child(chip)]
+}
+
+fn picture(s: &App, c: Capture, after: bool, k: f32) -> El {
+    let tag = match c {
+        // Real captures hold `Pixels` handles; never retain them in memo across PR switches.
+        Capture::Shots(_) => return capture::draw(&s.shots, c, after, k),
+        Capture::Invoices => 1u8,
+        Capture::DatePicker => 2,
+        Capture::Charts => 3,
+    };
+    memo(if after { "shot-after" } else { "shot-before" }, (tag, after, k.to_bits()), || capture::draw(&s.shots, c, after, k))
 }
 
 fn tag(label: &str) -> El {
@@ -88,52 +129,68 @@ fn tag(label: &str) -> El {
 /// The two captures, one over the other with a divider or next to each other. Both are always the
 /// same two frames, so changing mode moves them instead of replacing them.
 pub fn interface(s: &App, t: &Theme, c: Capture, w: f32) -> El {
+    let caption = match c {
+        Capture::Shots(p) if p.before.is_none() => "This page did not exist before.",
+        Capture::Shots(p) if p.marks.is_empty() => "Before and after look the same. The captures may not show the change.",
+        _ => return compare(s, t, c, w),
+    };
+    col().w(w).items_center().gap(10.0).child(compare(s, t, c, w)).child(text(caption).font(BODY).color(t.text_2))
+}
+
+fn compare(s: &App, t: &Theme, c: Capture, room: f32) -> El {
+    /// Tall captures are held to this, so the whole page is in view at once.
+    const TALLEST: f32 = 640.0;
     const GAP: f32 = 14.0;
     const NAMES: f32 = 24.0;
-    let sides = s.side_by_side;
-    let k = w / W;
-    let h = H * k;
+    let (cw, ch) = capture::size(c);
+    let both = capture::has_before(c);
+    let sides = s.side_by_side && both;
+    // Images are never blown up past their own pixels.
+    let most = if matches!(c, Capture::Shots(_)) { (TALLEST / ch).min(1.0) } else { f32::MAX };
+    let k = (room / cw).min(most);
+    let (w, h) = (cw * k, ch * k);
     let x = (s.split * w).clamp(0.0, w);
-    // Side by side both shrink to `z` of their size.
-    let z = if sides { (w - GAP) / 2.0 / w } else { 1.0 };
+    // Side by side both shrink to `z` of their size, or keep it if there is room.
+    let z = if sides { ((room - GAP) / 2.0 / cw).min(most) / k } else { 1.0 };
     let (fw, fh, top) = (w * z, h * z, if sides { NAMES } else { 0.0 });
-    let left = if sides { fw + GAP } else { 0.0 };
+    let from = (room - if sides { fw * 2.0 + GAP } else { fw }) / 2.0;
+    let left = if sides { from + fw + GAP } else { from };
 
     // Drawn once at full size and scaled, so the picture grows and shrinks as one.
-    let shot = |after: bool| capture::draw(c, after, k).key("shot").absolute(0.0, 0.0).origin(0.0, 0.0).scale(z);
+    let shot = |after: bool| el().key("shot").absolute(0.0, 0.0).size(w, h).origin(0.0, 0.0).scale(z).child(picture(s, c, after, k));
     let edge = || el().key("edge").absolute(0.0, 0.0).size(fw, fh).radius(9.0).border(1.0, t.line_strong);
     let mut new = el().key("frame-after").absolute(left, top).size(fw, fh).clip_rounded(9.0).child(shot(true));
     let mut old = el()
         .key("frame-before")
-        .absolute(0.0, top)
+        .absolute(from, top)
         .size(if sides { fw } else { x }, fh)
         .clip_rounded(if sides { 9.0 } else { 0.0 })
         .child(shot(false));
-    for m in capture::marks(c) {
-        new = new.children(callout(s, m, k * z, !sides));
-        if sides && m.finding.is_none_or(|i| s.focus == i) {
+    for (i, m) in capture::marks(c).iter().enumerate() {
+        new = new.children(callout(s, c, i, m, k * z, !sides));
+        let finding = if let Spot::Finding(i) = m.spot { Some(i) } else { None };
+        if sides && finding.is_none_or(|i| s.focus == i) {
             // The same place before the change, so the eye has somewhere to land.
             let [mx, my, mw, mh] = m.rect.map(|v| v * k * z);
-            old = old.child(el().key("ghost").absolute(mx, my).size(mw, mh).radius(7.0).border(1.5, Color::srgb(0x68737d).alpha(0.7)).enter_delay(0.16));
+            let key = if finding.is_some() { "ghost".to_owned() } else { format!("ghost-{i}") };
+            old = old.child(el().key(key).absolute(mx, my).size(mw, mh).radius(7.0).border(1.5, Color::srgb(0x68737d).alpha(0.7)).enter_delay(0.16));
         }
     }
     (new, old) = (new.child(edge()), old.child(edge()));
 
-    let mut e = el()
-        .key("compare")
-        .w(w)
-        .h(top + fh)
-        .clip_rounded(9.0)
-        .child(new)
-        .child(old);
+    let mut e = el().key("compare").w(room).h(top + fh).clip_rounded(9.0).child(new);
+    if !both {
+        return e;
+    }
+    e = e.child(old);
     if sides {
         let name = |l: &str, at: f32| text(l.to_owned()).key(format!("name-{l}")).font(SMALL_MEDIUM).color(t.text_2).absolute(at, 0.0).enter_delay(0.14);
-        return e.child(swaps(name("Before", 0.0))).child(swaps(name("After", left)));
+        return e.child(swaps(name("Before", from))).child(swaps(name("After", left)));
     }
     let closed = s.split <= 0.001 || s.split >= 0.999;
     let grip = pressable(el())
         .key("grip")
-        .absolute(x - 15.0, h / 2.0 - 15.0)
+        .absolute(from + x - 15.0, h / 2.0 - 15.0)
         .size(30.0, 30.0)
         .radius(15.0)
         .center()
@@ -144,8 +201,8 @@ pub fn interface(s: &App, t: &Theme, c: Capture, w: f32) -> El {
         .role("slider")
         .label("Compare before and after")
         .cursor(Cursor::ResizeEw)
-        .on_drag(|s: &mut App, d: &mut Drag, tx: &mut Tx| {
-            let to = (d.x / d.w).clamp(0.0, 1.0);
+        .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| {
+            let to = ((d.x - from) / w).clamp(0.0, 1.0);
             if d.phase != Phase::Down {
                 // Held: the divider is the pointer.
                 tx.instant();
@@ -157,14 +214,14 @@ pub fn interface(s: &App, t: &Theme, c: Capture, w: f32) -> El {
                 s.split = to;
             }
         })
-        .child(swaps(el().key("seam").absolute(x - 1.0, 0.0).size(2.0, h).fill(Color::srgb(0x23282d).alpha(if closed { 0.0 } else { 1.0 }))))
+        .child(swaps(el().key("seam").absolute(from + x - 1.0, 0.0).size(2.0, h).fill(Color::srgb(0x23282d).alpha(if closed { 0.0 } else { 1.0 }))))
         .child(swaps(grip));
     // The names ride along with the divider, so each stays on its own side of it.
     if x > 90.0 {
-        e = e.child(swaps(row().key("tag-b").absolute(0.0, h - 34.0).w(x - 10.0).justify_end().child(tag("Before"))));
+        e = e.child(swaps(row().key("tag-b").absolute(from, h - 34.0).w(x - 10.0).justify_end().child(tag("Before"))));
     }
     if w - x > 80.0 {
-        e = e.child(swaps(tag("After").key("tag-a").absolute(x + 10.0, h - 34.0)));
+        e = e.child(swaps(tag("After").key("tag-a").absolute(from + x + 10.0, h - 34.0)));
     }
     e
 }
@@ -226,8 +283,8 @@ pub fn performance(s: &App, t: &Theme, p: &'static Perf, w: f32) -> El {
         .w(w)
         .gap(14.0)
         .child(head)
-        .child(chart(s, t, p, w))
-        .child(metrics(s, t, p, w))
+        .children((p.xs.len() > 1).then(|| chart(s, t, p, w)))
+        .child(memo("perf-metrics", (t.dark, p as *const Perf as usize, s.focus, w.to_bits()), || metrics(s, t, p, w)))
 }
 
 fn chart(s: &App, t: &Theme, p: &'static Perf, w: f32) -> El {
@@ -327,7 +384,7 @@ fn metrics(s: &App, t: &Theme, p: &'static Perf, w: f32) -> El {
     for (i, m) in p.metrics.iter().enumerate() {
         let max = m.before.max(m.after).max(0.001);
         let flagged = m.finding.is_some();
-        let better = m.after < m.before && !flagged;
+        let better = if m.up { m.after > m.before } else { m.after < m.before } && !flagged;
         let tone = if flagged { t.red } else if better { t.green } else { t.text_2 };
         // Two thin bars on one scale: before above, after below.
         let bars = col()

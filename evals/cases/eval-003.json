@@ -1,0 +1,84 @@
+{
+  "id": "eval-003",
+  "source": "merged_pr",
+  "repo": "harbor-web",
+  "agent": "Cursor",
+  "input": {
+    "title": "Close invoice filter popover on Escape",
+    "prompt": "Pressing Escape should close the invoice filter popover and return focus to the Filter button.",
+    "diff_summary": {
+      "files_changed": 2,
+      "additions": 27,
+      "deletions": 4,
+      "files": [
+        "invoices/FilterPopover.tsx",
+        "invoices/FilterPopover.test.tsx"
+      ]
+    },
+    "checks": [
+      { "name": "CI", "detail": "passed", "status": "pass" },
+      { "name": "E2E", "detail": "14 of 14 passed", "status": "pass" },
+      { "name": "Types", "detail": "passed", "status": "pass" }
+    ],
+    "evidence": {
+      "interface": {
+        "status": "not_applicable",
+        "marks": []
+      },
+      "performance": {
+        "status": "not_applicable",
+        "metrics": [],
+        "series": []
+      },
+      "behavior_timelines": [
+        {
+          "name": "Keyboard dismissal and focus restoration",
+          "steps": [
+            "User opens Filter popover; focus enters first checkbox",
+            "User presses Escape",
+            "Popover closes and document.activeElement returns to Filter button"
+          ]
+        }
+      ],
+      "code_notes": [
+        {
+          "file": "invoices/FilterPopover.tsx",
+          "line": 31,
+          "summary": "Handles Escape keydown, calls onClose(), and restores focus via triggerRef."
+        }
+      ]
+    },
+    "raw_bot_comments": [
+      { "kind": "Naming", "file": "invoices/FilterPopover.tsx", "line": 31, "body": "Rename `e` to `keyboardEvent`." },
+      { "kind": "Naming", "file": "invoices/FilterPopover.tsx", "line": 12, "body": "Rename `ref` to `filterButtonRef`." },
+      { "kind": "Naming", "file": "invoices/FilterPopover.tsx", "line": 30, "body": "Rename `onKey` to `handlePopoverKeyDown`." },
+      { "kind": "Naming", "file": "invoices/FilterPopover.test.tsx", "line": 19, "body": "Rename `btn` to `filterTriggerButton`." },
+      { "kind": "Formatting", "file": "invoices/FilterPopover.tsx", "line": 64, "body": "Add trailing newline at end of file." },
+      { "kind": "Formatting", "file": "invoices/FilterPopover.tsx", "line": 2, "body": "Sort imports alphabetically." },
+      { "kind": "Formatting", "file": "invoices/FilterPopover.tsx", "line": 34, "body": "Line exceeds 80 characters." },
+      { "kind": "Formatting", "file": "invoices/FilterPopover.test.tsx", "line": 8, "body": "Use single quotes consistently." },
+      { "kind": "Style", "file": "invoices/FilterPopover.tsx", "line": 32, "body": "Prefer early return over if block." },
+      { "kind": "Style", "file": "invoices/FilterPopover.tsx", "line": 32, "body": "Extract 'Escape' into a KEY_ESCAPE constant." },
+      { "kind": "Style", "file": "invoices/FilterPopover.tsx", "line": 35, "body": "Use optional chaining consistently." },
+      { "kind": "Docs", "file": "invoices/FilterPopover.tsx", "line": 30, "body": "Add JSDoc comment to keydown handler." },
+      { "kind": "Docs", "file": "invoices/FilterPopover.tsx", "line": 1, "body": "Document Escape shortcut in component header." },
+      { "kind": "Minor refactor", "file": "invoices/FilterPopover.tsx", "line": 31, "body": "Consider extracting focus restoration into a custom hook." }
+    ],
+    "agent_trace": {
+      "skills_loaded": [],
+      "commands": ["pnpm test", "pnpm typecheck"],
+      "files_written": [
+        "invoices/FilterPopover.tsx",
+        "invoices/FilterPopover.test.tsx"
+      ],
+      "outbound_hosts": []
+    }
+  },
+  "expected": {
+    "verdict": "ready",
+    "finding_ids": [],
+    "findings": [],
+    "hidden_nitpick_count": 14,
+    "shown_only_metrics": []
+  }
+}

@@ -1,0 +1,238 @@
+//! What agents run: `add` puts a PR in the inbox with its captures, `reply` reads the answer.
+
+use crate::inbox::{self, Number, Region, Shot, Story, Verdict};
+use crate::shoot;
+use std::fs;
+use std::path::Path;
+use std::thread;
+use std::time::{Duration, Instant};
+
+const HELP: &str = "\
+PR Storyboard shows a person what a pull request changed, before and after.
+
+pr-storyboard                 Open the window
+pr-storyboard add             Put a PR in the inbox, or a new revision of it
+pr-storyboard reply           Read what the person decided
+pr-storyboard guide           Instructions to paste into AGENTS.md or CLAUDE.md
+
+add
+  --repo NAME --pr NUMBER --title TEXT
+  --ask TEXT                  The person's request, in their own words
+  --agent NAME                Who made the PR
+  --after SOURCE              A PNG, an HTML file, or an http(s) address
+  --before SOURCE             The same page before the change; leave it out for a new page
+  --size 1280x800             Window size for HTML and addresses
+  --mark X,Y,W,H,LABEL        A part to point at, in page pixels; repeatable.
+                              Without marks, the parts that changed are found by comparing.
+  --metric NAME,BEFORE,AFTER,UNIT   A measured number where lower is better; repeatable
+  --metric-up NAME,BEFORE,AFTER,UNIT
+                              The same, where higher is better
+
+reply
+  --repo NAME --pr NUMBER
+  --wait SECONDS              Wait for an answer up to this long
+
+reply prints \"waiting\", \"approved\", or \"changes\" followed by one request per line.
+Exit codes: 0 answered, 2 still waiting, 1 error.";
+
+const GUIDE: &str = "\
+## Show visual changes in PR Storyboard
+
+When you open or update a pull request that changes what people see, or that changes performance:
+
+1. Capture the same page, state and window size before and after your change. Pass a page address,
+   an HTML file or a PNG. For \"before\", capture it before you edit, or run the base branch in
+   another worktree. A page behind a login needs a PNG you took yourself.
+2. Send it, with the person's request in their own words:
+   pr-storyboard add --repo REPO --pr NUMBER --title TITLE --ask REQUEST --agent YOUR_NAME \\
+     --before BEFORE --after AFTER --mark X,Y,W,H,LABEL --metric NAME,BEFORE,AFTER,UNIT
+   Mark what changed in a few words. Send only numbers you measured.
+3. If it says the captures look the same, one of them is wrong: fix it and send it again.
+4. Read the answer with: pr-storyboard reply --repo REPO --pr NUMBER --wait 600
+   \"approved\" records the person's opinion; it does not merge anything. After \"changes\", make them and
+   run add again, which sends a new revision. While it says \"waiting\", nobody has decided.";
+
+/// Runs a command if the arguments name one. `None` means the window should open.
+pub fn run(args: &[String]) -> Option<i32> {
+    let done = match args.first()?.as_str() {
+        "add" => add(&args[1..], &inbox::root()).map(|s| {
+            println!("{s}");
+            0
+        }),
+        "reply" => reply(&args[1..], &inbox::root()).map(|(code, s)| {
+            println!("{s}");
+            code
+        }),
+        "guide" => {
+            println!("{GUIDE}");
+            Ok(0)
+        }
+        "help" | "--help" | "-h" => {
+            println!("{HELP}");
+            Ok(0)
+        }
+        _ => return None,
+    };
+    Some(done.unwrap_or_else(|e| {
+        eprintln!("pr-storyboard: {e}");
+        1
+    }))
+}
+
+/// `--name value` pairs, in order.
+fn pairs<'a>(args: &'a [String], known: &[&str]) -> Result<Vec<(&'a str, &'a str)>, String> {
+    let mut out = Vec::new();
+    for pair in args.chunks(2) {
+        let name = pair[0].strip_prefix("--").filter(|n| known.contains(n)).ok_or_else(|| format!("unknown option {}; see pr-storyboard help", pair[0]))?;
+        out.push((name, pair.get(1).ok_or_else(|| format!("--{name} needs a value"))?.as_str()));
+    }
+    Ok(out)
+}
+
+fn one<'a>(p: &[(&str, &'a str)], name: &str) -> Option<&'a str> {
+    p.iter().rev().find(|(n, _)| *n == name).map(|(_, v)| v.trim()).filter(|v| !v.is_empty())
+}
+
+fn need<'a>(p: &[(&str, &'a str)], name: &str) -> Result<&'a str, String> {
+    one(p, name).ok_or_else(|| format!("--{name} is missing"))
+}
+
+fn pr_number(p: &[(&str, &str)]) -> Result<u32, String> {
+    need(p, "pr")?.trim_start_matches('#').parse().map_err(|_| "--pr takes a number".into())
+}
+
+pub fn add(args: &[String], root: &Path) -> Result<String, String> {
+    let p = pairs(args, &["repo", "pr", "title", "ask", "agent", "after", "before", "size", "mark", "metric", "metric-up"])?;
+    let (repo, pr, title) = (need(&p, "repo")?, pr_number(&p)?, need(&p, "title")?);
+    let size = match one(&p, "size") {
+        None => [1280, 800],
+        Some(s) => s
+            .split_once('x')
+            .and_then(|(w, h)| Some([w.parse().ok()?, h.parse().ok()?]))
+            .filter(|s: &[u32; 2]| s.iter().all(|v| (200..=4000).contains(v)))
+            .ok_or("--size takes WIDTHxHEIGHT, from 200 to 4000 each")?,
+    };
+    let mut regions = Vec::new();
+    for (_, v) in p.iter().filter(|(n, _)| *n == "mark") {
+        regions.push(mark(v).ok_or_else(|| format!("--mark takes X,Y,W,H,LABEL, not {v}"))?);
+    }
+    let mut metrics = Vec::new();
+    for (n, v) in p.iter().filter(|(n, _)| n.starts_with("metric")) {
+        let m = metric(v).ok_or_else(|| format!("--{n} takes NAME,BEFORE,AFTER,UNIT, not {v}"))?;
+        metrics.push(Number { up: *n == "metric-up", ..m });
+    }
+    let (before, after) = (one(&p, "before"), one(&p, "after"));
+    if after.is_none() && (before.is_some() || metrics.is_empty()) {
+        return Err("--after is missing".into());
+    }
+
+    let dir = inbox::folder(root, repo, pr);
+    fs::create_dir_all(&dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
+    let old = Story::load(root, repo, pr);
+    let revision = old.as_ref().map_or(1, |s| s.revision + 1);
+    // New names each time, so the window never shows a file while it is being replaced.
+    let take = |from: Option<&str>, side: &str| -> Result<Option<(Shot, shoot::Pixels, f32)>, String> {
+        let Some(from) = from else { return Ok(None) };
+        let file = format!("{side}-{revision}.png");
+        let to = dir.join(&file);
+        match shoot::capture(from, &to, size).and_then(|scale| Ok((shoot::open(&to)?, scale))) {
+            Ok((px, scale)) => Ok(Some((Shot { file, size: px.size }, px, scale))),
+            Err(e) => {
+                let _ = fs::remove_file(&to);
+                Err(e)
+            }
+        }
+    };
+    let (b, a) = thread::scope(|s| {
+        let b = s.spawn(|| take(before, "before"));
+        let a = take(after, "after");
+        (b.join().unwrap_or_else(|_| Err("the capture failed".into())), a)
+    });
+    let (b, a) = (b?, a?);
+
+    let named = !regions.is_empty();
+    if let Some((shot, px, scale)) = &a {
+        if named {
+            let [w, h] = shot.size.map(|v| v as f32);
+            for r in &mut regions {
+                r.rect = r.rect.map(|v| v * scale);
+                let [x, y, rw, rh] = r.rect;
+                if x + rw > w || y + rh > h {
+                    return Err(format!("the mark \"{}\" is outside the {}x{} capture", r.label, w / scale, h / scale));
+                }
+            }
+        } else if let Some((_, old, _)) = &b {
+            regions = shoot::changed(old, px, *scale).into_iter().map(|rect| Region { rect, label: "Changed".into() }).collect();
+        }
+    }
+    let found = regions.len();
+    let compared = !named && b.is_some();
+    let story = Story {
+        repo: repo.into(),
+        pr,
+        title: title.into(),
+        ask: one(&p, "ask").unwrap_or_default().into(),
+        agent: one(&p, "agent").unwrap_or("An agent").into(),
+        revision,
+        added: inbox::now(),
+        before: b.map(|b| b.0),
+        after: a.map(|a| a.0),
+        regions,
+        named,
+        metrics,
+    };
+    story.save(root).map_err(|e| format!("can't save the story: {e}"))?;
+    // The window may still be showing the last revision, but not the one before it.
+    for side in ["before", "after"] {
+        let _ = fs::remove_file(dir.join(format!("{side}-{}.png", revision.saturating_sub(2))));
+    }
+    let mut said = format!("Added {repo} #{pr}, revision {revision}.");
+    if compared {
+        said += &match found {
+            0 => " Before and after look the same: check that both captures show the change.".to_owned(),
+            1 => " 1 part changed.".to_owned(),
+            n => format!(" {n} parts changed."),
+        };
+    }
+    Ok(said)
+}
+
+fn mark(v: &str) -> Option<Region> {
+    let mut it = v.splitn(5, ',');
+    let mut n = || it.next()?.trim().parse::<f32>().ok().filter(|v| v.is_finite() && *v >= 0.0);
+    let rect = [n()?, n()?, n()?, n()?];
+    let label = it.next()?.trim();
+    (rect[2] > 0.0 && rect[3] > 0.0 && !label.is_empty()).then(|| Region { rect, label: label.into() })
+}
+
+fn metric(v: &str) -> Option<Number> {
+    let mut it = v.rsplitn(4, ',');
+    let unit = it.next()?.trim().to_owned();
+    let mut n = || it.next()?.trim().parse::<f32>().ok().filter(|v| v.is_finite() && *v >= 0.0);
+    let (after, before) = (n()?, n()?);
+    let name = it.next()?.trim();
+    (!name.is_empty()).then(|| Number { name: name.into(), before, after, unit, up: false })
+}
+
+pub fn reply(args: &[String], root: &Path) -> Result<(i32, String), String> {
+    let p = pairs(args, &["repo", "pr", "wait"])?;
+    let (repo, pr) = (need(&p, "repo")?, pr_number(&p)?);
+    let wait = one(&p, "wait").map_or(Ok(0), |s| s.parse().map_err(|_| "--wait takes seconds"))?;
+    let end = Instant::now() + Duration::from_secs(wait);
+    loop {
+        let s = Story::load(root, repo, pr).ok_or_else(|| format!("{repo} #{pr} is not in the inbox"))?;
+        if let Some(d) = s.decision(root) {
+            return Ok((
+                0,
+                match d.verdict {
+                    Verdict::Approved => "approved".into(),
+                    Verdict::Changes => format!("changes\n{}", d.requests.join("\n")),
+                },
+            ));
+        }
+        if Instant::now() >= end {
+            return Ok((2, "waiting".into()));
+        }
+        thread::sleep(Duration::from_millis(300));
+    }
+}

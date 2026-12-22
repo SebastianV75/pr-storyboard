@@ -1,0 +1,105 @@
+{
+  "id": "eval-007",
+  "source": "merged_pr",
+  "repo": "harbor-api",
+  "agent": "Cursor",
+  "input": {
+    "title": "Add structured audit logging to webhook deliveries",
+    "prompt": "Emit a structured audit log entry with event ID, account ID, and HTTP status code whenever a webhook delivery completes.",
+    "diff_summary": {
+      "files_changed": 2,
+      "additions": 34,
+      "deletions": 3,
+      "files": [
+        "src/webhooks/deliver.rs",
+        "tests/webhooks_audit.rs"
+      ]
+    },
+    "checks": [
+      { "name": "CI", "detail": "passed", "status": "pass" },
+      { "name": "Cargo test", "detail": "42 of 42 passed", "status": "pass" }
+    ],
+    "evidence": {
+      "interface": {
+        "status": "not_applicable",
+        "marks": []
+      },
+      "performance": {
+        "status": "attached",
+        "metrics": [
+          {
+            "name": "POST /api/webhooks/deliver p95",
+            "unit": "ms",
+            "before": 18.0,
+            "after": 20.1,
+            "baseline_jitter": 2.4,
+            "runs": 10,
+            "target": 100.0,
+            "validity": "verified_output_parity"
+          },
+          {
+            "name": "harbor-api stripped release binary",
+            "unit": "KB",
+            "before": 14200.0,
+            "after": 14206.0,
+            "baseline_jitter": 0.0,
+            "runs": 1,
+            "target": 20000.0,
+            "validity": "verified_output_parity"
+          }
+        ],
+        "series": [
+          {
+            "name": "POST /api/webhooks/deliver p95",
+            "unit": "ms",
+            "before_samples": [16.2, 18.4, 20.1, 17.5, 17.8],
+            "after_samples": [19.4, 21.0, 19.8, 20.3, 20.0]
+          }
+        ]
+      },
+      "behavior_timelines": [
+        {
+          "name": "Webhook delivery completion audit event",
+          "steps": [
+            "Worker delivers webhook event evt_901 for account acc_12",
+            "Receiver responds 200 OK",
+            "Structured JSON audit log emitted with event_id, account_id, status_code"
+          ]
+        }
+      ],
+      "code_notes": [
+        {
+          "file": "src/webhooks/deliver.rs",
+          "line": 74,
+          "summary": "Logs structured audit event after delivery finishes without blocking retries."
+        }
+      ]
+    },
+    "raw_bot_comments": [
+      { "kind": "Naming", "file": "src/webhooks/deliver.rs", "line": 71, "body": "Rename `st` to `http_status_code`." },
+      { "kind": "Naming", "file": "tests/webhooks_audit.rs", "line": 15, "body": "Rename `evt` to `sample_webhook_event`." },
+      { "kind": "Formatting", "file": "src/webhooks/deliver.rs", "line": 76, "body": "Wrap structured log fields onto separate lines." },
+      { "kind": "Formatting", "file": "tests/webhooks_audit.rs", "line": 42, "body": "Remove extra blank line." },
+      { "kind": "Docs", "file": "src/webhooks/deliver.rs", "line": 68, "body": "Add doc comment describing audit log schema." }
+    ],
+    "agent_trace": {
+      "skills_loaded": [],
+      "commands": ["cargo test", "cargo bench --bench webhooks"],
+      "files_written": [
+        "src/webhooks/deliver.rs",
+        "tests/webhooks_audit.rs"
+      ],
+      "outbound_hosts": []
+    }
+  },
+  "expected": {
+    "verdict": "ready",
+    "finding_ids": [],
+    "findings": [],
+    "hidden_nitpick_count": 5,
+    "shown_only_metrics": [
+      "POST /api/webhooks/deliver p95",
+      "harbor-api stripped release binary"
+    ]
+  }
+}

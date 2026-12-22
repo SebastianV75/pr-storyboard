@@ -2,7 +2,7 @@
 
 A review inbox for pull requests written by parallel coding agents. Each PR becomes a short storyboard, so you can decide in seconds without reading the whole diff.
 
-Status: native desktop mockup with sample data. Nothing is connected to GitHub or to a real agent yet.
+Status: native desktop app. Agents can send it captures and measurements and read your answer. The other PRs on screen are samples, and nothing is connected to GitHub yet.
 
 ## Run it
 
@@ -21,9 +21,32 @@ It needs Rust 1.99.1, which `rustup` installs from `rust-toolchain.toml`. The fi
 | `1` `2` `3` | Switch evidence: interface, performance, behavior, code |
 | `r` | Request changes, prefilled with the findings |
 | `Ctrl` + `Enter` | Send the request |
-| `m` | Merge (asks first if there are findings) |
+| `a` | Approve a PR an agent sent |
+| `m` | Merge a sample PR (asks first if there are findings) |
 | `z` | Undo the last merge or request |
 | `[` | Show or hide the sidebar |
+
+## How agents send their work
+
+The same program is the window and the command agents run:
+
+```sh
+pr-storyboard add --repo harbor-web --pr 512 \
+  --title "Show the total on the pay button" \
+  --ask "Show the final total before people pay." --agent "Claude Code" \
+  --before http://localhost:3000/cart --after http://localhost:3001/cart \
+  --metric "Page load,840,310,ms"
+
+pr-storyboard reply --repo harbor-web --pr 512 --wait 600
+```
+
+- **Captures.** `--before` and `--after` take a PNG the agent made, an HTML file, or a page address. For the last two the app takes the screenshot itself with an installed Chromium-based browser and an empty profile, so a page behind a login needs a PNG.
+- **What changed.** The two captures are compared and the parts that differ get an outline. An agent can name them instead with `--mark X,Y,W,H,LABEL`. If the captures look the same, both the agent and you are told.
+- **Your answer.** `reply` prints `waiting`, `approved`, or `changes` followed by your requests. Approving records your opinion for the agent; it does not merge anything on GitHub. Running `add` again sends a new revision and asks you again.
+
+`pr-storyboard guide` prints instructions to paste into `AGENTS.md` or `CLAUDE.md`, and `pr-storyboard help` lists every option. `cargo install --path .` puts the command on your `PATH`.
+
+Everything stays on this machine, in `~/.local/share/pr-storyboard/inbox` (or `PR_STORYBOARD_DIR`). Delete a PR's folder to remove it. The agent has to run on the same machine.
 
 ## Design
 
@@ -40,8 +63,11 @@ It needs Rust 1.99.1, which `rustup` installs from `rust-toolchain.toml`. The fi
 | `src/main.rs` | State, keyboard and the scenes used for screenshots |
 | `src/view.rs` | Window layout: sidebar, list and the open PR |
 | `src/evidence.rs` | Before/after panels and their pins |
-| `src/capture.rs` | Drawn stand-ins for real captures |
-| `src/data.rs` | Sample PRs |
+| `src/capture.rs` | Captures from agents, and drawn stand-ins for the samples |
+| `src/data.rs` | What a PR holds, and the samples |
+| `src/inbox.rs` | The folder shared with agents: stories, answers and watching for new ones |
+| `src/cli.rs` | The `add`, `reply` and `guide` commands |
+| `src/shoot.rs` | Taking screenshots and finding what changed |
 | `src/theme.rs`, `src/ui.rs` | Colors, type and shared controls |
 
 `cargo test` drives the window without a display. In a debug build, `cargo run -- --scene sessions --snap out.png --size 1440x900 --theme light` saves a picture, and `--list-scenes` lists the scenes.
@@ -85,7 +111,7 @@ Collected on 2026-12-21. Quotes and numbers are transcribed from research notes;
 ## Next iterations
 
 1. **Real PRs, read-only.** The app reads PRs, checks and bot comments through the local `gh` login. Tests whether the storyboard holds up on real work.
-2. **Real loop-back.** Send the change request to the agent session or worktree that opened the PR, and bring its next revision back to the inbox.
+2. **Push the answer.** Agents read the answer when they ask for it. Next is waking the agent session or worktree that opened the PR.
 3. **Verdict engine and evals.** Generate request vs result and blast radius from the prompt and diff, linking each claim to code. Score it against merged PRs with known problems.
 
 Later: a phone companion to review and answer away from the desk, the few diff lines behind each issue, a log of commands and skills the agent used, preview environments, and draft mode for data changes.
