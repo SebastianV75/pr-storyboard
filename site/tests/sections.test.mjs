@@ -190,5 +190,14 @@ describe("queue and numbers", { concurrency: 4 }, () => {
           assert.ok(end <= queue, `a title ends at ${end}`);
         }
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+        // Where each stage has its own handle, it stands over nothing that has to be read.
+        for (const [id, selector] of [["#queue", "#queue [data-was] > svg"], ["#numbers", "#numbers [data-piece=number]"]]) {
+          const handle = await page.locator(`${id} [data-line-move] > div:last-child span`).first().boundingBox();
+          for (const e of await page.locator(selector).all()) {
+            const box = await e.boundingBox();
+            const apart = box.x >= handle.x + handle.width || box.y >= handle.y + handle.height || box.y + box.height <= handle.y;
+            assert.ok(apart, `the handle of ${id} is over ${selector}`);
+          }
+        }
       }));
 });

@@ -17,14 +17,15 @@ const pulls = [
 
 <Comparison id="queue" rest={38} narrow={4} class="flex flex-col gap-10 py-section">
   <PairedHeading before="A list of pull requests." after="What needs you, and why." />
-  <Stage name="pull requests" labels={["Titles", "Sorted"]} className="h-124">
-    <div slot="before" class="h-full pr-page pt-14 pl-[calc(var(--rest-narrow)+var(--page))] wide:w-(--rest) wide:pr-half-gutter wide:pl-page">
+  {/* At its narrow rest there is no room left of the line: half a label would show. */}
+  <Stage name="pull requests" labels={["Titles", "Sorted"]} className="h-124 [&_[data-line-move]>span:first-child]:hidden wide:[&_[data-line-move]>span:first-child]:flex">
+    <div slot="before" class="h-full pr-page pt-14 pl-[calc(var(--rest-narrow)+--spacing(8))] wide:w-(--rest) wide:pr-half-gutter wide:pl-page">
       <p class="h-8 type-note text-soft">Newest first</p>
       <ol>
         {pulls.toSorted((a, b) => a.was - b.was).map(({ title }) => <li class="flex min-h-16 items-center type-lead">{title}</li>)}
       </ol>
     </div>
-    <div slot="after" class="h-full bg-panel pt-14 pr-page pl-[calc(var(--rest-narrow)+var(--page))] wide:pl-[calc(var(--rest)+var(--spacing-half-gutter))]">
+    <div slot="after" class="h-full bg-panel pt-14 pr-page pl-[calc(var(--rest-narrow)+--spacing(8))] wide:pl-[calc(var(--rest)+var(--spacing-half-gutter))]">
       <div class="max-w-xl">
         <p class="h-8 type-note text-soft">To decide</p>
         <ul data-arrive data-sort>
