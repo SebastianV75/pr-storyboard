@@ -13,21 +13,32 @@ npm test         # demo and accessibility, on dist/; needs Chrome or Chromium
 
 ## Deploy
 
-Not deployed yet. Any static host works:
+The site is meant to live at `https://twoup.sebasval.dev`, as a container. `Dockerfile` builds the page with Node and serves it with Caddy, as plain HTTP on port 80: HTTPS belongs to whatever is in front.
+
+```sh
+docker build -t twoup-site .
+docker run --rm -p 8080:80 twoup-site   # http://localhost:8080
+```
+
+In Coolify:
 
 | Setting | Value |
 | --- | --- |
-| Root directory | `site` |
-| Node | 22.23.4 or newer |
-| Build command | `npm ci && npm run build` |
-| Folder to publish | `dist` |
+| Build pack | Dockerfile |
+| Base directory | `/site` |
+| Dockerfile | `/Dockerfile` |
+| Port | `80` |
 
-Two optional variables, read when building:
+Any static host works too: run `npm ci && npm run build` with Node 22.23.4 or newer and publish `dist`.
 
-| Variable | Example | What it does |
+Two optional variables, read when building, not when the container starts:
+
+| Variable | In the container | What it does |
 | --- | --- | --- |
-| `SITE_URL` | `https://example.com` | Adds the canonical address and the image for link previews. Set it before going public. |
-| `BASE_PATH` | `/twoup/` | Only when the site lives in a subfolder. |
+| `SITE_URL` | `https://twoup.sebasval.dev`, or another with `--build-arg` | Adds the canonical address, the image for link previews and the sitemap. Without the container it has no default, so set it before going public. |
+| `BASE_PATH` | Not used: it serves from the root | Only when the site lives in a subfolder, such as `/twoup/`. |
+
+`Caddyfile` holds the cache rules, the security headers and the not-found page.
 
 `dist/404.html` is the not-found page. Files in `dist/_astro/` never change under the same name, so they can be cached forever.
 

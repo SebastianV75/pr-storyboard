@@ -1,0 +1,10 @@
+node_modules
+dist
+.astro
+.git
+.env*
+.claude
+tests
+README.md
+Dockerfile
+.dockerignore
