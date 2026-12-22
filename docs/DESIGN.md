@@ -14,7 +14,7 @@
 
 ## Voice
 
-Use direct, compact language for developers. Lead with evidence and the decision it supports. Current direction: **“Two captures. One decision.”** A product headline can say: **“Your agents ship fast. Twoup shows you what they shipped.”** Avoid “AI-powered”, and hype. Say plainly what goes to GitHub and what stays on this machine, and never suggest that a merge can be undone after it is sent.
+Use direct, compact language for developers. Lead with evidence and the decision it supports. Current direction: **“Two captures. One decision.”** A product headline can say: **“Your agents ship fast. Twoup shows you what they shipped.”** Avoid “AI-powered”, and hype. Say plainly what goes to GitHub and what stays on this machine, and never suggest that a merge can be undone after it is sent. News about the app itself stays in one row under the list, and nothing installs or restarts until someone asks.
 
 ## Avoid
 

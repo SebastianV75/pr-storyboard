@@ -1155,7 +1155,7 @@ fn letters_stay_shortcuts_while_a_list_has_the_focus() {
     let second = id(&rt);
     assert_ne!(second, 482);
     // Nothing is called this, and typing it must not go looking for a title either.
-    press(&mut rt, "u");
+    press(&mut rt, "i");
     assert_eq!((id(&rt), focused(&rt)), (second, format!("pr-{second}")));
     press(&mut rt, "k");
     tab_to(&mut rt, "finding-0");
