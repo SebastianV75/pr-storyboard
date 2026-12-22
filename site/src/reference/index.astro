@@ -11,6 +11,10 @@ import { RequestForm } from "@/components/demo/request-form";
 import { Shortcut } from "@/components/demo/shortcut";
 import { SideTag } from "@/components/demo/side-tag";
 import { CopyFace } from "@/components/interior/copy-button";
+import Comparison from "@/components/line/comparison.astro";
+import PairedHeading from "@/components/line/paired-heading.astro";
+import { RollingNumber } from "@/components/line/rolling-number";
+import { Stage } from "@/components/line/stage";
 import AppShot from "@/components/twoup/app-shot.astro";
 import CommandBlock from "@/components/twoup/command-block.astro";
 import Fact from "@/components/twoup/fact.astro";
@@ -27,6 +31,7 @@ import { Textarea } from "@/components/ui/textarea";
 import Page from "@/layouts/page.astro";
 import { parts, pr } from "@/lib/sample";
 import tokens from "@/styles/tokens.css?raw";
+import { Pieces } from "./pieces";
 import Specimen from "./specimen.astro";
 
 /** Read from the file itself, so this page can't fall behind. */
@@ -44,7 +49,7 @@ const states = [
   { name: "disabled", disabled: true },
 ] as const;
 const variants = ["default", "outline", "ghost"] as const;
-const groups = ["Color", "Type", "Space and shape", "shadcn/ui", "interior.dev", "Twoup", "Demo"];
+const groups = ["Color", "Type", "Space and shape", "shadcn/ui", "interior.dev", "Line", "Twoup", "Demo"];
 const anchor = (name: string) => name.toLowerCase().replaceAll(/\W+/g, "-");
 ---
 
@@ -82,7 +87,7 @@ const anchor = (name: string) => name.toLowerCase().replaceAll(/\W+/g, "-");
         <Specimen name="shadow-field"><span class="swatch" style={`box-shadow: ${read("shadow")[0].value}`} /></Specimen>
       </div>
       <dl class="values type-data">
-        {[...read("z-index").map((t) => ({ ...t, name: `z-${t.name}` })), ...read("transition-duration").map((t) => ({ ...t, name: `duration-${t.name}` })), ...read("ease").map((t) => ({ ...t, name: `ease-${t.name}` }))].map(({ name, value }) => (
+        {[...read("z-index").map((t) => ({ ...t, name: `z-${t.name}` })), ...read("time"), ...read("ease").map((t) => ({ ...t, name: `ease-${t.name}` }))].map(({ name, value }) => (
           <div><dt>{name}</dt><dd>{value}</dd></div>
         ))}
       </dl>
@@ -117,6 +122,39 @@ const anchor = (name: string) => name.toLowerCase().replaceAll(/\W+/g, "-");
         <Specimen name="focus" is="focus-visible"><CopyFace status="idle" label="sample" /></Specimen>
         <Specimen name="copied"><CopyFace status="copied" label="sample" /></Specimen>
         <Specimen name="error"><CopyFace status="error" label="sample" /></Specimen>
+      </div>
+    </section>
+
+    <section id="line">
+      <h2 class="type-title">Line</h2>
+      <p class="type-body">These stand still. <a href={`${Astro.url.pathname.replace(/\/$/, "")}/line`} style="text-decoration: underline">See the line at work</a>, with the scroll, a mouse, a finger or the keyboard.</p>
+      {[62, 38].map((rest) => (
+        <Specimen name={`PairedHeading, rest ${rest}`} wide>
+          <Comparison rest={rest}><PairedHeading before="A list of pull requests." after="What needs you, and why." /></Comparison>
+        </Specimen>
+      ))}
+      <div class="columns">
+        {[{ rest: 50 }, { rest: 50, is: "focus-visible" as const }, { rest: 4 }, { rest: 100 }].map(({ rest, is }) => (
+          <Specimen name={`Stage, rest ${rest}${is ? ", focus" : ""}`} is={is} wide>
+            <Comparison rest={rest}>
+              <Stage name="sample" className="low">
+                <Capture slot="before" />
+                <Capture slot="after" after={1} />
+              </Stage>
+            </Comparison>
+          </Specimen>
+        ))}
+      </div>
+      <div class="row type-paired">
+        <Specimen name="RollingNumber, 840 to 310"><RollingNumber from={840} to={310} /></Specimen>
+        <Specimen name="waiting"><RollingNumber from={840} to={310} play={false} /></Specimen>
+        <Specimen name="1,284 to 4"><RollingNumber from={1284} to={4} /></Specimen>
+        <Specimen name="waiting"><RollingNumber from={1284} to={4} play={false} /></Specimen>
+      </div>
+      <Pieces client:load />
+      <div class="columns">
+        <Specimen name="data-mark, uncovered" wide><div class="mark" data-mark /></Specimen>
+        <Specimen name="data-mark, covered: nothing" wide><div class="mark" data-mark data-covered /></Specimen>
       </div>
     </section>
 
@@ -244,6 +282,17 @@ const anchor = (name: string) => name.toLowerCase().replaceAll(/\W+/g, "-");
   }
   .hero {
     position: relative;
+  }
+  /* Here each stage shows its own line at any width. */
+  .reference :global([data-line-move] > div) {
+    display: block;
+  }
+  .reference :global(.low) {
+    height: 15rem;
+  }
+  .mark {
+    height: 3rem;
+    border: 2px solid #2864d8;
   }
   .stage {
     position: relative;

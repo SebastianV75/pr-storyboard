@@ -67,12 +67,42 @@ What the page says it does should match [What works today](../README.md#what-wor
 - `src/components/ui/`: shadcn/ui, adjusted to the tokens. Add more with `npx shadcn@latest add <name>`, then move its sizes, colors and shadows to the tokens: the test lists what is left.
 - `src/components/interior/`: from [interior.dev](https://www.interior.dev), MIT. Add more with `npx shadcn@latest add @interior/<name>`, then read the code and move it to the tokens. Leave Interior Pro out, it is paid.
 - `src/components/twoup/`: what is Twoup's own, such as the seam, the headline, a block of commands or a section.
+- `src/components/line/`: the shared pieces of the new landing page. See [The line](#the-line).
 - `src/components/demo/`: the demo. `demo.tsx` holds what happens and `use-seam.ts` moves the seam. It only shows what the app does today: the outlines are the ones `twoup add` finds in those captures, and the commands and their output are the real ones. The agent is scripted, and the page says so. The words and coordinates are in `src/lib/sample.ts`, and `capture.tsx` draws the captures.
-- `src/reference/`: the page with every token and every component in all its states, at `/components` in `npm run dev`. It is never built. A new component goes there too.
+- `src/reference/`: the page with every token and every component in all its states, at `/components` in `npm run dev`, and the line at work at `/components/line`. It is never built. A new component goes there too. Tailwind doesn't read this folder, so its pages have their own styles.
 - `src/layouts/page.astro`: the metadata, and the theme before anything is painted.
 - `src/assets/fonts/`: the app's Inter, cut down to the characters the page uses, and IBM's own Latin file of Plex Mono, whose license reserves the name for unmodified files. Other characters fall back to a system font.
 - `src/assets/shots/`: the app's own window with the demo's pull request, taken from a debug build. Its GitHub list is sample data. The outlines are the ones the app found.
 - `public/og.png`: made from the page with `npm run og`, after a build.
+
+## The line
+
+The pieces of [docs/LANDING.md](../docs/LANDING.md), ready for the sections. The published page doesn't use them yet. `npm run dev` shows them still at `/components#line` and at work at `/components/line`.
+
+```astro
+<Line />  <!-- once, right before the first section with a rest -->
+<Comparison rest={38} narrow={4} id="queue">
+  <PairedHeading before="A list of pull requests." after="What needs you, and why." />
+  <Stage name="pull requests" labels={["Titles", "Sorted"]} className="h-120">
+    <PlainList slot="before" />
+    <SortedList slot="after" />
+  </Stage>
+</Comparison>
+```
+
+| Piece | How to use it |
+| --- | --- |
+| `line.astro` | Nothing to pass. `lib/line.ts` finds the sections and moves the line. To ask for a wipe from an island: `wipe(element, swap)` |
+| `comparison.astro` | `rest`, and `narrow` when it rests elsewhere up to 900 px. It takes the whole width, so put it outside of any container |
+| `stage.tsx` | `before` and `after`, as slots or props, `labels`, a `name` for screen readers and a height. It needs no `client:*` |
+| `paired-heading.astro` | `before`, `after` and `level`. Level 1 doesn't move |
+| `rolling-number.tsx` | `from` and `to`. It rolls when it arrives, or when an island changes `play` |
+| `typed-line.tsx` | `text` and `time`. The same, and `finish(element)` from `lib/arrive.ts` ends it |
+| `data-arrive data-sort` on a list | Rows in their final order, each with `data-was`, its first place from 0. Inside, `data-reason` shows when the list is sorted |
+| `data-mark` inside a stage | Shows when the line uncovers it |
+| `arrive(element, piece)` | From `lib/arrive.ts`, for anything else that plays once |
+
+Everything is complete without scripts and with reduced motion: only what is still below the window is set back, right before it plays. Times and curves are in `tokens.css`, and what they move in `motion.css`. Nothing else listens to the scroll.
 
 ## Preact, not React
 

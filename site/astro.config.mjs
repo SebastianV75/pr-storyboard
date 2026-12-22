@@ -7,12 +7,15 @@ import { defineConfig } from "astro/config";
 const site = process.env.SITE_URL || undefined;
 const base = process.env.BASE_PATH || "/";
 
-// Every component in all its states, at /components. Only while developing: it is never built.
+// Every component in all its states, at /components, and the line at work at
+// /components/line. Only while developing: it is never built.
 const reference = {
   name: "reference",
   hooks: {
     "astro:config:setup": ({ command, injectRoute }) => {
-      if (command === "dev") injectRoute({ pattern: "/components", entrypoint: "./src/reference/index.astro" });
+      if (command !== "dev") return;
+      injectRoute({ pattern: "/components", entrypoint: "./src/reference/index.astro" });
+      injectRoute({ pattern: "/components/line", entrypoint: "./src/reference/line.astro" });
     },
   },
 };

@@ -12,11 +12,13 @@ const links = [
 ];
 ---
 
-<header class="flex h-header items-center gap-1">
-  <a href={base} class="mr-auto flex items-center gap-2 type-brand"><Logo />Twoup</a>
-  <nav aria-label="Main" class="flex items-center type-note">
-    {links.map(({ name, href, wide }) => <a href={href} class:list={["px-3 py-2 text-soft hover:text-foreground", wide && "max-sm:hidden"]}>{name}</a>)}
-  </nav>
-  {/* Its icon lines up with the edge of the page. */}
-  <ThemeToggle class="-mr-2.5" />
-</header>
+<div class="mx-auto max-w-site px-page">
+  <header class="flex h-header items-center gap-1">
+    <a href={base} class="mr-auto flex items-center gap-2 type-brand"><Logo />Twoup</a>
+    <nav aria-label="Main" class="flex items-center type-note">
+      {links.map(({ name, href, wide }) => <a href={href} class:list={["px-3 py-2 text-soft hover:text-foreground", wide && "max-sm:hidden"]}>{name}</a>)}
+    </nav>
+    {/* Its icon lines up with the edge of the page. */}
+    <ThemeToggle class="-mr-2.5" />
+  </header>
+</div>
