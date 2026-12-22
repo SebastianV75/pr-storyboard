@@ -14,9 +14,10 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io;
 use std::path::Path;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Mutex, PoisonError};
 use std::thread;
+use std::time::Duration;
 
 const FILE: &str = "notify.json";
 /// There is one at a time: the next one takes its place and counts what the last one said.
@@ -27,6 +28,8 @@ const GATHER: f64 = 3.0;
 /// Titles named in one that is about several.
 const NAMED: usize = 3;
 const TITLE: usize = 120;
+/// How many times the system is asked in a row, a tenth of a second apart, before it counts as a no.
+const SOON: u32 = 50;
 
 /// The PR of the notification that was pressed.
 static PRESSED: Mutex<Option<String>> = Mutex::new(None);
@@ -40,6 +43,8 @@ struct Choice {
 #[derive(Debug, PartialEq)]
 pub enum Say {
     Post(Note),
+    /// Wake the window when the wait for others is over: one that is hidden may not keep its own time.
+    Later,
     /// The person is looking at the window, or nothing needs them anymore.
     Clear,
     /// They were turned on, so the system may have to ask the person first.
@@ -139,13 +144,31 @@ fn background(root: &Path, wake: Waker) -> Line {
     let (tell, heard) = channel();
     let root = root.to_owned();
     thread::spawn(move || {
-        let works = || {
-            let _ = tell.send(Heard::Works(rune_notify::available()));
+        let works = |w| {
+            let _ = tell.send(Heard::Works(w));
             wake();
         };
-        works();
+        // Linux says no until its service answers, which may start after Twoup does.
+        let (mut works_now, mut tries) = (false, 0);
         let mut mine = None;
-        for what in said {
+        loop {
+            if !works_now {
+                works_now = rune_notify::available();
+                tries += 1;
+                if works_now || tries == SOON {
+                    works(works_now);
+                }
+            }
+            let what = if works_now {
+                said.recv().map_err(|_| RecvTimeoutError::Disconnected)
+            } else {
+                said.recv_timeout(if tries < SOON { Duration::from_millis(100) } else { Duration::from_secs(30) })
+            };
+            let what = match what {
+                Ok(what) => what,
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => return,
+            };
             match what {
                 Say::Post(n) => {
                     // With several windows open, one of them is enough.
@@ -154,9 +177,17 @@ fn background(root: &Path, wake: Waker) -> Line {
                         rune_notify::post(&Notification::new(ID, n.title).body(n.body).info("pr", n.opens));
                     }
                 }
+                Say::Later => {
+                    let wake = wake.clone();
+                    thread::spawn(move || {
+                        thread::sleep(Duration::from_secs_f64(GATHER + 0.2));
+                        wake();
+                    });
+                }
                 Say::Clear => rune_notify::remove(&[ID]),
                 Say::Ask => {
-                    works();
+                    works_now = rune_notify::available();
+                    works(works_now);
                     let (tell, wake) = (tell.clone(), wake.clone());
                     rune_notify::request_permission(move |p| {
                         if p == Permission::Denied {
@@ -219,7 +250,10 @@ impl App {
             }
             self.notices.unseen.retain(|i| *i != at);
             self.notices.unseen.push(at);
-            self.notices.due.get_or_insert(clock + GATHER);
+            if self.notices.due.is_none() {
+                self.notices.due = Some(clock + GATHER);
+                self.notices.say(Say::Later);
+            }
         }
         if here || self.notices.unseen.is_empty() {
             self.quiet();

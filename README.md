@@ -165,7 +165,7 @@ While you are not using the window, Twoup tells you when a pull request needs yo
 - **What it says.** The repository, the number and the title. Code, comments and requests stay in the window.
 - **Press it** to open that pull request.
 - **Turning them off.** The bell above the list. Your choice is remembered.
-- **Where.** On Linux it uses the notifications of your desktop. On macOS it needs `Twoup.app` (not `cargo run`), and the system asks you the first time.
+- **Where.** On Linux it uses the notifications of your desktop. A desktop that doesn't tell apps when they are hidden, such as Sway, may show the second one late. On macOS it needs `Twoup.app` (not `cargo run`), and the system asks you the first time.
 
 ## Shortcuts
 

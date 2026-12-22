@@ -52,7 +52,7 @@ impl Desk {
     }
 
     fn said(&self) -> Vec<Say> {
-        self.said.try_iter().collect()
+        self.said.try_iter().filter(|s| *s != Say::Later).collect()
     }
 
     fn posted(&self) -> Vec<Note> {
