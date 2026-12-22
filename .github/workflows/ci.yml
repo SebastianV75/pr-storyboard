@@ -55,7 +55,6 @@ jobs:
         run: cargo test --locked --profile ci
 
   package:
-    name: Package (${{ matrix.name }})
     if: github.event_name != 'pull_request'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45

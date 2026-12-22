@@ -33,10 +33,11 @@ Darwin)
     export MACOSX_DEPLOYMENT_TARGET=$min_macos
     targets=(aarch64-apple-darwin x86_64-apple-darwin)
     rustup target add "${targets[@]}"
-    # One build for both, so they share the build scripts and macros and fill every core.
-    cargo build --release --locked "${targets[@]/#/--target=}"
-    slices=("${targets[@]/%//release/$bin}")
-    slices=("${slices[@]/#/target/}")
+    slices=()
+    for target in "${targets[@]}"; do
+        cargo build --release --locked --target "$target"
+        slices+=("target/$target/release/$bin")
+    done
 
     contents="$stage/dmg/$app.app/Contents"
     mkdir -p "$contents/MacOS"
