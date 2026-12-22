@@ -11,6 +11,15 @@
   }
 }
 
+/* Hover is for a mouse: a finger or a pen leaves no state behind. */
+@custom-variant hover {
+  @media (hover: hover) and (pointer: fine) {
+    &:hover {
+      @slot;
+    }
+  }
+}
+
 /* Room for the line to cross the whole page, and the page while it does: lib/line.ts. */
 @custom-variant wide (@media (width > 900px));
 @custom-variant shared {

@@ -33,7 +33,7 @@ function writeFallback(text: string): boolean {
   }
 }
 
-export function useCopyToClipboard(timeout = 1600) {
+export function useCopyToClipboard(timeout = 2000) {
   const [status, setStatus] = useState<CopyStatus>("idle");
   /** Counts the copies, so copying again starts the wait again. */
   const [ticket, setTicket] = useState(0);
@@ -83,7 +83,9 @@ export function CopyFace({ status, label, onClick, className }: FaceProps) {
       onClick={onClick}
       aria-label={`${faces.find(([face]) => face === status)![1]}: ${label}`}
       className={cn(
-        "grid h-8 w-16 shrink-0 cursor-pointer touch-manipulation place-items-center rounded-control type-action text-soft transition-colors select-none hover:text-foreground in-[astro-island[ssr]]:invisible noscript:hidden",
+        "press grid h-8 w-16 shrink-0 cursor-pointer touch-manipulation place-items-center rounded-control type-action text-soft select-none hover:text-foreground pointer-coarse:h-11 in-[astro-island[ssr]]:invisible noscript:hidden",
+        // What a key does is immediate.
+        "focus-visible:transition-none focus-visible:**:transition-none",
         className,
       )}
     >
@@ -95,6 +97,11 @@ export function CopyFace({ status, label, onClick, className }: FaceProps) {
             face !== status && "translate-y-0.75 opacity-0 blur-xs",
           )}
         >
+          {face === "idle" && (
+            <svg viewBox="0 0 14 14" className="size-3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" aria-hidden="true">
+              <path d="M4.75 4.75h7.5v7.5h-7.5zM9.25 4.75v-3h-7.5v7.5h3" />
+            </svg>
+          )}
           {face === "copied" && (
             <svg viewBox="0 0 14 14" className="size-3 text-good" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
               <path
