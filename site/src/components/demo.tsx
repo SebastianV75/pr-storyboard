@@ -417,8 +417,9 @@ function Mark({ n, on }: { n: number; on: boolean }) {
     <div
       aria-hidden="true"
       className={cn(
-        "absolute rounded-lg inset-ring-[#c43129] transition-shadow",
-        on ? "bg-[#c43129]/8 inset-ring-2" : "inset-ring-1",
+        // High contrast modes drop the ring, so there it is an outline.
+        "absolute rounded-lg inset-ring-[#c43129] transition-shadow forced-colors:-outline-offset-2",
+        on ? "bg-[#c43129]/8 inset-ring-2 forced-colors:outline-3" : "inset-ring-1 forced-colors:outline-1",
       )}
       style={{
         left: `${(x / size.w) * 100}%`,

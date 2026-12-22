@@ -34,16 +34,21 @@ export async function serve() {
 export async function open(options) {
   if (!chrome) throw new Error("No Chrome or Chromium found. Set CHROME to its path.");
   const server = await serve();
-  const browser = await chromium.launch({ executablePath: chrome });
-  const page = await browser.newPage(options);
-  await page.goto(server.url, { waitUntil: "networkidle" });
-  return {
-    page,
-    browser,
-    url: server.url,
-    close: async () => {
-      await browser.close();
+  let browser;
+  const close = async () => {
+    try {
+      await browser?.close();
+    } finally {
       server.stop();
-    },
+    }
   };
+  try {
+    browser = await chromium.launch({ executablePath: chrome });
+    const page = await browser.newPage(options);
+    await page.goto(server.url, { waitUntil: "networkidle" });
+    return { page, browser, url: server.url, close };
+  } catch (e) {
+    await close().catch(() => {});
+    throw e;
+  }
 }

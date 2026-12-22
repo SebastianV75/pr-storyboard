@@ -18,7 +18,7 @@ Not deployed yet. Any static host works:
 | Setting | Value |
 | --- | --- |
 | Root directory | `site` |
-| Node | 22.12 or newer |
+| Node | 22.23.4 or newer |
 | Build command | `npm ci && npm run build` |
 | Folder to publish | `dist` |
 

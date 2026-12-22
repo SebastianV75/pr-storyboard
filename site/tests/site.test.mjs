@@ -168,6 +168,26 @@ describe("site", { concurrency: 4 }, () => {
     });
   });
 
+  test("the headline fits a 320 px screen", async () => {
+    await visit({ viewport: { width: 320, height: 700 } }, async (page) => {
+      const right = await page.locator("h1").evaluate((h) => {
+        const range = document.createRange();
+        range.selectNodeContents(h);
+        return Math.max(...[...range.getClientRects()].map((r) => r.right));
+      });
+      assert.ok(right <= 304, `the text ends at ${right}`);
+    });
+  });
+
+  test("findings keep their edges in high contrast", async () => {
+    await visit({ forcedColors: "active" }, async (page) => {
+      const outlines = await page
+        .locator("[data-hero] div.absolute.rounded-lg[aria-hidden]")
+        .evaluateAll((all) => all.map((e) => getComputedStyle(e).outlineStyle));
+      assert.ok(outlines.length > 0 && outlines.every((o) => o === "solid"), outlines.join());
+    });
+  });
+
   for (const width of [360, 768, 1440]) {
     for (const colorScheme of ["light", "dark"]) {
       test(`no accessibility problems at ${width}, ${colorScheme}`, async () => {
