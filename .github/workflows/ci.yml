@@ -1,11 +1,17 @@
-# Tests and builds the Linux and macOS downloads on every pull request and push to main.
-# The downloads stay on the run's page for a few days. release.yml runs this too, then publishes.
+# Pull requests: tests on Linux and macOS.
+# Pushes to main: the same tests and, at the same time, the downloads. release.yml publishes those
+# same files, or runs this workflow itself if the commit has none.
+#
+# To get the downloads of another branch: gh workflow run ci.yml --ref <branch>
 name: CI
 
 on:
   pull_request:
+    paths-ignore: &docs ["**.md", "docs/**", "index.html"]
   push:
     branches: [main]
+    paths-ignore: *docs
+  workflow_dispatch:
   workflow_call:
 
 permissions:
@@ -15,22 +21,24 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+defaults:
+  run:
+    shell: bash
+
+# About the cache: GitHub keeps what a pull request saves out of reach of main, so main and the
+# releases only ever read what main saved. Pull requests read main's cache, and only save their
+# own when main has none for their Cargo.lock.
 jobs:
-  build:
-    name: ${{ matrix.name }}
+  test:
+    name: Test (${{ matrix.name }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: Linux
-            runner: ubuntu-24.04
-          - name: macOS
-            runner: macos-15
-    defaults:
-      run:
-        shell: bash
+          - { name: Linux, runner: ubuntu-24.04 }
+          - { name: macOS, runner: macos-15 }
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -40,15 +48,34 @@ jobs:
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install --profile minimal
 
-      # Releases are always built from scratch.
       - name: Cache dependencies
-        if: github.event_name != 'workflow_dispatch'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Test
-        run: cargo test --locked
+        run: cargo test --locked --profile ci
+
+  package:
+    name: Package (${{ matrix.name }})
+    if: github.event_name != 'pull_request'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux, runner: ubuntu-24.04 }
+          - { name: macOS, runner: macos-15 }
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install --profile minimal
+
+      - name: Cache dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Build and package
         run: scripts/package.sh
@@ -59,4 +86,4 @@ jobs:
           name: download-${{ matrix.name }}
           path: dist/
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 30
