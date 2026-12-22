@@ -133,7 +133,7 @@ Everything stays on this machine, in `~/.local/share/twoup/inbox` (or `TWOUP_DIR
 
 Install [GitHub CLI](https://cli.github.com) and sign in once with `gh auth login`. Twoup then lists your open PRs and the ones waiting for your review. `gh` keeps the login: Twoup never sees a token. The only things it writes to GitHub are the decisions you take in the window. The samples go away once your PRs are there.
 
-- **To decide.** PRs you can act on now. Each one opens with a sentence of facts, such as "Checks fail: lint. Has conflicts. No captures.", and one main button. Code, checks and comments open when you ask for them; failing checks and security warnings are always in sight.
+- **To decide.** PRs you can act on now. Each one opens with a sentence of facts, such as "Checks fail: lint. Has conflicts. No captures.", and one main button. One without captures opens on its code, or on its checks if they fail. Security warnings are always in sight.
 - **Waiting.** Drafts, PRs whose checks are running, the ones your agent is working on and the ones you postponed. It is folded; `w` opens it.
 - **Merge.** `m` merges your own PR, with your default way of merging in that repository. If checks fail, are running or are missing, changes were requested, there is a security warning, it goes into another branch than before, or part of the PR could not be read, it says so and asks first. A PR with conflicts, a draft, or one that still needs a review can't be merged from here.
 - **Approve or request changes.** On somebody else's PR, `a` and `r` send your review to GitHub. If its code or comments could not be read yet, approving asks first.

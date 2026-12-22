@@ -911,7 +911,7 @@ fn a_warning_about_security_is_never_behind_a_tab() {
     s.github.details.entry(s.sel).or_default().notes = vec![note("octocat", "Nice", false), note("octocat", "Security: it logs the token", true)];
     let mut rt = window(s, (960.0, 600.0));
     let said = words(&mut rt);
-    assert!(rt.state.shut && said.contains("it logs the token") && !said.contains("Nice"));
+    assert!(rt.state.evidence().name() == "Code" && said.contains("it logs the token") && !said.contains("Nice"));
     press(&mut rt, "2");
     assert!(words(&mut rt).contains("Nice"));
     let found = rt.a11y_audit_with(&rune::A11yAuditOptions::default().enable(rune::A11yAuditRule::DanglingControls));
@@ -1043,4 +1043,36 @@ fn two_windows_keep_what_each_other_saw() {
     b.postpone();
     let kept = inbox::seen(&fake.0);
     assert_eq!(kept.values().filter(|s| s.later.is_some()).count(), 2);
+}
+
+#[test]
+fn a_pull_request_without_captures_opens_what_tells_the_most() {
+    let fake = Fake::new("start");
+    let open = |s: &App| (!s.shut).then(|| s.evidence().name());
+    let (mut s, mut i) = with(&fake, 4, |p| p.ci = Ci::Fail);
+    assert_eq!(open(&s), Some("Checks"));
+    let mut rt = window(s, (960.0, 600.0));
+    // Before the names of the checks are here, it says so.
+    assert!(words(&mut rt).contains("Reading the checks from GitHub"));
+    let found = rt.a11y_audit_with(&rune::A11yAuditOptions::default().enable(rune::A11yAuditRule::DanglingControls));
+    assert!(found.is_empty(), "{:?}", found.iter().map(|i| (&i.rule, &i.key, &i.detail)).collect::<Vec<_>>());
+
+    // What the person closed or chose stays when GitHub is read again.
+    let again = |rt: &mut Rt, i: &mut Inbox| {
+        let p = i.pulls.iter_mut().find(|p| p.number == 4).unwrap();
+        p.updated += 1;
+        rt.update(|s, _| {
+            s.hear(News::Inbox(i.clone()));
+        });
+    };
+    press(&mut rt, "2");
+    assert_eq!(open(&rt.state), None);
+    again(&mut rt, &mut i);
+    assert_eq!(open(&rt.state), None);
+    press(&mut rt, "1");
+    again(&mut rt, &mut i);
+    assert_eq!(open(&rt.state), Some("Code"));
+
+    (s, _) = with(&fake, 4, |p| p.ci = Ci::Pass);
+    assert_eq!(open(&s), Some("Code"));
 }
