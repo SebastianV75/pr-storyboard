@@ -32,7 +32,8 @@ reply
   --repo NAME --pr NUMBER
   --wait SECONDS              Wait for an answer up to this long
 
-reply prints \"waiting\", \"approved\", or \"changes\" followed by one request per line.
+reply prints \"waiting\", \"approved\", or \"changes\" followed by one request per line. A request
+that takes several lines goes on with two spaces in front.
 Exit codes: 0 answered, 2 still waiting, 1 error.";
 
 const GUIDE: &str = "\
@@ -71,6 +72,8 @@ pub fn run(args: &[String]) -> Option<i32> {
             println!("{HELP}");
             Ok(0)
         }
+        // A mistyped command must not open a window and leave an agent waiting on it.
+        word if !word.starts_with('-') => Err(format!("unknown command {word}; see pr-storyboard help")),
         _ => return None,
     };
     Some(done.unwrap_or_else(|e| {
@@ -218,7 +221,8 @@ pub fn reply(args: &[String], root: &Path) -> Result<(i32, String), String> {
     let p = pairs(args, &["repo", "pr", "wait"])?;
     let (repo, pr) = (need(&p, "repo")?, pr_number(&p)?);
     let wait = one(&p, "wait").map_or(Ok(0), |s| s.parse().map_err(|_| "--wait takes seconds"))?;
-    let end = Instant::now() + Duration::from_secs(wait);
+    // Nobody waits longer than a year, and a larger number would overflow the clock.
+    let end = Instant::now() + Duration::from_secs(u64::min(wait, 31_536_000));
     loop {
         let s = Story::load(root, repo, pr).ok_or_else(|| format!("{repo} #{pr} is not in the inbox"))?;
         if let Some(d) = s.decision(root) {
@@ -226,7 +230,7 @@ pub fn reply(args: &[String], root: &Path) -> Result<(i32, String), String> {
                 0,
                 match d.verdict {
                     Verdict::Approved => "approved".into(),
-                    Verdict::Changes => format!("changes\n{}", d.requests.join("\n")),
+                    Verdict::Changes => format!("changes\n{}", d.requests.iter().map(|r| r.replace('\n', "\n  ")).collect::<Vec<_>>().join("\n")),
                 },
             ));
         }
