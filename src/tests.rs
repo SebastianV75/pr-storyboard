@@ -1281,10 +1281,10 @@ fn the_shortcuts_are_all_on_their_panel_and_none_acts_under_it() {
     let [x, y, w, h] = rect(&rt, "keys-panel");
     assert!(x >= 0.0 && y >= 0.0 && x + w <= 960.0 && y + h <= 600.0, "it fits in the smallest window: {:?}", [x, y, w, h]);
     let (open, count) = (id(&rt), rt.state.count(None));
-    for k in ["j", "m", "a", "r", "h", "w", "s", "["] {
+    for k in ["j", "m", "a", "r", "h", "w", "s", "[", "u"] {
         press(&mut rt, k);
     }
-    assert_eq!((id(&rt), rt.state.count(None), rt.state.composing, rt.state.confirming, rt.state.keys), (open, count, false, false, true));
+    assert_eq!((id(&rt), rt.state.count(None), rt.state.composing, rt.state.confirming, rt.state.updates.open, rt.state.keys), (open, count, false, false, false, true));
     press(&mut rt, "?");
     assert!(!rt.state.keys);
     click(&mut rt, "keys");
