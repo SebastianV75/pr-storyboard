@@ -242,6 +242,37 @@ describe("the line", { concurrency: 4 }, () => {
       near(await at(page, "#answer"), 44);
     }));
 
+  test("a stage drawn again under the line is never seen at its rest, and cancelling one of two wipes leaves the other", () =>
+    visit({}, async (page) => {
+      await ready(page);
+      const [clips, swaps] = await page.evaluate(async () => {
+        const { wipe } = await import("/src/lib/line.ts");
+        const button = document.querySelector("#answer button");
+        const control = new AbortController();
+        const clips = [];
+        const swaps = [];
+        const cancelled = wipe(button, () => swaps.push("cancelled"), control.signal);
+        const done = wipe(button, () => {
+          swaps.push("kept");
+          const stage = document.querySelector("#answer [data-stage]");
+          const again = stage.cloneNode(true);
+          for (const e of again.querySelectorAll("[data-line-clip], [data-line-move]")) e.removeAttribute("style");
+          stage.replaceWith(again);
+          const look = () => {
+            clips.push(parseFloat(getComputedStyle(document.querySelector("#answer [data-line-clip]")).clipPath.split(" ").at(-1)));
+            if (clips.length < 4) requestAnimationFrame(look);
+          };
+          // After the observer and before the paint.
+          setTimeout(look);
+        });
+        setTimeout(() => control.abort(), 100);
+        await Promise.all([cancelled, done]);
+        return [clips, swaps];
+      });
+      assert.deepEqual(swaps, ["kept"]);
+      assert.ok(clips.length === 4 && Math.min(...clips) > 85, `it stays covered: ${clips}`);
+    }));
+
   for (const width of [1440, 390])
     test(`${width}: a stage that an island draws again still follows the line`, () =>
       visit({ viewport: { width, height: 900 } }, async (page) => {

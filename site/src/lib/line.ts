@@ -132,8 +132,11 @@ class Section {
   ) {}
 
   /** An island can draw another one at any time, so nothing inside the section is kept for good. */
+  get replaced() {
+    return !this.found.isConnected;
+  }
   get stage() {
-    if (!this.found.isConnected) this.found = this.host.querySelector<HTMLElement>("[data-stage]") ?? this.found;
+    if (this.replaced) this.found = this.host.querySelector<HTMLElement>("[data-stage]") ?? this.found;
     return this.found;
   }
   get slider() {
@@ -157,8 +160,8 @@ class Line {
   private opening: Animation[] = [];
   private held: { id: number; section: Section | null; grab: number; at: number; from: [number, number] | null } | null = null;
   private current: Section | null = null;
-  /** The section that asked for a wipe, and what moves for it. */
-  private wiping: { section: Section; track: Track; covered: Promise<boolean> } | null = null;
+  /** The section that asked for a wipe, what moves for it, and how many asked. */
+  private wiping: { section: Section; track: Track; covered: Promise<boolean>; asked: number } | null = null;
   private handle = { y: 0, shift: 0, start: 0 };
   private scrolled = scrollY;
   private next = 0;
@@ -184,8 +187,12 @@ class Line {
     addEventListener("resize", () => this.schedule());
     // Something above can grow, such as an answer that arrives.
     new ResizeObserver(() => this.schedule()).observe(document.body);
-    // An island can draw a stage or a mark again, and those start from the rest.
-    const drawn = new MutationObserver(() => this.schedule());
+    // An island can draw a stage or a mark again, and those start from the rest. A stage goes to the
+    // line before it is painted.
+    const drawn = new MutationObserver(() => {
+      for (const section of this.sections) if (section.replaced && !this.isOpening()) moveTo(section.stage, this.trackOf(section).x);
+      this.schedule();
+    });
     for (const { host } of this.sections) drawn.observe(host, { childList: true, subtree: true });
     // Nothing is drawn in a tab nobody sees, so a wipe would wait there.
     document.addEventListener("visibilitychange", () => document.hidden && this.wiping?.track.stop());
@@ -421,10 +428,12 @@ class Line {
     const track = this.trackOf(section);
     this.endOpening(track);
     // One more on the way there shares the wipe. On the way back, the line turns around.
-    if (!this.wiping || this.wiping.track !== track || !track.taken) this.wiping = { section, track, covered: track.take(100, 1, TIME.wipe) };
+    if (!this.wiping || this.wiping.track !== track || !track.taken) this.wiping = { section, track, covered: track.take(100, 1, TIME.wipe), asked: 0 };
     const { wiping } = this;
+    wiping.asked++;
     this.schedule();
     const cancel = () => {
+      if (--wiping.asked > 0) return;
       track.stop();
       this.schedule();
     };
