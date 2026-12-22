@@ -2,6 +2,9 @@
 name = "twoup"
 version = "0.1.0"
 edition = "2024"
+description = "A native review inbox for pull requests written by coding agents"
+license = "MIT"
+repository = "https://github.com/SebastianV75/twoup"
 publish = false
 
 [dependencies]

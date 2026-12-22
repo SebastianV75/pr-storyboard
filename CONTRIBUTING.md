@@ -1,0 +1,70 @@
+# Contributing to Twoup
+
+Bug reports, ideas and pull requests are welcome. For a large change, open an issue first so we can agree on the direction before you spend time on it.
+
+## Set up
+
+```sh
+git clone https://github.com/SebastianV75/twoup.git
+cd twoup
+cargo run
+```
+
+`rustup` installs the pinned Rust version from `rust-toolchain.toml`. The first build compiles the UI framework and takes a few minutes. Set `TWOUP_DIR` to another folder to try things without touching your own inbox.
+
+## Before you open a pull request
+
+- Run `cargo test --locked`. It drives the window without a display.
+- Add a test when you fix a bug.
+- For a visual change, attach before and after pictures in dark and light.
+- Keep one topic per pull request, and use [conventional commits](https://www.conventionalcommits.org) (`fix: …`, `feat: …`, `docs: …`).
+
+### Take a picture of a scene
+
+Debug builds can save the window as a PNG:
+
+```sh
+cargo run -- --scene sessions --snap out.png --size 1440x900 --theme light
+cargo run -- --list-scenes
+```
+
+## Code
+
+| File | What it holds |
+| --- | --- |
+| `src/main.rs` | State, keyboard and the scenes used for screenshots |
+| `src/view.rs` | Window layout: sidebar, list and the open PR |
+| `src/evidence.rs` | Before/after panels and their pins |
+| `src/capture.rs` | Captures from agents, and drawn stand-ins for the samples |
+| `src/data.rs` | What a PR holds, and the samples |
+| `src/inbox.rs` | The folder shared with agents: stories, answers and watching for new ones |
+| `src/cli.rs` | The `add`, `reply` and `guide` commands |
+| `src/shoot.rs` | Taking screenshots and finding what changed |
+| `src/theme.rs`, `src/ui.rs` | Colors, type and shared controls |
+
+The UI framework is [Rune](https://github.com/anomalyco/rune), pinned to one commit because it is young. `index.html` is the earlier web prototype, kept for reference.
+
+## Design
+
+- **Evidence first.** The largest thing on screen is a before and after: captures, measurements, a timeline or the code.
+- **It points at the spot.** Each finding has a number, and the same number sits on the pixel, metric, moment or line where it happens.
+- **Your own words.** The request is shown as you wrote it.
+- **Red means a problem, green an improvement.** The interface itself is neutral grey, in dark and light.
+- **Keyboard and screen reader.** Every action needs a key and a name. See the [accessibility audit](docs/ACCESSIBILITY.md).
+- **Fast.** Keep to the budgets in [performance](docs/PERFORMANCE.md).
+
+The logo is two frames: before in outline, after raised and solid. It is always black, white or grey. `assets/icon/twoup.png` is exported from the SVG next to it with `rsvg-convert`, and the macOS icon is made from that PNG.
+
+## Release
+
+For maintainers. Raise `version` in `Cargo.toml` and `Cargo.lock` on `main`, then run:
+
+```sh
+gh workflow run release.yml --ref main
+```
+
+It publishes right away, with no draft step. `scripts/package.sh` builds the download for the system you are on. GitHub Actions tests every pull request on Linux and macOS (`.github/workflows/ci.yml`).
+
+## License
+
+By contributing, you agree that your work is released under the [MIT License](LICENSE).
