@@ -1,0 +1,79 @@
+---
+import "@/styles/global.css";
+import inter from "@/assets/fonts/inter.woff2?url";
+
+interface Props {
+  title: string;
+  /** With it, the page can be found and shared. Without it, search engines leave it out. */
+  description?: string;
+  /** schema.org data. Its `url` is added here. */
+  structured?: Record<string, unknown>;
+}
+const { title, description, structured } = Astro.props;
+const base = import.meta.env.BASE_URL.replace(/\/?$/, "/");
+const url = Astro.site && new URL(base, Astro.site).href;
+const image = url && new URL("og.png", url).href;
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    {
+      description ? (
+        <>
+          <meta name="description" content={description} />
+          {url && <link rel="canonical" href={url} />}
+          <meta property="og:type" content="website" />
+          <meta property="og:site_name" content="Twoup" />
+          <meta property="og:title" content={title} />
+          <meta property="og:description" content={description} />
+          {url && <meta property="og:url" content={url} />}
+          {image && (
+            <>
+              <meta property="og:image" content={image} />
+              <meta property="og:image:width" content="1200" />
+              <meta property="og:image:height" content="630" />
+              <meta property="og:image:alt" content="An amber line between the diff of a sample pull request and the invoices page it produces, with the new export buttons outlined" />
+              <meta name="twitter:card" content="summary_large_image" />
+            </>
+          )}
+        </>
+      ) : (
+        <meta name="robots" content="noindex" />
+      )
+    }
+    {/* `--background` in styles/tokens.css. */}
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f2f2ef" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0a0a0a" />
+    <link rel="icon" href={`${base}favicon.svg`} type="image/svg+xml" />
+    <link rel="apple-touch-icon" href={`${base}apple-touch-icon.png`} />
+    <link rel="preload" href={inter} as="font" type="font/woff2" crossorigin />
+    {structured && <script is:inline type="application/ld+json" set:html={JSON.stringify({ ...structured, ...(url && { url }) })} />}
+    <script is:inline>
+      // Before anything is painted, so the page never flashes the other theme.
+      (() => {
+        let kept;
+        try {
+          kept = localStorage.getItem("theme");
+        } catch {}
+        const system = matchMedia("(prefers-color-scheme: dark)");
+        const set = (dark) => document.documentElement.classList.toggle("dark", dark);
+        set(kept ? kept === "dark" : system.matches);
+        system.addEventListener("change", (e) => kept || set(e.matches));
+        window.flipTheme = () => {
+          kept = document.documentElement.classList.contains("dark") ? "light" : "dark";
+          set(kept === "dark");
+          try {
+            localStorage.setItem("theme", kept);
+          } catch {}
+        };
+      })();
+    </script>
+  </head>
+  <body class="overflow-x-clip">
+    <slot />
+  </body>
+</html>

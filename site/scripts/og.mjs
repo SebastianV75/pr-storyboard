@@ -9,8 +9,10 @@ const { page, close } = await open({
   reducedMotion: "reduce",
 });
 await page.addStyleTag({
-  content: `header nav, header button, [data-hero] a, [data-hero] > div > div:not(:first-child) { display: none !important }
-    [data-hero] .noscript\\:hidden { display: none !important }`,
+  // The headline over the comparison, without the copy between them. The comparison is as tall as
+  // what is left, so all of it is in the picture.
+  content: `header nav, header button, #hero > :not(:first-child, :last-child) { display: none !important }
+    #hero [data-stage] { height: 379px !important }`,
 });
 await page.waitForTimeout(200);
 await page.screenshot({ path: fileURLToPath(new URL("../public/og.png", import.meta.url)) });
