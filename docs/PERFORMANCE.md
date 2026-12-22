@@ -57,6 +57,39 @@ Run each new binary once before counting.
 
 ---
 
+## Command Line
+
+What agents run, measured from outside with `scripts/bench-cli.py`: the time from starting the process to its exit, on the release build of `0457e04`, in throwaway inboxes with `TWOUP_GH=off`. Median of 30 runs after 1 warmup with `[min–max]`; 10 runs for HTML pages, 5 for the figures of a 10 s wait. Other work was running on the machine.
+
+| Command | Time |
+| --- | --- |
+| version | `1.51` `[1.33–1.92]` ms |
+| help | `1.62` `[1.38–1.88]` ms |
+| guide | `1.57` `[1.41–2.06]` ms |
+| add, metric only | `1.87` `[1.57–2.61]` ms |
+| add, metric only, 1000 PRs in inbox | `1.79` `[1.57–1.96]` ms |
+| add, two small PNGs | `3.62` `[3.33–4.50]` ms |
+| add, two large PNGs | `32.14` `[30.60–35.70]` ms |
+| add, two photo PNGs | `59.94` `[58.95–65.45]` ms |
+| add, two HTML pages | `449.41` `[429.41–470.89]` ms |
+| reply, empty inbox (exit 1) | `1.47` `[1.25–1.66]` ms |
+| reply, waiting | `1.46` `[1.27–1.65]` ms |
+| reply, decided, 1000 PRs in inbox | `1.48` `[1.34–1.65]` ms |
+| reply, short name, 1000 requests without evidence | `1.70` `[1.52–1.94]` ms |
+
+- **The size of the inbox doesn't matter.** Both commands take as long with 1,000 pull requests as with one.
+- **PNGs cost what decoding and comparing them costs.** The large ones are `2880×1800`; the photo is noise, the worst case for the decoder.
+- **HTML pages cost the start of Chromium.** Both pages are captured at the same time.
+- **Waiting is almost free.** `reply --wait` looks every 300 ms, so the answer arrives `153.42` `[5.36–295.41]` ms after the decision. A 10 s wait uses `2.84` `[2.69–3.64]` ms of CPU in 35 wakeups, and peaks at `7.25` `[7.11–7.29]` MiB.
+
+None of this is worth making faster: an agent takes seconds to write each command. To repeat it, or to compare two builds sample by sample:
+
+```sh
+scripts/bench-cli.py /tmp/cli.json 30 ./target/release/twoup [OTHER_BINARY]
+```
+
+---
+
 ## Before / After Summary
 
 ### Core App, Build, and Live Window Metrics
