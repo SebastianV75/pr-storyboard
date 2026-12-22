@@ -33,6 +33,8 @@ pub const WAIT: f64 = 10.0;
 const SAID: f64 = 6.0;
 /// How many can be on their way at once. Each has its own Undo on screen.
 const MOST: usize = 4;
+/// The most a tick takes off the countdown. If the window stalls, the time it wasn't drawing doesn't count.
+const STEP: f64 = 2.0;
 /// Seconds without a tick after which nobody can have been watching the countdown.
 const GAP: u64 = 30;
 /// Times GitHub is asked again when it has no answer yet, and the rest between them.
@@ -136,6 +138,8 @@ pub struct Job {
     act: Act,
     /// What the person was told before confirming.
     accepted: Vec<Doubt>,
+    /// Why the last one came back. That one may have arrived after all.
+    before: Option<Failure>,
     /// Where the answer is written once GitHub has it, and what it says.
     dir: PathBuf,
     answer: Decision,
@@ -156,6 +160,9 @@ pub struct Failure {
     pub what: &'static str,
     pub why: String,
 }
+
+/// Neither done nor not done: it was sent, and nobody could tell what came of it.
+const UNSURE: &str = "Not confirmed";
 
 pub struct Order {
     pub at: usize,
@@ -263,7 +270,7 @@ impl Outbox {
             }
             let shown = o.seconds();
             if !held && !stood {
-                o.left -= clock - was;
+                o.left -= if o.stage == Stage::Waiting { (clock - was).min(STEP) } else { clock - was };
             }
             if o.left > 0.0 {
                 changed |= o.stage == Stage::Waiting && o.seconds() != shown;
@@ -287,7 +294,7 @@ impl Outbox {
     }
 
     fn fail(&mut self, i: usize, why: String) {
-        let f = Failure { what: self.orders[i].job.act.not(), why };
+        let f = not(&self.orders[i].job, why);
         self.returned.insert(self.orders[i].at, f.clone());
         self.orders[i].stage = Stage::Failed(f);
     }
@@ -349,7 +356,7 @@ impl App {
         };
         let dir = story.map_or_else(|| inbox::folder(&self.root, &g.repo, g.number), |s| inbox::folder(&self.root, &s.repo, s.pr));
         self.outbox.next += 1;
-        let job = Job { id: self.outbox.next, pull: g.clone(), login, act, accepted, dir, answer };
+        let job = Job { id: self.outbox.next, pull: g.clone(), login, act, accepted, before: self.outbox.returned.get(&at).cloned(), dir, answer };
         self.resume(at);
         self.leave(|s| {
             // `z` is for this one now, not for something decided before it.
@@ -358,6 +365,12 @@ impl App {
             // Only one card for each pull request.
             s.outbox.orders.retain(|o| o.at != at);
             s.outbox.left = None;
+            // What failed is also told in its row, so the oldest cards can go.
+            while s.outbox.orders.len() >= MOST
+                && let Some(i) = s.outbox.orders.iter().position(|o| !o.active())
+            {
+                s.outbox.orders.remove(i);
+            }
             s.outbox.orders.push(Order { at, job, stage: Stage::Waiting, left: WAIT, seen: None });
         });
     }
@@ -367,6 +380,7 @@ impl App {
         let Some(i) = self.outbox.orders.iter().position(|o| o.id() == id && o.stage == Stage::Waiting) else { return false };
         let o = self.outbox.orders.remove(i);
         self.come_back(o.at);
+        self.outbox.returned.extend(o.job.before.map(|f| (o.at, f)));
         self.news = Some(format!("Undone. Nothing about #{} was sent to GitHub", o.job.pull.number));
         true
     }
@@ -385,9 +399,10 @@ impl App {
             }
             let revision = self.story(o.at).map_or(0, |s| s.revision);
             let why = match self.on_github(o.at) {
-                None => "It's no longer open on GitHub.",
+                None => "It's no longer in your GitHub list: it was closed, or it isn't waiting for you anymore.",
                 Some(g) if g.head_sha != o.job.pull.head_sha => PUSHED,
                 Some(_) if revision != o.job.answer.revision => "The agent sent new evidence. Look at it first.",
+                Some(_) if o.job.act == Act::Merge && !o.job.accepted.contains(&Doubt::Alarm) && self.doubts(o.at).contains(&Doubt::Alarm) => "There is a security warning now. Look at it first.",
                 _ => continue,
             };
             self.outbox.fail(i, why.into());
@@ -416,7 +431,8 @@ impl App {
             }
             // Nobody else knows it sooner than who just asked.
             if let Some((p, state)) = d.now
-                && self.on_github(at).is_some_and(|g| g.same(&p))
+                // What the list said meanwhile is newer.
+                && self.on_github(at).is_some_and(|g| g.same(&p) && (state != State::Open || g.head_sha == job.pull.head_sha))
             {
                 let back = self.outbox.returned.remove(&at);
                 let open = state == State::Open;
@@ -425,7 +441,8 @@ impl App {
                 }
                 self.outbox.returned.extend(back.filter(|_| open).map(|f| (at, f)));
             }
-            if sent {
+            // Unless there are new commits already, which nobody decided about.
+            if sent && !crate::stale(&job.answer, self.on_github(at)) {
                 // Also when the answer could not be written: it is true on GitHub.
                 self.status[at] = crate::standing(true, Some(&job.answer), self.on_github(at));
                 self.asked[at] = job.answer.requests;
@@ -464,7 +481,15 @@ pub fn watch(root: &Path, gh: impl Fn() -> Option<Gh> + Send + 'static, wake: Wa
     Line { send, done }
 }
 
+/// It came back before being sent. That says nothing about one that was sent before and got lost.
 fn not(job: &Job, why: String) -> Failure {
+    match &job.before {
+        Some(f) if f.what == UNSURE => Failure { what: UNSURE, why: format!("{why} An earlier try may have arrived.") },
+        _ => plain(job, why),
+    }
+}
+
+fn plain(job: &Job, why: String) -> Failure {
     Failure { what: job.act.not(), why }
 }
 
@@ -493,7 +518,8 @@ fn deliver(gh: &Gh, root: &Path, job: &Job, last: &mut Option<Now>) -> Result<St
             thread::sleep(REST);
             continue;
         }
-        refusal(job, now).map_or(Ok(()), |why| Err(not(job, why)))?;
+        // From here on GitHub has answered: what was sent before, if anything, isn't there.
+        refusal(job, now).map_or(Ok(()), |why| Err(plain(job, why)))?;
         break;
     }
     let method = last.as_ref().map_or("merge", |n| n.method);
@@ -505,11 +531,11 @@ fn deliver(gh: &Gh, root: &Path, job: &Job, last: &mut Option<Now>) -> Result<St
     };
     match sent {
         Ok(()) => return Ok(written(job)),
-        Err(t @ (Trouble::Missing | Trouble::SignedOut | Trouble::Limited(_))) => return Err(not(job, explain(&t, &job.act))),
+        Err(t @ (Trouble::Missing | Trouble::SignedOut | Trouble::Limited(_))) => return Err(plain(job, explain(&t, &job.act))),
         Err(t @ Trouble::Refused(s, _)) if s != 408 => {
             // What is on screen may be old news by now.
             let _ = look(gh, job, last);
-            return Err(not(job, explain(&t, &job.act)));
+            return Err(plain(job, explain(&t, &job.act)));
         }
         Err(_) => {}
     }
@@ -526,7 +552,7 @@ fn deliver(gh: &Gh, root: &Path, job: &Job, last: &mut Option<Now>) -> Result<St
         }
     }
     let why = if open { "GitHub gave no answer and doesn't show it. It was sent once and not again." } else { "The connection was lost while it was being sent, so it may have arrived. Twoup checks before sending anything again." };
-    Err(Failure { what: "Not confirmed", why: why.into() })
+    Err(Failure { what: UNSURE, why: why.into() })
 }
 
 /// GitHub has it already: from here, from another window, or from its own page.
@@ -610,12 +636,12 @@ fn explain(t: &Trouble, act: &Act) -> String {
 }
 
 /// The doubts in one question. The rest of a long list is for the label.
-pub fn question(d: &[Doubt], n: u32) -> (String, String) {
+pub fn question(verb: &str, d: &[Doubt], n: u32) -> (String, String) {
     let all: Vec<String> = d.iter().map(|d| d.say().to_owned()).collect();
     match d {
-        [] => (format!("Merge #{n} on GitHub?"), format!("Merge #{n} on GitHub?")),
-        [one] => (format!("{}. Merge anyway?", one.say()), format!("{}. Merge anyway?", one.say())),
-        [one, rest @ ..] => (format!("{} and {} more. Merge anyway?", one.say(), rest.len()), format!("{} Merge anyway?", flow::sentence(&all))),
+        [] => (format!("{verb} #{n} on GitHub?"), format!("{verb} #{n} on GitHub?")),
+        [one] => (format!("{}. {verb} anyway?", one.say()), format!("{}. {verb} anyway?", one.say())),
+        [one, rest @ ..] => (format!("{} and {} more. {verb} anyway?", one.say(), rest.len()), format!("{} {verb} anyway?", flow::sentence(&all))),
     }
 }
 

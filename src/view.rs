@@ -68,10 +68,10 @@ pub fn merge(s: &mut App, tx: &mut Tx) {
     if too_soon(s, tx) {
         return;
     }
-    let was = (s.confirming, s.sel, s.doubts.len());
+    let was = (s.confirming, s.sel, s.doubts.clone());
     let sent = s.outbox.orders.len();
     s.merge();
-    if (s.confirming, s.sel, s.doubts.len()) != was || s.outbox.orders.len() != sent {
+    if (s.confirming, s.sel, &s.doubts) != (was.0, was.1, &was.2) || s.outbox.orders.len() != sent {
         s.calm = tx.clock() + crate::CALM;
     }
     if s.confirming && !was.0 {
@@ -162,11 +162,16 @@ pub fn open_there(s: &mut App, tx: &mut Tx) {
 }
 
 pub fn undo(s: &mut App, tx: &mut Tx) {
+    if tx.clock() < s.undo_calm {
+        // The end of a double press would take back another one.
+        return;
+    }
     let (some, orders) = (s.undo.is_some(), s.outbox.orders.len());
     s.undo();
     if s.outbox.orders.len() < orders {
         taken_back(s, tx);
     } else if some && s.undo.is_none() {
+        s.undo_calm = tx.clock() + crate::CALM;
         tx.announce(format!("Restored #{}", s.pr().id), LiveRegion::Polite);
         hand_focus(tx, open_row(s));
     }
@@ -182,6 +187,7 @@ fn recall(s: &mut App, id: u32, tx: &mut Tx) {
 fn taken_back(s: &mut App, tx: &mut Tx) {
     s.outbox.held = false;
     s.calm = tx.clock() + crate::CALM;
+    s.undo_calm = s.calm;
     hand_focus(tx, open_row(s));
 }
 
@@ -923,8 +929,10 @@ fn actions(s: &App, t: &Theme, inner: f32) -> El {
     let n = p.findings.len();
     if s.confirming {
         let there = s.on_github(s.sel).is_some();
+        let yours = s.yes(s.sel) != Ok(crate::outbox::Yes::Approve);
+        let (verb, key) = if yours { ("Merge", "M") } else { ("Approve", "A") };
         let (short, whole) = if there {
-            crate::outbox::question(&s.doubts, p.id)
+            crate::outbox::question(verb, &s.doubts, p.id)
         } else {
             let q = format!("Merge with {} open?", if n == 1 { "this finding".to_owned() } else { format!("{n} findings") });
             (q.clone(), q)
@@ -932,7 +940,7 @@ fn actions(s: &App, t: &Theme, inner: f32) -> El {
         e = e
             .child(text(short).label(whole.clone()).help(whole).key("merge-question").role("alert").font(MEDIUM).color(t.text).pr(4.0).transition(Transition::offset(8.0, 0.0).combined(Transition::opacity())).transition_motion(motion::SNAP, Anim::INSTANT))
             .child(button(t, "cancel-merge", "Cancel", Some("Esc"), false).on_press(cancel).transition_motion(motion::SNAP, Anim::INSTANT))
-            .child(button(t, "merge", if there && s.doubts.is_empty() { "Merge" } else { "Merge anyway" }, Some("M"), true).on_press(merge).transition_motion(motion::SNAP, Anim::INSTANT));
+            .child(button(t, "merge", &if there && s.doubts.is_empty() { verb.to_owned() } else { format!("{verb} anyway") }, Some(key), true).on_press(merge).transition_motion(motion::SNAP, Anim::INSTANT));
         return e;
     }
     if matches!(s.group(s.sel), Some(Group::Decide)) {
@@ -1327,6 +1335,8 @@ fn composer(s: &App, t: &Theme, k: &Kit, w: f32) -> El {
     let login = s.github.inbox.as_ref().map_or("you", |i| &i.login);
     let goes = if s.asks_there() { format!("Goes to GitHub as a review by {login}, 10 s after you send it") } else { format!("Stays on this machine, not on GitHub. {who} reads it with twoup reply") };
     let reads = (p.added.is_some() && s.problem.is_none()).then(|| text(goes).key("send-where").font(SMALL).color(t.text_2).wrap().min_w(0.0).shrink());
+    // The notice would be under the composer.
+    let said = s.news.as_ref().filter(|_| s.problem.is_none()).map(|n| text(n.clone()).key("send-news").role("status").live_region(LiveRegion::Polite).font(BODY).color(t.text).wrap());
     let field = TextArea::new(&s.note)
         .plain()
         .auto_grow(1, 6)
@@ -1345,7 +1355,7 @@ fn composer(s: &App, t: &Theme, k: &Kit, w: f32) -> El {
                 .mt(8.0)
                 .gap(8.0)
                 .items_center()
-                .child(el().grow(1.0).min_w(0.0).children(reads).children(s.problem.as_ref().map(|p| text(p.clone()).key("send-problem").role("alert").font(BODY).color(t.red).truncate())))
+                .child(col().grow(1.0).min_w(0.0).gap(2.0).children(said).children(reads).children(s.problem.as_ref().map(|p| text(p.clone()).key("send-problem").role("alert").font(BODY).color(t.red).truncate())))
                 .child(button(t, "cancel", "Cancel", Some("Esc"), false).on_press(cancel))
                 .child(send),
         );

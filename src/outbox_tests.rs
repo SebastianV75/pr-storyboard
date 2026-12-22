@@ -376,7 +376,7 @@ fn what_is_not_green_asks_and_conflicts_are_not_offered() {
         let mut s = app(&f, 4, change);
         s.merge();
         assert!(s.confirming && s.outbox.orders.is_empty(), "{said}");
-        assert_eq!(question(&s.doubts, 4).0, format!("{said}. Merge anyway?"));
+        assert_eq!(question("Merge", &s.doubts, 4).0, format!("{said}. Merge anyway?"));
     }
     // A warning in the comments, and what could not be read.
     let mut s = app(&f, 4, |_| ());
@@ -485,16 +485,20 @@ fn the_countdown_waits_for_the_pointer_and_does_not_outlive_a_sleep() {
     s.merge();
     o.orders.append(&mut s.outbox.orders);
     o.tick(100.0, 1000, false);
-    assert_eq!(o.tick(103.5, 1003, false), (true, Some(104.0)));
+    assert_eq!(o.tick(101.5, 1001, false), (true, Some(102.0)));
+    assert_eq!(o.tick(103.0, 1003, false), (true, Some(104.0)));
     assert_eq!(o.orders[0].seconds(), 7);
     o.tick(104.0, 1004, true);
     o.tick(120.0, 1020, true);
     assert!(o.paused && o.orders[0].seconds() == 7);
     o.tick(121.0, 1021, false);
     o.tick(121.5, 1021, false);
-    assert_eq!(o.orders[0].seconds(), 6);
+    assert_eq!(o.orders[0].left, 6.5);
+    // A window that stalled gives back the time nobody could see.
+    o.tick(141.5, 1041, false);
+    assert_eq!((&o.orders[0].stage, o.orders[0].left), (&Stage::Waiting, 4.5));
     // The clock of the window may stand still while the computer sleeps.
-    o.tick(122.0, 9000, false);
+    o.tick(142.0, 9000, false);
     assert!(matches!(&o.orders[0].stage, Stage::Failed(f) if f.why.contains("interrupted")));
 }
 
@@ -545,4 +549,121 @@ fn every_state_passes_the_audit_and_fits() {
             }
         }
     }
+}
+
+/// The list says that there are new commits on a PR.
+fn push(rt: &mut Rt, f: &Fake, number: u32) {
+    let mut i = f.inbox();
+    i.pulls.iter_mut().find(|p| p.number == number).unwrap().head_sha = "abc123".into();
+    rt.update(move |s, _| {
+        s.hear(News::Inbox(i.clone()));
+    });
+    settled(rt);
+}
+
+#[test]
+fn a_review_is_never_about_commits_that_came_in_meanwhile() {
+    let f = Fake::new("o-meanwhile");
+    there(&f, 7, "0000000000000000000000000000000000000007", "abc123");
+    let mut rt = open(&f, 7);
+    press(&mut rt, "r");
+    rt.update(|s, _| s.note = rune::TextEdit::new("Why?".to_owned()));
+    push(&mut rt, &f, 7);
+    let mut send = KeyEvent::from(Key::Enter);
+    (send.mods.cmd, send.mods.ctrl) = (true, true);
+    rt.key(send);
+    settled(&mut rt);
+    // It says so where it is being written, and the words stay.
+    assert!(rt.state.composing && rt.state.outbox.orders.is_empty());
+    assert!(rt.presented("send-news").is_some() && words(&mut rt).contains("This changed while you were writing"));
+    rt.key(KeyEvent::from(Key::Escape));
+    settled(&mut rt);
+    // Its code isn't here yet: approving asks.
+    press(&mut rt, "a");
+    assert!(rt.state.confirming && rt.state.outbox.orders.is_empty());
+    assert!(words(&mut rt).contains("Not all of it is here to read. Approve anyway?"));
+    press(&mut rt, "a");
+    send_all(&mut rt);
+    assert!(sent(&f).len() == 1 && sent(&f)[0].contains("abc123"));
+
+    // The same for a review that was already waiting.
+    let f = Fake::new("o-meanwhile-there");
+    let mut rt = open(&f, 7);
+    let at = rt.state.sel;
+    press(&mut rt, "a");
+    there(&f, 7, "0000000000000000000000000000000000000007", "abc123");
+    send_all(&mut rt);
+    assert!(sent(&f).is_empty() && why(&rt, at).contains("There are new commits"));
+}
+
+#[test]
+fn a_push_under_the_finger_decides_nothing() {
+    let f = Fake::new("o-finger");
+    let s = app(&f, 7, |_| ());
+    let mut rt = window(s, (1440.0, 900.0));
+    let (tell, news) = channel();
+    let (look, _looks) = channel();
+    let (open, _opens) = channel();
+    rt.update(move |s, _| s.github.line = Some(crate::github::Line { look, want: open, news }));
+    settled(&mut rt);
+    let mut i = f.inbox();
+    i.pulls.iter_mut().find(|p| p.number == 7).unwrap().head_sha = "abc123".into();
+    tell.send(News::Inbox(i)).unwrap();
+    rt.frame(1.0 / 60.0);
+    rt.key(KeyEvent::from(Key::Text("a".into())));
+    settled(&mut rt);
+    assert!(!rt.state.confirming && rt.state.outbox.orders.is_empty());
+}
+
+#[test]
+fn what_may_have_arrived_is_not_called_unsent() {
+    let f = Fake::new("o-unsure");
+    f.set("write", "gone");
+    let mut rt = open(&f, 4);
+    let at = rt.state.sel;
+    press(&mut rt, "m");
+    send_all(&mut rt);
+    // Still offline, and also after thinking better of it.
+    for undo in [true, false] {
+        rt.update(move |s, _| s.open(at));
+        settled(&mut rt);
+        press(&mut rt, "m");
+        if undo { press(&mut rt, "z") } else { send_all(&mut rt) }
+        assert!(why(&rt, at).starts_with("Not confirmed") && why(&rt, at).contains("may have arrived"), "{}", why(&rt, at));
+    }
+    assert_eq!(sent(&f).len(), 1);
+}
+
+#[test]
+fn a_double_z_takes_back_one() {
+    let f = Fake::new("o-zz");
+    let mut rt = open(&f, 4);
+    press(&mut rt, "m");
+    let other = row(&rt.state, 7);
+    rt.update(move |s, _| s.open(other));
+    settled(&mut rt);
+    press(&mut rt, "a");
+    assert_eq!(rt.state.outbox.orders.len(), 2);
+    for _ in 0..2 {
+        rt.key(KeyEvent::from(Key::Text("z".into())));
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(rt.state.outbox.orders.len(), 1);
+    press(&mut rt, "z");
+    press(&mut rt, "z");
+    assert!(rt.state.outbox.orders.is_empty());
+}
+
+#[test]
+fn one_that_was_merged_does_not_hide_another_with_its_number() {
+    let f = Fake::new("o-same");
+    crate::cli::add(&["--repo", "twoup", "--pr", "4", "--title", "T", "--ask", "A", "--agent", "G", "--metric", "Load,2,1,ms"].map(String::from), &f.0).unwrap();
+    let story = inbox::load_all(&f.0).remove(0);
+    let d = Decision { revision: story.revision, verdict: Verdict::Approved, requests: Vec::new(), head: Some("abc123".into()), repo: None, merged: true };
+    inbox::answer(&inbox::folder(&f.0, "twoup", 4), Some(&d)).unwrap();
+    let mut s = f.app();
+    s.receive(inbox::load_all(&f.0));
+    s.hear(News::Inbox(f.inbox()));
+    let at = row(&s, 4);
+    assert_eq!(s.group(at), Some(Group::Decide));
 }

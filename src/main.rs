@@ -187,8 +187,13 @@ pub struct App {
     pub doubts: Vec<Doubt>,
     /// Decisions on their way to GitHub.
     pub outbox: Outbox,
-    /// No decision is taken before this moment: it would be the end of a double press.
+    /// No decision is taken before this moment: it would be the end of a double press, or about
+    /// something that changed under the finger.
     pub calm: f64,
+    /// The same, for taking one back.
+    pub undo_calm: f64,
+    /// What the PR was like when its request was started.
+    asking: (Option<String>, u32),
     pub undo: Option<Undo>,
     /// The notice that offers it is up. `z` works after it goes.
     pub notice: bool,
@@ -269,6 +274,8 @@ impl App {
             doubts: Vec::new(),
             outbox: Outbox::default(),
             calm: 0.0,
+            undo_calm: 0.0,
+            asking: (None, 0),
             undo: None,
             notice: false,
             notice_due: None,
@@ -506,6 +513,8 @@ impl App {
                     self.arrived.insert(at);
                 }
                 if self.sel == at {
+                    // The question was about the evidence before.
+                    self.confirming = false;
                     // A note being written stays, and so does the kind of evidence being read.
                     self.load_shots();
                     let open = open.filter(|_| status == Status::New);
@@ -842,6 +851,7 @@ impl App {
                         self.diffs[at] = diff_with(new.files);
                     }
                 }
+                self.check_orders();
                 return !same;
             }
         }
@@ -1182,13 +1192,17 @@ impl App {
         let at = self.sel;
         match self.yes(at) {
             Err(why) => self.news = Some(why),
-            Ok(Yes::Approve) => self.queue(Act::Approve, Vec::new()),
-            Ok(Yes::Merge) => {
-                let doubts = self.doubts(at);
+            Ok(yes @ (Yes::Merge | Yes::Approve)) => {
+                let act = if yes == Yes::Merge { Act::Merge } else { Act::Approve };
+                let mut doubts = self.doubts(at);
+                if act == Act::Approve {
+                    // The rest is for whoever merges it. But nobody can approve what wasn't here to read.
+                    doubts.retain(|d| *d == Doubt::Unread);
+                }
                 // What appeared while the question was up has to be asked too.
                 let known = self.confirming && doubts.iter().all(|d| self.doubts.contains(d));
-                if known || doubts.is_empty() && self.outbox.rules.one_key {
-                    self.queue(Act::Merge, doubts);
+                if known || doubts.is_empty() && (act == Act::Approve || self.outbox.rules.one_key) {
+                    self.queue(act, doubts);
                 } else {
                     self.put_away();
                     (self.confirming, self.doubts) = (true, doubts);
@@ -1243,6 +1257,7 @@ impl App {
         if !self.composing {
             self.composing = true;
             self.confirming = false;
+            self.asking = self.version();
             let (include, note) = self.drafts.remove(&self.sel).unwrap_or_default();
             let known = self.on_github(self.sel).map(|g| flow::fix(g, &self.failed(self.sel)));
             let note = if note.trim().is_empty() { known.unwrap_or_default() } else { note };
@@ -1252,12 +1267,22 @@ impl App {
         }
     }
 
+    /// Which work the open PR shows: its commit and its evidence.
+    fn version(&self) -> (Option<String>, u32) {
+        (self.on_github(self.sel).map(|g| g.head_sha.clone()), self.story(self.sel).map_or(0, |s| s.revision))
+    }
+
     pub fn can_send(&self) -> bool {
         self.include.iter().any(|&b| b) || !self.note.text.trim().is_empty()
     }
 
     pub fn send(&mut self) {
         if !self.composing || !self.can_send() {
+            return;
+        }
+        let now = self.version();
+        if std::mem::replace(&mut self.asking, now.clone()) != now {
+            self.news = Some("This changed while you were writing. Look at it first, or send again".into());
             return;
         }
         let pr = self.pr();
@@ -1380,8 +1405,8 @@ fn standing(told: bool, d: Option<&Decision>, g: Option<&Pull>) -> Status {
 /// be looked at again.
 fn stale(d: &Decision, g: Option<&Pull>) -> bool {
     let (Some(head), Some(g)) = (&d.head, g) else { return false };
-    // One that was merged stays merged, whatever the list says for a while.
-    !d.merged && *head != g.head_sha && (d.verdict == Verdict::Changes || !g.mine)
+    // One that was merged gets no more commits, so with others it is a different pull request.
+    *head != g.head_sha && (d.merged || d.verdict == Verdict::Changes || !g.mine)
 }
 
 /// Where a PR goes after its evidence was approved. Yours is still open and has to be merged.
@@ -1531,7 +1556,11 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     if late {
         s.load_shots();
     }
+    let was = (s.sel, s.version());
     let arrived = take_arrivals(s, tx) | take_news(s, tx);
+    if arrived && was.0 == s.sel && was != (s.sel, s.version()) {
+        s.calm = s.calm.max(clock + LOOK);
+    }
     let sent = send_orders(s, clock, tx);
     if s.shots_wait {
         tx.wake_after(Duration::ZERO);
