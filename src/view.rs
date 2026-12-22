@@ -41,6 +41,7 @@ pub fn point(s: &mut App, f: usize, tx: &mut Tx) {
     tx.motion(motion::SNAP);
     // Faster than the outline moves: text is never caught between two colours.
     tx.color_motion(motion::INSTANT);
+    aim(s, tx);
     travel(s, tx);
 }
 
@@ -73,12 +74,51 @@ pub fn send_it(s: &mut App, tx: &mut Tx) {
     }
 }
 
+/// Looks closer (1), from further away (-1) or at the whole capture (0), around the same point.
+pub fn zoom(s: &mut App, by: i32, tx: &mut Tx) {
+    let was = s.zoom;
+    if !s.zoom(by) {
+        return;
+    }
+    tx.motion(motion::SNAP);
+    tx.announce(if s.zoom == 1.0 { "Whole capture".into() } else { zoom_label(s.zoom) }, LiveRegion::Polite);
+    aim(s, tx);
+    // A long page is scrolled by the window when fitted, and inside its frame up close.
+    if s.zoomable().is_some_and(|c| capture::tallest(c) > 640.0) {
+        let page = format!("detail-{}", s.pr().key());
+        if s.zoom == 1.0 {
+            tx.scroll_center_in_instant(page, "here");
+        } else if was == 1.0 {
+            tx.scroll_center_in_instant(page, "compare");
+        }
+    }
+}
+
+pub fn pan(s: &mut App, by: [f32; 2], tx: &mut Tx) {
+    tx.motion(motion::SNAP);
+    s.pan(by);
+    aim(s, tx);
+}
+
+/// Tells the wheel where the capture is now. What it scrolls has no picture of its own.
+pub fn aim(s: &App, tx: &mut Tx) {
+    if let Some(c) = s.zoomable().filter(|_| s.zoom > 1.0) {
+        let [x, y] = s.fit(c).offset(s.at);
+        tx.scroll_to_instant("pan", x, y);
+    }
+}
+
+fn zoom_label(z: f32) -> String {
+    if z == 1.0 { "Fit".into() } else { format!("{z}×") }
+}
+
 /// Goes to the next part that changed.
 pub fn next_change(s: &mut App, tx: &mut Tx) {
     if s.listed()
         && let Some(i) = s.next_change()
     {
         tx.motion(motion::SNAP);
+        aim(s, tx);
         tx.scroll_center_unless_visible_in(format!("detail-{}", s.pr().key()), format!("mark-spot-{i}"));
     }
 }
@@ -97,6 +137,22 @@ pub fn undo(s: &mut App, tx: &mut Tx) {
     s.undo();
     if some && s.undo.is_none() {
         tx.announce(format!("Restored #{}", s.pr().id), LiveRegion::Polite);
+        hand_focus(tx, open_row(s));
+    }
+}
+
+/// Closes the notice that is up. Undo stays on `z`.
+fn dismiss(s: &mut App, tx: &mut Tx) {
+    leave_toast(s, tx);
+    if s.problem.take().is_none() && s.news.take().is_none() {
+        s.notice = false;
+    }
+}
+
+/// The notice is about to go: if the keyboard is on it, it moves to the list.
+pub fn leave_toast(s: &mut App, tx: &mut Tx) {
+    s.held = false;
+    if tx.focus_within("toast") {
         hand_focus(tx, open_row(s));
     }
 }
@@ -165,6 +221,15 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let side = shown && wide;
     let detail_w = w - if side { SIDEBAR } else { 8.0 } - 8.0 - LIST;
     let inner = (detail_w - PAD * 2.0).min(((h - 360.0) * 2.0).clamp(1040.0, 1320.0));
+
+    s.room.set([inner, (h - 200.0).clamp(320.0, 640.0)]);
+    if let Some(c) = s.zoomable().filter(|_| s.zoom == 1.0) {
+        // In steps, so scrolling a long page doesn't draw the window again every frame.
+        const STEPS: f32 = 48.0;
+        let long = capture::tallest(c) > 640.0;
+        let seen = long.then(|| cx.window_layout_with("compare", move |r| (((h * 0.5 - r[1]) / r[3].max(1.0)).clamp(0.0, 1.0) * STEPS).round() as u32)).flatten();
+        s.seen.set(seen.map_or(0.5, |n| n as f32 / STEPS));
+    }
 
     let panel = row()
         .grow(1.0)
@@ -310,6 +375,9 @@ fn list(s: &App, t: &Theme) -> El {
                     move |s: &mut App, tx: &mut Tx| {
                         swap(tx);
                         s.dark = Some(!dark);
+                        if let Some(Err(e)) = s.prefs.as_ref().map(|at| crate::inbox::keep_theme(at, !dark)) {
+                            s.problem = Some(format!("The theme will not be remembered: {e}"));
+                        }
                     }
                 }),
         )
@@ -403,7 +471,7 @@ fn repo_chip(t: &Theme, repo: &'static str) -> El {
             s.settle_selection();
         })
         .child(text(repo).font(SMALL).color(t.text_2).truncate().min_w(0.0).shrink())
-        .child(icon("M5.500 5.500l5 5M10.500 5.500l-5 5", 14.0, t.text_3))
+        .child(icon(CROSS, 14.0, t.text_3))
 }
 
 /// What the list says about a PR: the worst thing found, or what happens next.
@@ -544,23 +612,24 @@ fn detail(s: &App, t: &Theme, k: &Kit, w: f32, inner: f32) -> El {
 }
 
 fn toast(s: &App, t: &Theme, right: f32, room: f32) -> Option<El> {
-    let said = s.problem.as_ref().or(s.news.as_ref()).or(s.undo.as_ref().map(|u| &u.2))?;
+    let said = s.problem.as_ref().or(s.news.as_ref()).or(s.undo.as_ref().filter(|_| s.notice).map(|u| &u.2))?;
     let undo = (s.problem.is_none() && s.news.is_none()).then(|| button(t, "undo", "Undo", Some("Z"), false).on_press(undo));
     Some(
-        row().key("toast").role("status").live_region(LiveRegion::Polite).pin(None, None, Some(right), Some(28.0)).transition(Transition::offset(0.0, 12.0).combined(Transition::opacity())).transition_motion(motion::SETTLE, motion::SNAP_EXIT).child(
+        row().key("toast").role("status").live_region(LiveRegion::Polite).on_hover_change(|s: &mut App, over, _| s.held = over).pin(None, None, Some(right), Some(28.0)).transition(Transition::offset(0.0, 12.0).combined(Transition::opacity())).transition_motion(motion::SETTLE, motion::SNAP_EXIT).child(
             row()
                 .h(38.0)
                 .pl(14.0)
-                .pr(if undo.is_some() { 5.0 } else { 14.0 })
-                .gap(14.0)
+                .pr(5.0)
+                .gap(6.0)
                 .items_center()
                 .radius(10.0)
                 .fill(t.popover)
                 .border(1.0, t.line_strong)
                 .shadow(8.0, 24.0, rune::Color::BLACK.alpha(if t.dark { 0.5 } else { 0.12 }))
                 .max_w(room)
-                .child(text(said.clone()).font(MEDIUM).color(t.text).truncate().min_w(0.0).shrink())
-                .children(undo),
+                .child(text(said.clone()).font(MEDIUM).color(t.text).truncate().min_w(0.0).shrink().pr(8.0))
+                .children(undo)
+                .child(icon_button(t, "dismiss", "Dismiss", CROSS).on_press(dismiss)),
         ),
     )
 }
@@ -704,17 +773,22 @@ fn evidence_panel(s: &App, t: &Theme, k: &Kit, w: f32) -> El {
         let n = p.findings.iter().filter(|f| f.evidence == i).count();
         tabs = tabs.child(tab(t, &format!("tabs-{}", p.key()), format!("tab-{i}"), ev.name(), s.tab == i, Some(n)).on_press(move |s: &mut App| s.show(i)));
     }
-    let mut tabs = row().w_full().items_center().child(tabs).child(el().grow(1.0));
+    // In a small window the controls take a line of their own.
+    let narrow = w < 700.0;
+    let mut tools = row().gap(8.0).items_center();
+    if let Some(c) = s.zoomable() {
+        if matches!(c, Capture::Shots(_)) && capture::tallest(c) > 640.0 && capture::has_before(c) && !capture::marks(c).is_empty() {
+            // On a long page the change can be far below.
+            tools = tools.child(button(t, "next-change", "Next change", Some("N"), false).on_press(next_change));
+        }
+        tools = tools.child(swaps(zoom_control(s, t)));
+    }
     if let Evidence::Interface(c) = s.evidence()
         && capture::has_before(c)
         && !s.broken(1)
     {
         let group = format!("mode-{}", p.key());
-        if matches!(c, Capture::Shots(_)) && capture::tallest(c) > 640.0 && !capture::marks(c).is_empty() {
-            // On a long page the change can be far below.
-            tabs = tabs.gap(8.0).child(button(t, "next-change", "Next change", Some("N"), false).on_press(next_change));
-        }
-        tabs = tabs.child(swaps(
+        tools = tools.child(swaps(
             switch(t)
                 .key("mode")
                 .child(option(t, &group, "mode-slide", "Slider", !s.side_by_side).on_press(|s: &mut App, tx: &mut Tx| {
@@ -727,6 +801,8 @@ fn evidence_panel(s: &App, t: &Theme, k: &Kit, w: f32) -> El {
                 })),
         ));
     }
+    let tabs = row().w_full().items_center().child(tabs).child(el().grow(1.0));
+    let (tabs, below) = if narrow && s.zoomable().is_some() { (tabs, Some(row().w_full().justify_end().child(tools))) } else { (tabs.child(tools), None) };
     let body = match s.evidence() {
         Evidence::Interface(c) => evidence::interface(s, t, c, w),
         Evidence::NoCapture(f) => evidence::no_capture(t, f),
@@ -734,7 +810,39 @@ fn evidence_panel(s: &App, t: &Theme, k: &Kit, w: f32) -> El {
         Evidence::Behavior => evidence::behavior(s, t, w),
         Evidence::Code => code(s, t, k, w),
     };
-    col().w_full().gap(12.0).child(tabs).child(swaps(col().key(format!("evidence-{}", s.tab)).w_full().child(body)))
+    col().w_full().gap(12.0).child(tabs).children(below).child(swaps(col().key(format!("evidence-{}", s.tab)).w_full().child(body)))
+}
+
+fn zoom_control(s: &App, t: &Theme) -> El {
+    // One with nowhere to go stays where it is and keeps the focus, only fainter.
+    let step = |key: &str, label: &str, d: &str, by: i32| {
+        icon_button(t, key, label, d).size(26.0, 26.0).opacity(if s.next_zoom(by).is_some() { 1.0 } else { 0.4 }).on_press(move |s: &mut App, tx: &mut Tx| zoom(s, by, tx))
+    };
+    row()
+        .key("zoom")
+        .role("group")
+        .label("Zoom")
+        .h(28.0)
+        .items_center()
+        .radius(8.0)
+        .fill(t.raised)
+        .border(1.0, t.line)
+        .child(step("zoom-out", "Zoom out (−)", "M4 8h8", -1))
+        .child(
+            pressable(row())
+                .key("zoom-fit")
+                .role("button")
+                .label(format!("Zoom {}. Fit the capture", zoom_label(s.zoom)))
+                .help("Fit the capture (0)")
+                .focusable(true)
+                .size(36.0, 26.0)
+                .center()
+                .radius(6.0)
+                .hover_fill(t.active)
+                .on_press(|s: &mut App, tx: &mut Tx| zoom(s, 0, tx))
+                .child(text(zoom_label(s.zoom)).font(SMALL_MEDIUM).color(if s.zoom > 1.0 { t.text } else { t.text_2 }).single_line()),
+        )
+        .child(step("zoom-in", "Zoom in (+)", "M8 4v8M4 8h8", 1))
 }
 
 fn code(s: &App, t: &Theme, k: &Kit, w: f32) -> El {

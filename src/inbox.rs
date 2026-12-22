@@ -87,7 +87,16 @@ pub fn folder(root: &Path, repo: &str, pr: u32) -> PathBuf {
 }
 
 pub fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    #[cfg(test)]
+    let now = now + LATER.get();
+    now
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Seconds a test has moved the clock ahead.
+    pub static LATER: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 fn write<T: Serialize>(dir: &Path, name: &str, v: &T) -> io::Result<()> {
@@ -99,6 +108,22 @@ fn write<T: Serialize>(dir: &Path, name: &str, v: &T) -> io::Result<()> {
 
 fn read<T: for<'a> Deserialize<'a>>(path: &Path) -> Option<T> {
     serde_json::from_slice(&fs::read(path).ok()?).ok()
+}
+
+/// What was chosen in the window, kept next to the stories.
+#[derive(Serialize, Deserialize)]
+struct Settings {
+    dark: bool,
+}
+
+/// The theme chosen last, or nothing if none ever was.
+pub fn theme(root: &Path) -> Option<bool> {
+    read::<Settings>(&root.join("settings.json")).map(|s| s.dark)
+}
+
+pub fn keep_theme(root: &Path, dark: bool) -> io::Result<()> {
+    fs::create_dir_all(root)?;
+    write(root, "settings.json", &Settings { dark })
 }
 
 impl Story {

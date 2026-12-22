@@ -18,12 +18,14 @@ It needs Rust 1.99.1, which `rustup` installs from `rust-toolchain.toml`. The fi
 | `n` | Next finding, and the spot that shows it; without findings, the next part that changed |
 | `b` | Flip between before and after |
 | `s` | Slider or side by side |
+| `+` / `-` / `0` | Zoom the captures in or out, or fit them again |
+| `Shift` + arrows | Move a zoomed capture (dragging and the wheel work too) |
 | `1` `2` `3` | Switch evidence: interface, performance, behavior, code |
 | `r` | Request changes, prefilled with the findings |
 | `Ctrl` + `Enter` (`⌘` + `Enter` on macOS) | Send the request |
 | `a` | Approve a PR an agent sent |
 | `m` | Merge a sample PR (asks first if there are findings) |
-| `z` | Undo the last merge or request |
+| `z` | Undo the last merge or request, also after its notice is gone |
 | `[` | Show or hide the sidebar |
 
 ## How agents send their work

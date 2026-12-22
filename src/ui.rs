@@ -38,6 +38,7 @@ pub fn icon(d: &str, size: f32, c: Color) -> El {
     canvas(Shape::new().stroke_svg(d, 1.4, LineCap::Round, c).view_box(16.0, 16.0)).size(size, size).a11y_hidden()
 }
 
+pub const CROSS: &str = "M5.500 5.500l5 5M10.500 5.500l-5 5";
 pub const CHECK: &str = "M4.500 8.300 7 10.800 11.500 5.600";
 
 pub fn status(t: &Theme, s: Status, size: f32) -> El {

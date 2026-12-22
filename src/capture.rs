@@ -87,14 +87,16 @@ impl Pen {
     }
 }
 
-pub fn draw(shots: &[Option<Image>; 2], c: Capture, after: bool, s: f32) -> El {
+/// `sharp` goes over `shots` once it is ready.
+pub fn draw(shots: &[Option<Image>; 2], sharp: &[Option<Image>; 2], c: Capture, after: bool, s: f32) -> El {
     if let Capture::Shots(p) = c {
         let (w, h) = size(c);
         let e = el().size(w * s, h * s).fill(Color::WHITE);
         let side = if after { Some(&p.after) } else { p.before.as_ref() };
         let (Some((_, [iw, ih])), Some(image)) = (side, &shots[after as usize]) else { return e };
         let (iw, ih) = (*iw as f32 * s, *ih as f32 * s);
-        return e.child(el().size(iw, ih).pixels(image.pixels()));
+        let layer = |i: &Image| el().absolute(0.0, 0.0).size(iw, ih).pixels(i.pixels());
+        return e.child(layer(image)).children(sharp[after as usize].as_ref().filter(|i| i.is_ready() && i.error().is_none()).map(layer));
     }
     let ground = if matches!(c, Capture::DatePicker) { 0xdfe4e8 } else { 0xffffff };
     let mut p = Pen { s, out: el().size(W * s, H * s).fill(Color::srgb(ground)) };
