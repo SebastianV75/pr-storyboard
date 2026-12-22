@@ -154,6 +154,28 @@ describe("hero", { concurrency: 4 }, () => {
       near(await at(page), 50);
     }));
 
+  test("a finger takes it sideways, and still scrolls the page downwards", () =>
+    visit(phone, async (page) => {
+      await opened(page);
+      const box = await page.locator("#hero [data-stage]").boundingBox();
+      const cdp = await page.context().newCDPSession(page);
+      const swipe = async (dx, dy) => {
+        const [x, y] = [box.x + box.width / 2, box.y + 200];
+        const send = (type, touchPoints) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints });
+        await send("touchStart", [{ x, y }]);
+        for (let i = 1; i <= 10; i++) {
+          await send("touchMove", [{ x: x + (dx * i) / 10, y: y + (dy * i) / 10 }]);
+          await page.waitForTimeout(16);
+        }
+        await send("touchEnd", []);
+        await page.waitForTimeout(100);
+      };
+      await swipe(-100, 0);
+      near(await at(page), 50 - (100 / 390) * 100, 1);
+      await swipe(0, -120);
+      assert.ok((await page.evaluate(() => scrollY)) > 40, "the page scrolls");
+    }));
+
   test("narrow: the sentence about the sample goes under the stage", () =>
     visit(phone, async (page) => {
       const stage = await page.locator("#hero [data-stage]").boundingBox();
