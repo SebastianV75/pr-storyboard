@@ -4,7 +4,19 @@ A review inbox for pull requests written by parallel coding agents. Each PR beco
 
 Status: native desktop app. Agents can send it captures and measurements and read your answer. The other PRs on screen are samples, and nothing is connected to GitHub yet.
 
-## Run it
+## Install
+
+Downloads for Linux (x86_64, glibc 2.39 or newer) and macOS 13 or newer (Apple silicon and Intel) go on the [releases page](https://github.com/SebastianV75/pr-storyboard/releases).
+
+- **Linux.** Unpack the `.tar.gz` and run `./install.sh`. It adds the `pr-storyboard` command and a launcher entry. `./install.sh --uninstall` removes both.
+- **macOS.** Open the `.dmg` and drag the app to Applications. It isn't notarized, so the first time macOS blocks it: allow it in System Settings › Privacy & Security › Open Anyway. For the command that agents run:
+
+  ```sh
+  sudo mkdir -p /usr/local/bin
+  sudo ln -s "/Applications/PR Storyboard.app/Contents/MacOS/pr-storyboard" /usr/local/bin/pr-storyboard
+  ```
+
+## Run it from source
 
 ```sh
 cargo run --release
@@ -73,6 +85,8 @@ Everything stays on this machine, in `~/.local/share/pr-storyboard/inbox` (or `P
 More detail: [performance](docs/PERFORMANCE.md) with measurements and budgets, an [accessibility audit](docs/ACCESSIBILITY.md) with its open findings, and the planned [review rules and test cases](docs/EVALS.md), which no code runs yet.
 
 `cargo test` drives the window without a display. In a debug build, `cargo run -- --scene sessions --snap out.png --size 1440x900 --theme light` saves a picture, and `--list-scenes` lists the scenes.
+
+GitHub Actions runs the tests and builds both downloads on every pull request (`.github/workflows/ci.yml`). To release, raise `version` in `Cargo.toml` and `Cargo.lock` on `main`, then run `gh workflow run release.yml --ref main`: it publishes right away. `scripts/package.sh` builds the download for the system you are on.
 
 Fonts are Inter and IBM Plex Mono, under the SIL Open Font License 1.1 (`assets/fonts/`). `index.html` is the earlier web prototype, kept for reference.
 
