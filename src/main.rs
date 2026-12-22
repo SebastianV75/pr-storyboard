@@ -142,8 +142,10 @@ pub struct App {
     pub sharp: [Option<Image>; 2],
     /// The captures wait for the first frame, which tells the scale to decode them at.
     shots_wait: bool,
-    /// They were read for a large window.
-    shots_large: bool,
+    /// Which of `view::SIZES` they were read for.
+    shots_size: usize,
+    /// The same ones on their way for a larger window. The ones there stay until these are ready.
+    larger: Option<[Option<Image>; 2]>,
     /// Something that went wrong, said once.
     pub problem: Option<String>,
     /// The open PR changed while it was being read.
@@ -263,7 +265,8 @@ impl App {
             shots: [None, None],
             sharp: [None, None],
             shots_wait: false,
-            shots_large: false,
+            shots_size: 0,
+            larger: None,
             problem: None,
             news: None,
             spot: None,
@@ -1056,25 +1059,43 @@ impl App {
 
     fn load_shots(&mut self) {
         // Drop the previous PR's handles first so their buffers are free before decoding the next.
-        (self.shots, self.sharp) = ([None, None], [None, None]);
-        let shots = self.captures();
+        (self.shots, self.sharp, self.larger) = ([None, None], [None, None], None);
         // Guessing it would decode a big capture at up to four times the pixels it shows.
-        self.shots_wait = shots.is_some() && self.scale.get() == 0.0;
-        if self.shots_wait {
-            return;
+        self.shots_wait = self.captures().is_some() && self.scale.get() == 0.0;
+        if !self.shots_wait {
+            self.shots_size = self.size_shown();
+            self.shots = self.fitted();
         }
-        let scale = self.scale.get().clamp(1.0, 4.0);
-        // Captures never render wider or taller than this. Only a large window pays for the pixels.
-        let [wide, whole] = if self.large() { [view::WIDE, view::WHOLE] } else { [view::WIDE_USUAL, view::WHOLE_USUAL] };
-        self.shots_large = self.large();
-        let tall = shots.map_or(0.0, |s| capture::tallest(Capture::Shots(s), whole));
-        let load = |(path, _): &(PathBuf, [u32; 2])| self.images.file_resized(path, [wide, tall], scale, SurfaceFit::Fit);
-        self.shots = shots.map_or([None, None], |s| [s.before.as_ref().map(load), Some(load(&s.after))]);
     }
 
-    /// The window has room for captures larger than usual.
-    fn large(&self) -> bool {
-        self.room.get()[0] > view::WIDE_USUAL || self.room.get()[2] > view::WHOLE_USUAL
+    /// The open PR's captures as large as `shots_size` draws them. Only a large window pays for the
+    /// pixels.
+    fn fitted(&self) -> [Option<Image>; 2] {
+        let Some(s) = self.captures() else { return [None, None] };
+        let [wide, whole] = view::SIZES[self.shots_size];
+        let tall = capture::tallest(Capture::Shots(s), whole);
+        let load = |(path, _): &(PathBuf, [u32; 2])| self.images.file_resized(path, [wide, tall], self.scale.get().clamp(1.0, 4.0), SurfaceFit::Fit);
+        [s.before.as_ref().map(load), Some(load(&s.after))]
+    }
+
+    /// The first of `view::SIZES` that holds the open PR's captures as this window draws them.
+    fn size_shown(&self) -> usize {
+        let Some(s) = self.captures() else { return 0 };
+        let tall = |[wide, whole]: [f32; 2]| evidence::Fit::new(Capture::Shots(s), [wide, whole, whole], 1.0, false).h;
+        let [wide, _, whole] = self.room.get();
+        view::SIZES.iter().position(|&size| tall(size) + 0.5 >= tall([wide, whole])).unwrap_or(view::SIZES.len() - 1)
+    }
+
+    /// Reads the captures again when the window grew past the size they were read for. One that
+    /// shrank keeps them: they look the same, and the next PR is read for the new size.
+    fn grow_shots(&mut self) -> bool {
+        if self.shots[1].is_some() && self.size_shown() > self.shots_size {
+            self.shots_size = self.size_shown();
+            self.larger = Some(self.fitted());
+        }
+        let Some(ready) = self.larger.take_if(|l| l.iter().flatten().all(Image::is_ready)) else { return false };
+        self.shots = ready;
+        true
     }
 
     /// Small versions of a capture, before and after, for its row in the list. They are read in the
@@ -1174,7 +1195,7 @@ impl App {
         let m = marks.iter().enumerate().find(|(i, m)| marks.len() == 1 || self.spot == Some(*i) || m.spot == Spot::Finding(self.focus));
         let (_, h) = capture::size(c);
         let shown = self.fit(c).h;
-        m.map(|(_, m)| middle(c, m.rect)).filter(|at| (at[1] - self.seen.get()).abs() * shown <= 320.0 && h > 0.0).unwrap_or([0.5, self.seen.get()])
+        m.map(|(_, m)| middle(c, m.rect)).filter(|at| (at[1] - self.seen.get()).abs() * shown <= self.room.get()[2] / 2.0 && h > 0.0).unwrap_or([0.5, self.seen.get()])
     }
 
     /// Moves the capture under its frame, by a part of what the frame shows.
@@ -1707,10 +1728,11 @@ fn setup(s: &mut App, wake: Waker) {
 
 fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     s.look(tx.window_visible(), s.github.aside);
-    let late = s.scale.get() > 0.0 && (s.shots_wait || s.large() && !s.shots_large && s.shots[1].is_some());
+    let late = s.scale.get() > 0.0 && s.shots_wait;
     if late {
         s.load_shots();
     }
+    let grown = s.grow_shots();
     let was = (s.sel, s.version(), s.confirming);
     let arrived = take_arrivals(s, tx) | take_news(s, tx);
     // Also when the open PR left and the next one took its place.
@@ -1729,7 +1751,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     // Last, so a story that just came in is counted.
     let aged = refresh_ages(s, tx);
     let looked = notice_look(s, clock, tx);
-    late || arrived || sent || closed || aged || looked
+    late || grown || arrived || sent || closed || aged || looked
 }
 
 /// Counts down what waits to be sent, and takes in how the rest went.

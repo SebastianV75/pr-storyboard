@@ -1302,14 +1302,14 @@ fn the_shortcuts_are_all_on_their_panel_and_none_acts_under_it() {
 #[test]
 fn a_large_window_shows_larger_captures_read_at_that_size() {
     let dir = Dir::new("large");
-    let png = |name: &str, x: u32| {
+    let png = |name: &str, there: &[[u32; 4]]| {
         let at = dir.0.join(name);
-        std::fs::write(&at, rune::encode_png_rgba8(2560, 1600, &page(2560, 1600, &[[x, 40, 600, 400]]).rgba).unwrap()).unwrap();
+        std::fs::write(&at, rune::encode_png_rgba8(2560, 1600, &page(2560, 1600, there).rgba).unwrap()).unwrap();
         at.to_string_lossy().into_owned()
     };
-    let (a, b) = (png("a.png", 20), png("b.png", 1500));
+    let (a, b) = (png("a.png", &[]), png("b.png", &[[1500, 40, 600, 400]]));
     cli::add(&strings(&["--repo", "acme/shop", "--pr", "1", "--title", "Move the button", "--before", &a, "--after", &b]), &dir.0).unwrap();
-    let seen = |size: (f32, f32)| {
+    let start = |size: (f32, f32)| {
         let mut s = App::new();
         s.root = dir.0.clone();
         s.scale.set(1.0);
@@ -1318,15 +1318,49 @@ fn a_large_window_shows_larger_captures_read_at_that_size() {
         let mut rt = Runtime::new(s, view::view, size, Env::new(true, 1.0));
         rt.poll = Some(poll);
         settle(&mut rt);
-        let [_, y, w, h] = rect(&rt, "frame-after");
-        assert!(y + h <= size.1, "all of it is in sight: {y} + {h} in {size:?}");
+        rt
+    };
+    let read = |rt: &mut Rt| {
+        while let Some(l) = rt.state.larger.clone() {
+            assert!(rt.state.shots[1].is_some(), "what was there stays until the larger one is ready");
+            for i in l.iter().flatten() {
+                i.wait().unwrap();
+            }
+            settle(rt);
+        }
         let shot = rt.state.shots[1].clone().unwrap();
-        let _ = shot.wait();
-        (w, shot.with_mip(0, |w, _, _| w as f32).unwrap())
+        shot.wait().unwrap();
+        (rect(rt, "frame-after")[2], shot.with_mip(0, |w, _, _| w as f32).unwrap())
+    };
+    let seen = |size: (f32, f32)| {
+        let mut rt = start(size);
+        let [_, y, _, h] = rect(&rt, "frame-after");
+        assert!(y + h <= size.1, "all of it is in sight: {y} + {h} in {size:?}");
+        read(&mut rt)
     };
     let (usual, large) = (seen((1440.0, 900.0)), seen((2400.0, 1350.0)));
     assert!(large.0 > usual.0 * 1.3, "{usual:?} {large:?}");
     assert!(usual.1 >= usual.0 && large.1 >= large.0 && usual.1 <= 1100.0, "no blurry capture, and no more pixels than needed: {usual:?} {large:?}");
+    let between = seen((1920.0, 1080.0));
+    assert!(between.1 >= between.0 && between.1 < large.1, "a window a little larger doesn't pay for the largest: {between:?}");
+
+    // Growing while looking closer keeps every pixel, and reads the fitted ones once.
+    let mut rt = start((1440.0, 900.0));
+    read(&mut rt);
+    // Near the top edge, where the change is.
+    rt.update(|s, _| {
+        s.zoom(1);
+    });
+    let (at, sharp) = (rt.state.at, rt.state.sharp[1].as_ref().map(Image::id));
+    rt.set_viewport((2400.0, 1350.0), 1.0);
+    settle(&mut rt);
+    assert_eq!(read(&mut rt).1, large.1);
+    assert!(sharp.is_some() && rt.state.sharp[1].as_ref().map(Image::id) == sharp);
+    let mut wide = start((2400.0, 1350.0));
+    wide.update(|s, _| {
+        s.zoom(1);
+    });
+    assert!(at != [0.5, 0.5] && wide.state.at == at, "looking closer starts at the change in any window");
 }
 
 #[test]

@@ -24,6 +24,9 @@ pub const WHOLE: f32 = 900.0;
 /// What they stay under in the window most people use. Larger captures take more memory.
 pub const WIDE_USUAL: f32 = 1320.0;
 pub const WHOLE_USUAL: f32 = 640.0;
+/// The sizes captures are read at. The one between keeps a window a little larger than usual from
+/// paying for the largest.
+pub const SIZES: [[f32; 2]; 3] = [[WIDE_USUAL, WHOLE_USUAL], [1540.0, 770.0], [WIDE, WHOLE]];
 /// From here on, what was asked and what came back fit next to each other.
 const TWO_UP: f32 = 820.0;
 /// A finding's row, and the step from one to the next.
