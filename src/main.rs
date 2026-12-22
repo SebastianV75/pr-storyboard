@@ -282,21 +282,24 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     tx.motion(motion::SNAPPY);
     match &ev.key {
-        Key::Down => s.step(1),
-        Key::Up => s.step(-1),
+        Key::Down => view::walk(s, 1, tx),
+        Key::Up => view::walk(s, -1, tx),
         Key::Text(k) => match k.to_lowercase().as_str() {
-            "j" => s.step(1),
-            "k" => s.step(-1),
+            "j" => view::walk(s, 1, tx),
+            "k" => view::walk(s, -1, tx),
             "b" => s.flip(),
             "s" => s.side_by_side = !s.side_by_side,
             "m" => s.merge(),
-            "r" => s.compose(tx),
+            "r" => view::compose(s, tx),
             "z" => s.undo(),
-            "[" => s.toggle_sidebar(),
+            "[" => {
+                view::swap(tx);
+                s.toggle_sidebar();
+            }
             "n" => {
                 let n = s.pr().findings.len();
                 if n > 0 {
-                    s.point((s.focus + 1) % n);
+                    view::point(s, (s.focus + 1) % n, tx);
                 }
             }
             d @ ("1" | "2" | "3") => {

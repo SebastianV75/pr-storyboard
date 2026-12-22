@@ -2,7 +2,36 @@
 
 use crate::data::Status;
 use crate::theme::*;
-use rune::{Color, El, LineCap, Shape, canvas, el, row, text};
+use rune::tok::motion;
+use rune::{Anim, Color, Curve, Easing, El, LineCap, Shape, Transition, canvas, el, row, text};
+
+/// A strong ease-out, for what enters and for presses.
+pub const OUT: Easing = Easing::cubic(0.23, 1.0, 0.32, 1.0);
+/// A strong ease-in-out, for lines that draw themselves.
+pub const IN_OUT: Easing = Easing::cubic(0.77, 0.0, 0.175, 1.0);
+
+/// Answers a press within a frame or two, and lets go a little slower.
+pub fn pressable(e: El) -> El {
+    e.press_scale(0.97).press_motion(Curve::tween(0.1, OUT), Curve::tween(0.16, OUT))
+}
+
+/// Fades in, and leaves at once: two versions of the same content never show through each other.
+pub fn swaps(e: El) -> El {
+    e.transition(Transition::opacity()).transition_motion(Curve::tween(0.15, OUT), Anim::INSTANT)
+}
+
+/// The mark behind the chosen option. It slides from the option it was on; `group` names the
+/// control it belongs to.
+fn thumb(t: &Theme, group: &str, radius: f32) -> El {
+    el().key("thumb")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .radius(radius)
+        .fill(t.active)
+        .border(1.0, t.line_strong)
+        .matched(group.to_owned())
+        .matched_in_place()
+        .matched_motion(motion::SNAP)
+}
 
 /// A 16-unit stroked icon.
 pub fn icon(d: &str, size: f32, c: Color) -> El {
@@ -38,8 +67,8 @@ pub fn button(t: &Theme, key: &str, label: &str, shortcut: Option<&str>, primary
         .px(11.0)
         .gap(8.0)
         .items_center()
-        .radius(7.0)
-        .press_scale(0.98);
+        .radius(7.0);
+    b = pressable(b);
     b = if primary {
         b.fill(t.button).hover_fill(t.button_hover)
     } else {
@@ -53,7 +82,8 @@ pub fn button(t: &Theme, key: &str, label: &str, shortcut: Option<&str>, primary
 }
 
 pub fn icon_button(t: &Theme, key: &str, label: &str, d: &str) -> El {
-    el().key(key.to_owned())
+    pressable(el())
+        .key(key.to_owned())
         .role("button")
         .label(label.to_owned())
         .help(label.to_owned())
@@ -65,8 +95,8 @@ pub fn icon_button(t: &Theme, key: &str, label: &str, d: &str) -> El {
         .child(icon(d, 16.0, t.text_2))
 }
 
-/// A row of choices where one is on.
-pub fn tab(t: &Theme, key: String, label: &str, on: bool, count: Option<usize>) -> El {
+/// One of a row of evidence kinds, with how many findings it shows.
+pub fn tab(t: &Theme, group: &str, key: String, label: &str, on: bool, count: Option<usize>) -> El {
     let mut e = row()
         .key(key)
         .role("tab")
@@ -78,14 +108,28 @@ pub fn tab(t: &Theme, key: String, label: &str, on: bool, count: Option<usize>) 
         .gap(7.0)
         .items_center()
         .radius(14.0)
-        .border(1.0, if on { t.line_strong } else { t.line })
-        .hover_fill(t.active)
-        .child(text(label.to_owned()).font(MEDIUM).color(if on { t.text } else { t.text_2 }).single_line());
+        .border(1.0, t.line)
+        .hover_fill(t.hover);
     if on {
-        e = e.fill(t.active);
+        // Under its neighbours, so the thumb passes behind their labels.
+        e = e.paint_order(-1).child(thumb(t, group, 14.0));
     }
+    e = e.child(text(label.to_owned()).font(MEDIUM).color(if on { t.text } else { t.text_2 }).single_line());
     if let Some(n) = count.filter(|n| *n > 0) {
         e = e.child(text(n.to_string()).font(SMALL_MEDIUM).color(t.red));
     }
     e
+}
+
+/// One side of a two-way switch. Wrap the options in [`switch`].
+pub fn option(t: &Theme, group: &str, key: &str, label: &str, on: bool) -> El {
+    let mut e = row().key(key.to_owned()).role("radio").label(label.to_owned()).checked(on).focusable(true).h(24.0).px(9.0).items_center().radius(6.0);
+    if on {
+        e = e.paint_order(-1).child(thumb(t, group, 6.0));
+    }
+    e.child(text(label.to_owned()).font(SMALL_MEDIUM).color(if on { t.text } else { t.text_2 }).single_line())
+}
+
+pub fn switch(t: &Theme) -> El {
+    row().role("radiogroup").h(28.0).px(1.0).items_center().radius(8.0).fill(t.raised).border(1.0, t.line)
 }

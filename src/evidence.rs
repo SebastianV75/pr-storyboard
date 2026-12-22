@@ -7,74 +7,76 @@ use crate::data::{Capture, Perf};
 use crate::theme::*;
 use crate::ui::*;
 use rune::tok::motion;
-use rune::{Align, Color, Cursor, Drag, El, LineCap, Phase, Shape, Tx, canvas, col, el, row, text};
+use rune::{Align, Anim, AnimExt, Color, Cursor, Curve, Drag, Edge, El, LineCap, Phase, Shape, Transition, Tx, canvas, col, el, row, text};
 
-/// A numbered pin: the same number names the finding in the list.
+/// A numbered pin: the same number names the finding in the list. Solid where it's pointed at.
 pub fn pin(t: &Theme, n: usize, on: bool) -> El {
-    el().size(18.0, 18.0).radius(9.0).center().fill(if on { t.red } else { t.red.mix(t.panel, 0.25) }).child(
-        text((n + 1).to_string())
-            .font(SMALL_MEDIUM.lh(18.0))
-            .color(if t.dark { Color::srgb(0x240806) } else { Color::WHITE }),
-    )
+    let ink = match (on, t.dark) {
+        (false, _) => t.red,
+        (true, true) => Color::srgb(0x240806),
+        (true, false) => Color::WHITE,
+    };
+    el().size(18.0, 18.0)
+        .radius(9.0)
+        .center()
+        .fill(if on { t.red } else { t.red.alpha(0.0) })
+        .border(1.25, if on { t.red } else { t.red.alpha(0.7) })
+        .child(text((n + 1).to_string()).font(SMALL_MEDIUM.lh(18.0)).color(ink))
 }
 
-/// Outlines the marked part and says what about it, beside it. Without `labels` only the number
-/// stays, on the outline's corner, so a small capture isn't covered.
+/// How far the outline steps out when its finding is pointed at.
+const LOCK: f32 = 3.0;
+
+/// Outlines the marked part and says what about it, beside it. The finding pointed at is solid
+/// red; the others keep to a thin outline. Without `labels` only the number stays, on the
+/// outline's corner, so a small capture isn't covered.
 fn callout(s: &App, m: &capture::Mark, k: f32, labels: bool) -> Vec<El> {
-    let [x, y, w, h] = m.rect.map(|v| v * k);
     let on = m.finding.is_none_or(|i| s.focus == i);
     let c = Color::srgb(if m.finding.is_some() { 0xcf3a31 } else { 0x1f7a4d });
     let id = m.finding.map_or("ok".into(), |i| i.to_string());
-    let mut out = vec![
-        el().key(format!("mark-{id}"))
-            .absolute(x, y)
-            .size(w, h)
-            .radius(7.0)
-            .border(if on { 2.0 } else { 1.5 }, c)
-            .fill(c.alpha(if on && m.finding.is_some() { 0.10 } else { 0.0 }))
-            .motion(motion::SNAPPY),
-    ];
-    let badge = el().size(18.0, 18.0).radius(9.0).center().fill(Color::WHITE).child(match m.finding {
-        Some(i) => text((i + 1).to_string()).font(SMALL_MEDIUM.lh(18.0)).color(c),
+    let out = if on && m.finding.is_some() { LOCK } else { 0.0 };
+    let [x, y, w, h] = m.rect.map(|v| v * k);
+    let outline = el()
+        .key(format!("mark-{id}"))
+        .absolute(x - out, y - out)
+        .size(w + out * 2.0, h + out * 2.0)
+        .radius(7.0 + out)
+        .border(if on { 2.0 } else { 1.25 }, if on { c } else { c.alpha(0.75) })
+        .fill(c.alpha(if out > 0.0 { 0.08 } else { 0.0 }));
+    let badge = el().key("badge").size(18.0, 18.0).radius(9.0).center().fill(if on { Color::WHITE } else { c }).child(match m.finding {
+        Some(i) => text((i + 1).to_string()).font(SMALL_MEDIUM.lh(18.0)).color(if on { c } else { Color::WHITE }),
         None => icon(CHECK, 16.0, c),
     });
     let mut chip = row()
         .key(format!("chip-{id}"))
         .label(m.label)
+        .h(26.0)
+        .px(4.0)
         .gap(7.0)
         .items_center()
         .radius(13.0)
-        .fill(c)
-        .shadow(3.0, 10.0, Color::BLACK.alpha(0.18))
+        .fill(if on { c } else { Color::WHITE })
+        .border(1.0, if on { c } else { c.alpha(0.45) })
+        .shadow(2.0, 8.0, Color::BLACK.alpha(0.14))
         .child(badge);
     if let Some(i) = m.finding {
-        chip = chip.role("button").on_press(move |s: &mut App| s.focus = i);
+        chip = pressable(chip).role("button").on_press(move |s: &mut App, tx: &mut Tx| crate::view::point(s, i, tx));
+    }
+    if labels {
+        chip = chip.pr(10.0).child(text(m.label).font(SMALL_MEDIUM).color(if on { Color::WHITE } else { c }).single_line());
     }
     // The label sits under a mark near the top and above one near the bottom.
     let near_top = m.rect[1] < 100.0;
-    if !labels {
-        out.push(chip.px(2.0).py(2.0).absolute((x + w - 8.0).min(W * k - 24.0), if near_top { y + h - 6.0 } else { y - 16.0 }));
-        return out;
-    }
-    let chip = chip.h(26.0).pl(4.0).pr(10.0).child(text(m.label).font(SMALL_MEDIUM).color(Color::WHITE).single_line());
-    let ly = if near_top { y + h + 7.0 } else { y - 33.0 };
-    // Hold the chip inside the capture: marks in the right half hang from their right edge.
-    out.push(if m.rect[0] > W / 2.0 {
-        row().absolute(0.0, ly).w(x + w).justify_end().child(chip)
+    let slot = row().key(format!("slot-{id}"));
+    let slot = if !labels {
+        let y = if near_top { y + h - 10.0 } else { y - 16.0 };
+        slot.absolute(0.0, y).w((x + w + 8.0).min(W * k - 4.0)).justify_end()
     } else {
-        row().absolute(x, ly).child(chip)
-    });
-    out
-}
-
-fn shot(s: &App, c: Capture, after: bool, k: f32, labels: bool) -> El {
-    let mut e = capture::draw(c, after, k);
-    if after {
-        for m in capture::marks(c) {
-            e = e.children(callout(s, m, k, labels));
-        }
-    }
-    e
+        let y = if near_top { y + h + 8.0 } else { y - 34.0 };
+        // Hold the chip inside the capture: marks in the right half hang from their right edge.
+        if m.rect[0] > W / 2.0 { slot.absolute(0.0, y).w(x + w).justify_end() } else { slot.absolute(x, y) }
+    };
+    vec![outline, slot.child(chip)]
 }
 
 fn tag(label: &str) -> El {
@@ -83,34 +85,53 @@ fn tag(label: &str) -> El {
     )
 }
 
+/// The two captures, one over the other with a divider or next to each other. Both are always the
+/// same two frames, so changing mode moves them instead of replacing them.
 pub fn interface(s: &App, t: &Theme, c: Capture, w: f32) -> El {
-    if s.side_by_side {
-        let gap = 14.0;
-        let k = ((w - gap) / 2.0) / W;
-        let one = |after: bool| {
-            col()
-                .gap(8.0)
-                .child(text(if after { "After" } else { "Before" }).font(SMALL_MEDIUM).color(t.text_2))
-                .child(
-                    el().size(W * k, H * k)
-                        .clip_rounded(8.0)
-                        .child(shot(s, c, after, k, false))
-                        .child(el().absolute(0.0, 0.0).size(W * k, H * k).radius(8.0).border(1.0, t.line_strong)),
-                )
-        };
-        return row().key("sides").w(w).gap(gap).child(one(false)).child(one(true));
-    }
+    const GAP: f32 = 14.0;
+    const NAMES: f32 = 24.0;
+    let sides = s.side_by_side;
     let k = w / W;
     let h = H * k;
     let x = (s.split * w).clamp(0.0, w);
-    let edge = s.split <= 0.001 || s.split >= 0.999;
-    let old = el()
-        .key("before-clip")
-        .absolute(0.0, 0.0)
-        .size(x, h)
-        .clip_soft(0.0)
-        .child(shot(s, c, false, k, false).absolute(0.0, 0.0));
-    let grip = el()
+    // Side by side both shrink to `z` of their size.
+    let z = if sides { (w - GAP) / 2.0 / w } else { 1.0 };
+    let (fw, fh, top) = (w * z, h * z, if sides { NAMES } else { 0.0 });
+    let left = if sides { fw + GAP } else { 0.0 };
+
+    // Drawn once at full size and scaled, so the picture grows and shrinks as one.
+    let shot = |after: bool| capture::draw(c, after, k).key("shot").absolute(0.0, 0.0).origin(0.0, 0.0).scale(z);
+    let edge = || el().key("edge").absolute(0.0, 0.0).size(fw, fh).radius(9.0).border(1.0, t.line_strong);
+    let mut new = el().key("frame-after").absolute(left, top).size(fw, fh).clip_rounded(9.0).child(shot(true));
+    let mut old = el()
+        .key("frame-before")
+        .absolute(0.0, top)
+        .size(if sides { fw } else { x }, fh)
+        .clip_rounded(if sides { 9.0 } else { 0.0 })
+        .child(shot(false));
+    for m in capture::marks(c) {
+        new = new.children(callout(s, m, k * z, !sides));
+        if sides && m.finding.is_none_or(|i| s.focus == i) {
+            // The same place before the change, so the eye has somewhere to land.
+            let [mx, my, mw, mh] = m.rect.map(|v| v * k * z);
+            old = old.child(el().key("ghost").absolute(mx, my).size(mw, mh).radius(7.0).border(1.5, Color::srgb(0x68737d).alpha(0.7)).enter_delay(0.16));
+        }
+    }
+    (new, old) = (new.child(edge()), old.child(edge()));
+
+    let mut e = el()
+        .key("compare")
+        .w(w)
+        .h(top + fh)
+        .clip_rounded(9.0)
+        .child(new)
+        .child(old);
+    if sides {
+        let name = |l: &str, at: f32| text(l.to_owned()).key(format!("name-{l}")).font(SMALL_MEDIUM).color(t.text_2).absolute(at, 0.0).enter_delay(0.14);
+        return e.child(swaps(name("Before", 0.0))).child(swaps(name("After", left)));
+    }
+    let closed = s.split <= 0.001 || s.split >= 0.999;
+    let grip = pressable(el())
         .key("grip")
         .absolute(x - 15.0, h / 2.0 - 15.0)
         .size(30.0, 30.0)
@@ -119,35 +140,38 @@ pub fn interface(s: &App, t: &Theme, c: Capture, w: f32) -> El {
         .fill(Color::WHITE)
         .shadow(2.0, 8.0, Color::BLACK.alpha(0.28))
         .child(icon("M6 4.5 2.5 8 6 11.5M10 4.5 13.5 8 10 11.5", 15.0, Color::srgb(0x23282d)));
-    let mut e = el()
-        .key("compare")
+    e = e
         .role("slider")
         .label("Compare before and after")
-        .size(w, h)
-        .clip_rounded(9.0)
         .cursor(Cursor::ResizeEw)
         .on_drag(|s: &mut App, d: &mut Drag, tx: &mut Tx| {
-            tx.instant();
-            if d.phase != Phase::Down || (d.x / d.w - s.split).abs() > 0.03 {
-                s.split = (d.x / d.w).clamp(0.0, 1.0);
+            let to = (d.x / d.w).clamp(0.0, 1.0);
+            if d.phase != Phase::Down {
+                // Held: the divider is the pointer.
+                tx.instant();
+                s.split = to;
+            } else if (to - s.split).abs() > 0.03 {
+                // Pressed somewhere else: it comes to the pointer.
+                tx.animated();
+                tx.motion(motion::SNAP);
+                s.split = to;
             }
         })
-        .child(shot(s, c, true, k, true).absolute(0.0, 0.0))
-        .child(old)
-        .child(el().key("seam").absolute(x - 1.0, 0.0).size(2.0, h).fill(Color::srgb(0x23282d).alpha(if edge { 0.0 } else { 1.0 })))
-        .child(grip);
+        .child(swaps(el().key("seam").absolute(x - 1.0, 0.0).size(2.0, h).fill(Color::srgb(0x23282d).alpha(if closed { 0.0 } else { 1.0 }))))
+        .child(swaps(grip));
     // The names ride along with the divider, so each stays on its own side of it.
     if x > 90.0 {
-        e = e.child(row().key("tag-b").absolute(0.0, h - 34.0).w(x - 10.0).justify_end().child(tag("Before")));
+        e = e.child(swaps(row().key("tag-b").absolute(0.0, h - 34.0).w(x - 10.0).justify_end().child(tag("Before"))));
     }
     if w - x > 80.0 {
-        e = e.child(tag("After").key("tag-a").absolute(x + 10.0, h - 34.0));
+        e = e.child(swaps(tag("After").key("tag-a").absolute(x + 10.0, h - 34.0)));
     }
-    e.child(el().absolute(0.0, 0.0).size(w, h).radius(9.0).border(1.0, t.line_strong))
+    e
 }
 
 pub fn no_capture(t: &Theme, file: &str) -> El {
     col()
+        .key("no-capture")
         .w_full()
         .h(300.0)
         .center()
@@ -158,7 +182,7 @@ pub fn no_capture(t: &Theme, file: &str) -> El {
         .child(text("No before and after to look at").font(MEDIUM).color(t.text))
         .child(text(format!("{file} changes what people see, and no captures came with it.")).font(BODY).color(t.text_2))
         .child(el().h(10.0))
-        .child(button(t, "ask-captures", "Ask for captures", None, false).on_press(|s: &mut App, tx: &mut Tx| s.compose(tx)))
+        .child(button(t, "ask-captures", "Ask for captures", None, false).on_press(|s: &mut App, tx: &mut Tx| crate::view::compose(s, tx)))
 }
 
 fn number(v: f32) -> String {
@@ -208,6 +232,8 @@ pub fn performance(s: &App, t: &Theme, p: &'static Perf, w: f32) -> El {
 
 fn chart(s: &App, t: &Theme, p: &'static Perf, w: f32) -> El {
     const PH: f32 = 208.0;
+    /// When the lines are about to land, their ends and values show.
+    const LATE: f32 = 0.28;
     let (left, right) = (44.0, 116.0);
     let pw = w - left - right;
     let n = p.xs.len();
@@ -228,7 +254,7 @@ fn chart(s: &App, t: &Theme, p: &'static Perf, w: f32) -> El {
     // The gained area, faintly, so the difference reads before any number does.
     let mut area = before.clone();
     area.extend(after.iter().rev());
-    grid = grid.fill(area, t.green.alpha(if t.dark { 0.07 } else { 0.08 }));
+    let gained = Shape::new().fill(area, t.green.alpha(0.10));
     if let Some(b) = p.budget {
         let mut x = left;
         while x < left + pw {
@@ -244,9 +270,25 @@ fn chart(s: &App, t: &Theme, p: &'static Perf, w: f32) -> El {
         sh.rounded_rect([x - 5.0, y - 5.0, 10.0, 10.0], 5.0, t.panel).rounded_rect([x - 3.5, y - 3.5, 7.0, 7.0], 3.5, c)
     };
     let at = s.hover.unwrap_or(n - 1).min(n - 1);
-    grid = grid.stroke(before.clone(), 1.75, t.text_3).stroke(after.clone(), 2.0, t.green);
-    grid = dot(dot(grid, before[at], t.text_3), after[at], t.green);
-    e = e.child(canvas(grid).absolute(0.0, 0.0).size(w, PH + 16.0));
+    let dots = dot(dot(Shape::new(), before[at], t.text_3), after[at], t.green);
+    // How it was, then how it is, then what that gained. Moving to a PR with the keyboard skips it.
+    let layer = |key: &str, sh: Shape| canvas(sh).key(key.to_owned()).absolute(0.0, 0.0).size(w, PH + 16.0);
+    let line = |key: &str, pts: Vec<[f32; 2]>, width: f32, c: Color, wait: f32| {
+        layer(key, Shape::new().stroke(pts, width, c))
+            .transition(Transition::draw())
+            .transition_motion(Curve::tween(0.32, IN_OUT).delay(wait), Anim::INSTANT)
+    };
+    let late = |e: El| e.transition(Transition::opacity()).transition_motion(Curve::tween(0.2, OUT).delay(LATE), Anim::INSTANT);
+    e = e
+        .child(layer("grid", grid))
+        .child(
+            layer("gained", gained)
+                .transition(Transition::reveal(Edge::Leading))
+                .transition_motion(Curve::tween(0.32, IN_OUT).delay(0.16), Anim::INSTANT),
+        )
+        .child(line("line-before", before, 1.75, t.text_3, 0.0))
+        .child(line("line-after", after, 2.0, t.green, 0.1))
+        .child(late(layer("dots", dots)));
 
     for (i, x) in p.xs.iter().enumerate() {
         let label = if i == n - 1 { format!("{x} {}", p.x_label) } else { x.to_string() };
@@ -262,7 +304,7 @@ fn chart(s: &App, t: &Theme, p: &'static Perf, w: f32) -> El {
             .child(text(with_unit(v, p.unit)).font(NUMBER).color(c))
     };
     let (yb, ya) = (py(p.before[n - 1]) - 9.0, py(p.after[n - 1]) - 26.0);
-    e = e.child(end("Before", p.before[at], t.text, yb)).child(end("After", p.after[at], t.green, ya.max(yb + 42.0)));
+    e = e.child(late(end("Before", p.before[at], t.text, yb).key("end-before"))).child(late(end("After", p.after[at], t.green, ya.max(yb + 42.0)).key("end-after")));
     e.child(
         el().key("chart-hit")
             .absolute(left - 20.0, 0.0)
@@ -313,7 +355,7 @@ fn metrics(s: &App, t: &Theme, p: &'static Perf, w: f32) -> El {
             .child(num(m.after, t.text))
             .child(text(change(m.before, m.after)).font(SMALL_MEDIUM).color(tone).align(Align::End).w(74.0).single_line());
         if let Some(f) = m.finding {
-            r = r.on_press(move |s: &mut App| s.focus = f);
+            r = r.on_press(move |s: &mut App, tx: &mut Tx| crate::view::point(s, f, tx));
         }
         table = table.child(r);
     }
@@ -331,7 +373,7 @@ pub fn behavior(s: &App, t: &Theme, w: f32) -> El {
             .line([left, ys], [left + pw, ys], 1.0, LineCap::Butt, t.line_strong)
             .line([left, yr], [left + pw, yr], 1.0, LineCap::Butt, t.line_strong);
         let sends: &[f32] = if after { &[0.0, 30.0] } else { &[0.0] };
-        let mut e = el().w(w).h(h).radius(9.0).fill(t.raised).border(1.0, t.line);
+        let mut e = el().key(if after { "lane-after" } else { "lane-before" }).w(w).h(h).radius(9.0).fill(t.raised).border(1.0, t.line);
         for (i, &at) in sends.iter().enumerate() {
             let dup = i == 1;
             let c = if dup { t.red } else { t.text_2 };
