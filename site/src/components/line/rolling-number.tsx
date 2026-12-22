@@ -1,6 +1,7 @@
 import { cn } from "cn";
 
 interface Props {
+  /** Whole numbers, from 0 up. */
   from: number;
   to: number;
   /**
@@ -55,7 +56,7 @@ export function RollingNumber({ from, to, play, className }: Props) {
                   <span className="absolute top-0 left-0" />
                 </>
               ) : (
-                ","
+                last.trim() || first
               )}
             </span>
           );

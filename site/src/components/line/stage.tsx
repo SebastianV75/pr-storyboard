@@ -22,7 +22,7 @@ export function Stage({ before, after, labels = ["Before", "After"], name, class
   return (
     <div
       data-stage
-      className={cn("relative cursor-ew-resize touch-pan-y overflow-clip select-none noscript:cursor-auto", className)}
+      className={cn("group/stage relative cursor-ew-resize touch-pan-y overflow-clip select-none noscript:cursor-auto", className)}
     >
       <div className="absolute inset-0">{before}</div>
       <div data-line-clip className="absolute inset-0 bg-background [clip-path:inset(0_0_0_var(--split))]">
@@ -40,7 +40,7 @@ export function Stage({ before, after, labels = ["Before", "After"], name, class
       <div data-line-move className="pointer-events-none absolute inset-0 translate-x-(--split) peer-focus-visible:[&>div>span]:ring-3">
         <Label className="-translate-x-[calc(100%+--spacing(3))]">{labels[0]}</Label>
         <Label className="translate-x-3">{labels[1]}</Label>
-        <Seam handle className="inset-y-0 left-0 forced-color-adjust-none noscript:[&>span]:hidden shared:hidden" />
+        <Seam handle className="inset-y-0 left-0 forced-color-adjust-none [&>span]:pointer-events-auto [&>span]:transition-[opacity,scale] [&>span]:duration-press [&>span]:ease-out [&>span]:hover:scale-106 group-data-held/stage:[&>span]:scale-94 noscript:[&>span]:hidden shared:hidden" />
       </div>
     </div>
   );

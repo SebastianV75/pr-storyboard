@@ -13,22 +13,24 @@ export interface Piece {
 
 const pieces = new Map<Element, Piece>();
 let observer: IntersectionObserver | undefined;
+/** Tells when what is playing goes out of sight. */
+let leaving: IntersectionObserver | undefined;
 
 function observe() {
   const all = () => [...pieces.keys()].forEach(finish);
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   reduced.addEventListener("change", () => reduced.matches && all());
   addEventListener("beforeprint", all);
-  const playing = new Set<Element>();
+  leaving = new IntersectionObserver((entries) => {
+    for (const { target, isIntersecting } of entries) if (!isIntersecting) finish(target);
+  });
   return new IntersectionObserver(
     (entries) => {
-      for (const { target, isIntersecting, boundingClientRect: box } of entries) {
-        if (isIntersecting && !playing.has(target)) {
-          playing.add(target);
-          pieces.get(target)?.play();
-        } else if (!isIntersecting && playing.has(target) && (box.bottom <= 0 || box.top >= innerHeight)) {
-          finish(target);
-        }
+      for (const { target, isIntersecting } of entries) {
+        if (!isIntersecting) continue;
+        observer!.unobserve(target);
+        leaving!.observe(target);
+        pieces.get(target)?.play();
       }
     },
     // A piece arrives when its top is at 80% of the height of the window.
@@ -55,6 +57,7 @@ export function finish(element: Element) {
 
 function forget(element: Element) {
   observer?.unobserve(element);
+  leaving?.unobserve(element);
   pieces.delete(element);
 }
 

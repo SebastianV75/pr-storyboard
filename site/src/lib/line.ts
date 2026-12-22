@@ -72,7 +72,7 @@ class Track {
   x = 0;
   /** What the visitor moved. */
   private offset = 0;
-  private pull: { to: number; from: number; until: number; time: number; start: number; done: (whole: boolean) => void } | null = null;
+  private pull: { to: number; from: number; until: number; amount: number; time: number; start: number; done: (whole: boolean) => void } | null = null;
 
   /** Places the line. True if it is still moving by itself. */
   at(route: number, now: number, scrolled: number, held?: number) {
@@ -82,7 +82,8 @@ class Track {
     if (!this.pull) return false;
     const { to, from, until, time, start, done } = this.pull;
     const p = clamp((now - start) / time, 0, 1);
-    this.x = between(this.x, to, between(from, until, curve(p, DEVELOP)));
+    this.pull.amount = between(from, until, curve(p, DEVELOP));
+    this.x = between(this.x, to, this.pull.amount);
     if (p < 1) return true;
     // Held at the end until the next pull, or gone.
     if (until === 0) this.pull = null;
@@ -90,10 +91,17 @@ class Track {
     return false;
   }
 
-  /** Takes the line from its place towards `to`, from one amount to another, from 0 to 1. */
-  take(to: number, from: number, until: number, time: number) {
+  /** Something is taking it to one side, or holds it there. */
+  get taken() {
+    return this.pull?.until === 1;
+  }
+
+  /** Takes the line towards `to`: with 1 all the way, with 0 back to its place. It goes on from where it is. */
+  take(to: number, until: 0 | 1, time: number) {
+    const from = this.pull?.amount ?? 0;
+    this.pull?.done(false);
     return new Promise<boolean>((done) => {
-      this.pull = { to, from, until, time, start: performance.now(), done };
+      this.pull = { to, from, until, amount: from, time, start: performance.now(), done };
     });
   }
 
@@ -116,13 +124,25 @@ class Track {
   }
 }
 
-interface Section {
-  host: HTMLElement;
-  stage: HTMLElement;
-  slider: HTMLInputElement | null;
+class Section {
+  own = new Track();
+  constructor(
+    readonly host: HTMLElement,
+    private found: HTMLElement,
+  ) {}
+
+  /** An island can draw another one at any time, so nothing inside the section is kept for good. */
+  get stage() {
+    if (!this.found.isConnected) this.found = this.host.querySelector<HTMLElement>("[data-stage]") ?? this.found;
+    return this.found;
+  }
+  get slider() {
+    return sliderOf(this.stage);
+  }
   /** What appears when the line uncovers it. */
-  marks: HTMLElement[];
-  own: Track;
+  get marks() {
+    return [...this.stage.querySelectorAll<HTMLElement>("[data-mark]")];
+  }
 }
 
 class Line {
@@ -137,6 +157,8 @@ class Line {
   private opening: Animation[] = [];
   private held: { id: number; section: Section | null; grab: number; at: number; from: [number, number] | null } | null = null;
   private current: Section | null = null;
+  /** The section that asked for a wipe, and what moves for it. */
+  private wiping: { section: Section; track: Track; covered: Promise<boolean> } | null = null;
   private handle = { y: 0, shift: 0, start: 0 };
   private scrolled = scrollY;
   private next = 0;
@@ -146,8 +168,11 @@ class Line {
     this.grip = root.querySelector<HTMLElement>("[data-line-move] span");
     for (const host of document.querySelectorAll<HTMLElement>("[data-rest]")) {
       const stage = host.querySelector<HTMLElement>("[data-stage]");
-      if (!stage) continue;
-      this.sections.push({ host, stage, slider: sliderOf(stage), marks: [...stage.querySelectorAll<HTMLElement>("[data-mark]")], own: new Track() });
+      if (stage) this.sections.push(new Section(host, stage));
+    }
+    if (!this.sections.length) {
+      root.style.display = "none";
+      return;
     }
     this.opening = [root, this.sections[0]?.stage].flatMap((e) => e?.getAnimations() ?? []).filter((a) => (a as CSSAnimation).animationName === "open");
     // Until it ends, nothing else moves the line.
@@ -159,9 +184,14 @@ class Line {
     addEventListener("resize", () => this.schedule());
     // Something above can grow, such as an answer that arrives.
     new ResizeObserver(() => this.schedule()).observe(document.body);
+    // An island can draw a stage or a mark again, and those start from the rest.
+    const drawn = new MutationObserver(() => this.schedule());
+    for (const { host } of this.sections) drawn.observe(host, { childList: true, subtree: true });
+    // Nothing is drawn in a tab nobody sees, so a wipe would wait there.
+    document.addEventListener("visibilitychange", () => document.hidden && this.wiping?.track.stop());
     document.addEventListener("pointerdown", (e) => this.press(e));
     document.addEventListener("pointermove", (e) => this.drag(e));
-    for (const end of ["pointerup", "pointercancel"] as const) document.addEventListener(end, (e) => this.held?.id === e.pointerId && this.letGo());
+    for (const end of ["pointerup", "pointercancel", "lostpointercapture"] as const) document.addEventListener(end, (e) => this.held?.id === e.pointerId && this.letGo());
     // A picture inside a stage would start its own drag.
     document.addEventListener("dragstart", (e) => this.sections.some(({ stage }) => stage.contains(e.target as Node)) && e.preventDefault());
     document.addEventListener("input", (e) => this.slide(e));
@@ -218,7 +248,17 @@ class Line {
     const seen = this.sections.filter((_, i) => boxes[i].stage.bottom > 0 && boxes[i].stage.top < height);
     const marks = seen.flatMap(({ marks }) => marks.map((mark) => ({ mark, left: mark.getBoundingClientRect().left })));
     const held = this.held && !this.held.from ? this.held : null;
-    const moving = this.shared ? this.drawShared(now, by, height, boxes, held?.at) : this.drawOwn(now, by, height, boxes, held);
+    let moving = this.shared ? this.drawShared(now, by, height, boxes, held?.at) : this.drawOwn(now, by, height, boxes, held);
+
+    // Out of sight a wipe goes to its end. The shared line may be over another section, so it glides back.
+    if (this.wiping?.track.taken) {
+      const { section, track } = this.wiping;
+      if (!seen.includes(section) || (this.shared && section !== this.current)) {
+        if (this.shared) void track.take(100, 0, TIME.back);
+        else track.stop();
+        moving = true;
+      }
+    }
 
     for (const section of seen) {
       const { x } = this.trackOf(section);
@@ -298,7 +338,7 @@ class Line {
   private press(e: PointerEvent) {
     const target = e.target as Element;
     if (this.held || e.button !== 0) return;
-    const handle = this.root.contains(target);
+    const handle = this.root.contains(target) || target.closest("[data-line-move]") !== null;
     if (!handle && target.closest("a, button, input, textarea, select, label, summary, [contenteditable]")) return;
     const section = this.sections.find(({ stage }) => stage.contains(target)) ?? null;
     if (!handle && !section) return;
@@ -313,14 +353,17 @@ class Line {
     };
     // The handle stays under the pointer where it was grabbed.
     if (handle) {
-      this.held.grab = (this.isOpening() ? splitOf(this.root) : this.track.x) - this.under(e);
-      this.root.setAttribute("data-held", "");
+      const holder = section?.stage ?? this.root;
+      this.held.grab = (this.isOpening() ? splitOf(holder) : this.trackOf(section).x) - this.under(e);
+      holder.setAttribute("data-held", "");
     }
     if (!this.held.from) this.follow(e);
   }
 
   private drag(e: PointerEvent) {
     if (this.held?.id !== e.pointerId) return;
+    // It was let go where the page couldn't hear it.
+    if (e.buttons === 0) return this.letGo();
     if (this.held.from) {
       const [dx, dy] = [e.clientX - this.held.from[0], e.clientY - this.held.from[1]].map(Math.abs);
       if (dx < SIDEWAYS || dx < dy) return;
@@ -335,8 +378,8 @@ class Line {
   }
 
   private letGo() {
+    (this.held?.section?.stage ?? this.root).removeAttribute("data-held");
     this.held = null;
-    this.root.removeAttribute("data-held");
   }
 
   /** Where the pointer is, in percent of what the line crosses. */
@@ -359,6 +402,8 @@ class Line {
   private key(e: KeyboardEvent) {
     const slider = e.target as Element;
     const by = { ArrowLeft: -STEP, ArrowDown: -STEP, ArrowRight: STEP, ArrowUp: STEP }[e.key];
+    // With these the browser does something else, such as going back.
+    if (e.altKey || e.ctrlKey || e.metaKey) return;
     if (!by || !slider.matches("[data-line-slider]")) return;
     e.preventDefault();
     const section = this.sectionOf(slider);
@@ -366,7 +411,8 @@ class Line {
     this.put(section, this.trackOf(section).x + by);
   }
 
-  async wipe(from: Element | null, swap: () => void) {
+  async wipe(from: Element | null, swap: () => void, signal?: AbortSignal) {
+    if (signal?.aborted) return;
     const section = this.sections.find(({ host }) => host.contains(from));
     const box = section?.stage.getBoundingClientRect();
     const seen = box && box.bottom > 0 && box.top < innerHeight && !document.hidden;
@@ -374,15 +420,24 @@ class Line {
     if (!section || !seen || this.held || this.reduced.matches || (this.shared && section !== this.current)) return swap();
     const track = this.trackOf(section);
     this.endOpening(track);
-    track.stop();
-    const go = (from: number, until: number, time: number) => {
-      const done = track.take(100, from, until, time);
+    // One more on the way there shares the wipe. On the way back, the line turns around.
+    if (!this.wiping || this.wiping.track !== track || !track.taken) this.wiping = { section, track, covered: track.take(100, 1, TIME.wipe) };
+    const { wiping } = this;
+    this.schedule();
+    const cancel = () => {
+      track.stop();
       this.schedule();
-      return done;
     };
-    const covered = await go(0, 1, TIME.wipe);
-    swap();
-    if (covered) await go(1, 0, TIME.back);
+    signal?.addEventListener("abort", cancel);
+    const covered = await wiping.covered;
+    if (!signal?.aborted) swap();
+    if (covered && !signal?.aborted && track.taken) {
+      const back = track.take(100, 0, TIME.back);
+      this.schedule();
+      await back;
+    }
+    signal?.removeEventListener("abort", cancel);
+    if (this.wiping === wiping && !track.taken) this.wiping = null;
   }
 }
 
@@ -403,9 +458,10 @@ export function startLine(root: HTMLElement) {
 /**
  * Takes the line to the right, calls `swap` while nothing of the right side shows, and brings it back.
  * `from` is anything inside the section that asks. If the visitor takes the line on the way, `swap` is
- * called at once. Out of sight or with reduced motion, it only calls `swap`.
+ * called at once, and also if the section goes out of sight. With reduced motion it only calls `swap`.
+ * `signal` cancels it: the line goes to its place at once and `swap` is never called.
  */
-export async function wipe(from: Element | null, swap: () => void) {
-  if (line) await line.wipe(from, swap);
-  else swap();
+export async function wipe(from: Element | null, swap: () => void, signal?: AbortSignal) {
+  if (line) await line.wipe(from, swap, signal);
+  else if (!signal?.aborted) swap();
 }

@@ -92,11 +92,11 @@ The pieces of [docs/LANDING.md](../docs/LANDING.md), ready for the sections. The
 
 | Piece | How to use it |
 | --- | --- |
-| `line.astro` | Nothing to pass. `lib/line.ts` finds the sections and moves the line. To ask for a wipe from an island: `wipe(element, swap)` |
+| `line.astro` | Nothing to pass. `lib/line.ts` finds the sections and moves the line. To ask for a wipe from an island: `wipe(element, swap, signal)`; aborting the signal cancels it. The first section has to rest at 50, where the opening ends |
 | `comparison.astro` | `rest`, and `narrow` when it rests elsewhere up to 900 px. It takes the whole width, so put it outside of any container |
 | `stage.tsx` | `before` and `after`, as slots or props, `labels`, a `name` for screen readers and a height. It needs no `client:*` |
 | `paired-heading.astro` | `before`, `after` and `level`. Level 1 doesn't move |
-| `rolling-number.tsx` | `from` and `to`. It rolls when it arrives, or when an island changes `play` |
+| `rolling-number.tsx` | `from` and `to`, whole numbers from 0 up. It rolls when it arrives, or when an island changes `play` |
 | `typed-line.tsx` | `text` and `time`. The same, and `finish(element)` from `lib/arrive.ts` ends it |
 | `data-arrive data-sort` on a list | Rows in their final order, each with `data-was`, its first place from 0. Inside, `data-reason` shows when the list is sorted |
 | `data-mark` inside a stage | Shows when the line uncovers it |

@@ -9,10 +9,19 @@ import { wipe } from "@/lib/line";
 export function Wipe() {
   const root = useRef<HTMLDivElement>(null);
   const [landed, setLanded] = useState(false);
+  const asked = useRef<AbortController>(null);
+  const ask = () => {
+    asked.current = new AbortController();
+    void wipe(root.current, () => setLanded(true), asked.current.signal);
+  };
+  const reset = () => {
+    asked.current?.abort();
+    setLanded(false);
+  };
   return (
     <div ref={root}>
       <Stage name="answer" className="mid" before={<Capture />} after={<Capture after={landed ? 2 : 1} />} />
-      <Button onClick={() => (landed ? setLanded(false) : wipe(root.current, () => setLanded(true)))}>{landed ? "Start over" : "Request changes"}</Button>
+      <Button onClick={landed ? reset : ask}>{landed ? "Start over" : "Request changes"}</Button>
       <p>
         <RollingNumber from={1284} to={4} play={landed} /> rows
       </p>

@@ -174,6 +174,147 @@ describe("the line", { concurrency: 4 }, () => {
       near(await at(page, "#answer"), 20);
     }));
 
+  /** Ready to ask for a wipe, with every position of the line written down from then on. */
+  const ready = async (page) => {
+    await scrollTo(page, "#answer", 0.05);
+    await page.locator("#answer astro-island:not([ssr])").waitFor({ state: "attached" });
+    await page.waitForTimeout(900);
+    await page.evaluate(() => {
+      window.path = [];
+      const look = () => {
+        window.path.push(parseFloat(getComputedStyle(document.querySelector("[data-line-root] [data-line-move]")).translate));
+        requestAnimationFrame(look);
+      };
+      look();
+    });
+  };
+
+  test("a second wipe goes on from where the first is", () =>
+    visit({}, async (page) => {
+      await ready(page);
+      const swaps = await page.evaluate(async () => {
+        const { wipe } = await import("/src/lib/line.ts");
+        const at = [];
+        const ask = () => wipe(document.querySelector("#answer button"), () => at.push(window.path.at(-1)));
+        const wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
+        const all = [ask()];
+        await wait(180);
+        all.push(ask());
+        await wait(450);
+        all.push(ask());
+        await Promise.all(all);
+        return at;
+      });
+      assert.equal(swaps.length, 3);
+      for (const x of swaps) assert.ok(x > 80, `it changes while covered: ${swaps}`);
+      const back = (await page.evaluate(() => window.path)).slice(-1)[0];
+      near(back, 44);
+      const path = await page.evaluate(() => window.path);
+      assert.ok(path.filter((x, i) => i && Math.abs(x - path[i - 1]) > 30).length === 0, `no jumps: ${path.map(Math.round)}`);
+    }));
+
+  test("a wipe that is left behind changes at once and doesn't cross the next section", () =>
+    visit({}, async (page) => {
+      await ready(page);
+      await page.getByRole("button", { name: "Request changes" }).click();
+      await scrollTo(page, "#queue");
+      await page.evaluate(() => (window.path = []));
+      await page.getByRole("button", { name: "Start over" }).waitFor({ state: "attached" });
+      await page.waitForTimeout(900);
+      assert.ok(Math.max(...(await page.evaluate(() => window.path))) < 90);
+      near(await at(page, "#queue"), 38);
+    }));
+
+  test("a wipe can be cancelled", () =>
+    visit({}, async (page) => {
+      await ready(page);
+      const swapped = await page.evaluate(async () => {
+        const { wipe } = await import("/src/lib/line.ts");
+        const control = new AbortController();
+        let swapped = false;
+        const done = wipe(document.querySelector("#answer button"), () => (swapped = true), control.signal);
+        setTimeout(() => control.abort(), 100);
+        await done;
+        return swapped;
+      });
+      await frames(page);
+      assert.equal(swapped, false);
+      near(await at(page, "#answer"), 44);
+    }));
+
+  for (const width of [1440, 390])
+    test(`${width}: a stage that an island draws again still follows the line`, () =>
+      visit({ viewport: { width, height: 900 } }, async (page) => {
+        await scrollTo(page, "#look", 0.1);
+        await page.locator("#look [data-stage]").evaluate((e) => e.replaceWith(e.cloneNode(true)));
+        await frames(page);
+        const slider = page.locator(`${width > 900 ? "[data-line-root]" : "#look"} [data-line-slider]`);
+        const mark = page.locator("#look [data-mark]");
+        await slider.press("End");
+        await frames(page);
+        near(await at(page, "#look"), 100);
+        assert.equal(await mark.getAttribute("data-covered"), "");
+        await mark.evaluate((e) => {
+          const again = e.cloneNode(true);
+          again.removeAttribute("data-covered");
+          e.replaceWith(again);
+        });
+        await frames(page);
+        assert.equal(await mark.getAttribute("data-covered"), "");
+        await slider.press("Home");
+        await frames(page);
+        assert.equal(await mark.getAttribute("data-covered"), null);
+      }));
+
+  test("a pointer let go out of the page lets the line go, and Alt leaves the arrows to the browser", () =>
+    visit({}, async (page) => {
+      await opened(page);
+      const box = await page.locator("#hero [data-stage]").boundingBox();
+      await page.mouse.move(300, box.y + 40);
+      await page.mouse.down();
+      await page.evaluate(() => {
+        const move = (clientX, buttons) => document.dispatchEvent(new PointerEvent("pointermove", { pointerId: 1, clientX, buttons, bubbles: true }));
+        move(720, 0);
+        move(1000, 0);
+      });
+      await frames(page);
+      near(await at(page, "#hero"), (300 / 1440) * 100);
+      await page.mouse.up();
+      const free = (altKey) =>
+        page.locator("[data-line-root] [data-line-slider]").evaluate(
+          (e, altKey) => e.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", altKey, bubbles: true, cancelable: true })),
+          altKey,
+        );
+      assert.deepEqual([await free(true), await free(false)], [true, false]);
+    }));
+
+  test("narrow: the handle stays under the pointer where it was grabbed", () =>
+    visit({ viewport: { width: 768, height: 1024 } }, async (page) => {
+      await opened(page);
+      const handle = page.locator("#hero [data-line-move] span").last();
+      const box = await handle.boundingBox();
+      await page.mouse.move(box.x + 6, box.y + 20);
+      await page.mouse.down();
+      await frames(page);
+      near(await at(page, "#hero"), 50, 0.1);
+      assert.equal(await page.locator("#hero [data-stage]").getAttribute("data-held"), "");
+      await page.mouse.up();
+      await frames(page);
+      assert.equal(await page.locator("#hero [data-stage]").getAttribute("data-held"), null);
+    }));
+
+  test("a piece that played goes to its end when it leaves, at any speed", () =>
+    visit({}, async (page) => {
+      const list = page.locator("#queue [data-sort]");
+      await scrollTo(page, "#queue", 0.3);
+      assert.equal(await list.getAttribute("data-motion"), "playing");
+      for (let i = 0; i < 14; i++) {
+        await page.evaluate(() => scrollBy(0, -80));
+        await frames(page);
+      }
+      assert.equal(await list.getAttribute("data-motion"), null);
+    }));
+
   for (const [name, options] of [
     ["narrow", { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }],
     ["tablet", { viewport: { width: 768, height: 1024 }, hasTouch: true, isMobile: true }],
