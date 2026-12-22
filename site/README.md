@@ -56,6 +56,8 @@ In `src/config.ts`, change `release` from `null` to `{ version: "0.1.0" }`. The 
 | Headline, main buttons and demo | `src/components/sections/hero.astro` |
 | Works with any agent (`#agents`) | `src/components/sections/agents.astro` |
 | Your GitHub pull requests (`#github`) | `src/components/sections/github.astro` |
+| The list that says what needs you (`#queue`) | `src/components/sections/queue.astro` |
+| Numbers with a before (`#numbers`) | `src/components/sections/numbers.astro` |
 | What works today (`#today`) | `src/components/sections/today.astro` |
 | It stays on your machine | `src/components/sections/local.astro` |
 | Install (`#install`) | `src/components/sections/install.astro` |
@@ -69,7 +71,7 @@ What the page says it does should match [What works today](../README.md#what-wor
 - `src/components/twoup/`: what is Twoup's own, such as the seam, the headline, a block of commands or a section.
 - `src/components/line/`: the shared pieces of the new landing page. See [The line](#the-line).
 - `src/components/demo/`: the demo. `demo.tsx` holds what happens and `use-seam.ts` moves the seam. It only shows what the app does today: the outlines are the ones `twoup add` finds in those captures, and the commands and their output are the real ones. The agent is scripted, and the page says so. The words and coordinates are in `src/lib/sample.ts`, and `capture.tsx` draws the captures.
-- `src/reference/`: the page with every token and every component in all its states, at `/components` in `npm run dev`, and the line at work at `/components/line`. It is never built. A new component goes there too. Tailwind doesn't read this folder, so its pages have their own styles.
+- `src/reference/`: the page with every token and every component in all its states, at `/components` in `npm run dev`, the line at work at `/components/line`, and the sections that compare a list and a number at `/components/sections`, where their tests run. It is never built. A new component goes there too. Tailwind doesn't read this folder, so its pages have their own styles.
 - `src/layouts/page.astro`: the metadata, and the theme before anything is painted.
 - `src/assets/fonts/`: the app's Inter, cut down to the characters the page uses, and IBM's own Latin file of Plex Mono, whose license reserves the name for unmodified files. Other characters fall back to a system font.
 - `src/assets/shots/`: the app's own window with the demo's pull request, taken from a debug build. Its GitHub list is sample data. The outlines are the ones the app found.

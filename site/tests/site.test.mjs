@@ -72,7 +72,7 @@ describe("site", { concurrency: 4 }, () => {
 
   test("the agent comes back with a second revision, and it can be approved", async () => {
     await visit({}, async (page) => {
-      const stage = page.locator("[data-stage]");
+      const stage = page.locator("[data-hero] [data-stage]");
       await tabTo(page, "Request changes");
       await page.keyboard.press("r");
       await page.waitForFunction(() => document.activeElement?.tagName === "TEXTAREA");
@@ -105,7 +105,7 @@ describe("site", { concurrency: 4 }, () => {
       await page.keyboard.press("Control+Enter");
       await page.getByRole("button", { name: "Undo" }).click();
       await page.waitForTimeout(2200);
-      assert.equal(await page.locator("[data-stage]").getByText("Export PDF").count(), 1);
+      assert.equal(await page.locator("[data-hero] [data-stage]").getByText("Export PDF").count(), 1);
     });
   });
 
@@ -259,12 +259,12 @@ describe("site", { concurrency: 4 }, () => {
 
   test("the ends of the seam keep everything in place and in view", async () => {
     await visit({}, async (page) => {
-      const stage = page.locator("[data-stage]");
+      const stage = page.locator("[data-hero] [data-stage]");
       for (const [end, name] of [
         ["End", "After"],
         ["Home", "Before"],
       ]) {
-        await page.locator("input[type=range]").focus();
+        await page.locator("[data-hero] input[type=range]").focus();
         await page.keyboard.press(end);
         await tabTo(page, name);
         assert.equal(await stage.evaluate((e) => e.scrollLeft), 0);
@@ -294,7 +294,7 @@ describe("site", { concurrency: 4 }, () => {
 
   test("the seam follows the mouse", async () => {
     await visit({ viewport: { width: 1440, height: 1200 } }, async (page) => {
-      const box = await page.locator("[data-stage]").boundingBox();
+      const box = await page.locator("[data-hero] [data-stage]").boundingBox();
       const y = box.y + 200;
       await page.mouse.move(box.x + box.width / 2, y);
       await page.mouse.down();
@@ -308,7 +308,7 @@ describe("site", { concurrency: 4 }, () => {
 
   test("on touch, sideways moves the seam and up or down scrolls", async () => {
     await visit({ viewport: { width: 360, height: 740 }, hasTouch: true, isMobile: true }, async (page) => {
-      const stage = page.locator("[data-stage]");
+      const stage = page.locator("[data-hero] [data-stage]");
       await stage.scrollIntoViewIfNeeded();
       const cdp = await page.context().newCDPSession(page);
       const swipe = async (dx, dy) => {

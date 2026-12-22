@@ -1,0 +1,30 @@
+---
+import Comparison from "@/components/line/comparison.astro";
+import PairedHeading from "@/components/line/paired-heading.astro";
+import { RollingNumber } from "@/components/line/rolling-number";
+import { Stage } from "@/components/line/stage";
+
+// The metric of the example in the README. The line rests at 840 out of 840 + 310, so on a wide screen
+// the two sides are as wide as the numbers are large.
+---
+
+<Comparison id="numbers" rest={73} narrow={58} class="flex flex-col gap-10 py-section">
+  <PairedHeading before="Numbers get a before too." after="And an after." />
+  <Stage name="page load time" className="h-72 wide:h-96">
+    <div slot="before" class="flex h-full flex-col justify-center px-page">
+      <p>
+        <span class="block type-metric tabular-nums">840</span>{" "}
+        <span class="type-title text-soft">ms, page load</span>
+      </p>
+    </div>
+    <div slot="after" class="flex h-full flex-col justify-center bg-panel pl-[calc(var(--rest-narrow)+var(--page))] wide:pl-[calc(var(--rest)+var(--spacing-half-gutter))]">
+      <p>
+        <span class="block type-metric"><RollingNumber from={840} to={310} /></span>{" "}
+        <span class="type-title text-soft">ms, page load</span>
+      </p>
+    </div>
+  </Stage>
+  <p class="px-page type-note text-soft">
+    A sample. The agent sends it with <code class="type-data text-foreground">--metric "Page load,840,310,ms"</code>
+  </p>
+</Comparison>

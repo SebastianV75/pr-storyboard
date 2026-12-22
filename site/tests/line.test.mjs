@@ -344,6 +344,8 @@ describe("the line", { concurrency: 4 }, () => {
         await frames(page);
       }
       assert.equal(await list.getAttribute("data-motion"), null);
+      // The attribute alone would leave the rows on their way.
+      assert.equal(await list.evaluate((e) => e.getAnimations({ subtree: true }).filter((a) => a.playState === "running").length), 0);
     }));
 
   for (const [name, options] of [

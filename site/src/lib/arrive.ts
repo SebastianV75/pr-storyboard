@@ -69,7 +69,11 @@ function marked(element: Element): Piece {
       element.setAttribute("data-motion", "waiting");
     },
     play: () => element.setAttribute("data-motion", "playing"),
-    finish: () => element.removeAttribute("data-motion"),
+    finish() {
+      element.removeAttribute("data-motion");
+      // A transition that is already running goes on without the attribute.
+      for (const running of element.getAnimations({ subtree: true })) running.finish();
+    },
   };
 }
 
