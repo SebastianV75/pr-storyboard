@@ -109,6 +109,59 @@ describe("site", { concurrency: 4 }, () => {
     });
   });
 
+  test("a double click or a late one decides nothing", async () => {
+    await visit({ viewport: { width: 1440, height: 1200 } }, async (page) => {
+      const answer = page.getByLabel("What the agent reads");
+      await page.getByRole("button", { name: "Request changes" }).click();
+      await page.getByRole("button", { name: "Send", exact: true }).dblclick();
+      const undo = await answer.getByRole("button", { name: "Undo" }).boundingBox();
+      await page.mouse.move(undo.x + 20, undo.y + 20);
+      // The click lands in the same frame in which Approve takes the place of Undo.
+      await page.evaluate(
+        ([x, y]) =>
+          new Promise((done) => {
+            new MutationObserver((_, o) => {
+              const button = document.elementFromPoint(x, y)?.closest("button");
+              if (!button?.textContent.startsWith("Approve")) return;
+              o.disconnect();
+              button.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+              done();
+            }).observe(document.querySelector("[data-hero]"), { childList: true, subtree: true });
+          }),
+        [undo.x + 20, undo.y + 20],
+      );
+      await page.waitForTimeout(600);
+      assert.match(await answer.innerText(), /revision 2/, "still waiting for a decision");
+      await page.mouse.click(undo.x + 20, undo.y + 20);
+      await page.getByText("merging on GitHub is still up to you").waitFor();
+    });
+  });
+
+  test("the shortcuts keep working when Undo leaves with the focus", async () => {
+    await visit({}, async (page) => {
+      await page.getByRole("button", { name: "Request changes" }).click();
+      await page.keyboard.press("Control+Enter");
+      await page.getByRole("button", { name: "Undo" }).focus();
+      await page.getByLabel("What the agent reads").getByRole("button", { name: "Approve" }).waitFor();
+      await page.keyboard.press("a");
+      await page.getByText("merging on GitHub is still up to you").waitFor();
+    });
+  });
+
+  test("the Enter that opens the request writes nothing in it", async () => {
+    await visit({}, async (page) => {
+      await tabTo(page, "Request changes");
+      await page.keyboard.down("Enter");
+      await page.waitForFunction(() => document.activeElement?.tagName === "TEXTAREA");
+      await page.keyboard.down("Enter");
+      await page.keyboard.down("Enter");
+      await page.keyboard.up("Enter");
+      assert.match(await page.locator("textarea").inputValue(), /1,284\.$/);
+      await page.keyboard.press("Enter");
+      assert.match(await page.locator("textarea").inputValue(), /1,284\.\n$/);
+    });
+  });
+
   test("Escape leaves the request and gives focus back", async () => {
     await visit({}, async (page) => {
       await tabTo(page, "Request changes");

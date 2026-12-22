@@ -1,5 +1,5 @@
 import { Check, ChevronsLeftRight } from "lucide-preact";
-import type { ComponentChildren, Ref, TargetedKeyboardEvent, TargetedPointerEvent } from "preact";
+import type { ComponentChildren, Ref, TargetedKeyboardEvent, TargetedMouseEvent, TargetedPointerEvent } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Capture } from "@/components/capture";
 import { Button } from "@/components/ui/button";
@@ -14,8 +14,12 @@ type Step = "review" | "compose" | "sent" | "approved";
 /** How long the sample agent takes to come back, and to uncover what it did. */
 const WORK = 1800;
 const WIPE = 320;
+/** A click this soon after new buttons appear was meant for the old ones. */
+const LATE = 500;
 
 const START = 50;
+
+const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 const Key = ({ children }: { children: ComponentChildren }) => (
   <Kbd
@@ -39,6 +43,8 @@ export function Demo() {
   /** The shortcut that ran last, to tell when it is only being held. */
   const held = useRef("");
   const moving = useRef(0);
+  /** When the second revision arrived. */
+  const arrived = useRef(0);
   /** Where a finger landed, until it moves sideways. */
   const touch = useRef<[number, number] | null>(null);
 
@@ -69,7 +75,7 @@ export function Demo() {
 
   function glide(to: number, time = 280) {
     settle();
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return put(to);
+    if (still()) return put(to);
     const from = split.current;
     const start = performance.now();
     const tick = (now: number) => {
@@ -85,8 +91,11 @@ export function Demo() {
   // The agent comes back with a second revision, and the seam wipes over to show it.
   useEffect(() => {
     if (step !== "sent" || revision === 2) return;
-    const wipe = setTimeout(() => dragging.current || glide(100, WIPE), WORK - WIPE);
+    const wipe = setTimeout(() => dragging.current || still() || glide(100, WIPE), WORK - WIPE);
     const land = setTimeout(() => {
+      // Undo is about to leave. If it has the focus, the shortcuts would stop working.
+      if (answer.current?.contains(document.activeElement)) answer.current.focus({ preventScroll: true });
+      arrived.current = performance.now();
       setRevision(2);
       setPart(null);
       setNews(`Revision 2 is here. ${pr.agent} removed the PDF export, and the file has 4 rows.`);
@@ -155,7 +164,8 @@ export function Demo() {
     if (e.isComposing) return;
     // A key held down counts once: the `r` that opens the request must not end up written in it.
     if (e.repeat && held.current === e.key) return e.preventDefault();
-    held.current = "";
+    // The same for the Enter that presses a button and leaves the focus in the text.
+    held.current = e.key === "Enter" && e.target !== box.current ? "Enter" : "";
     if (step === "compose") {
       if (e.key === "Escape") setStep("review");
       else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) send();
@@ -173,6 +183,14 @@ export function Demo() {
     else return;
     held.current = e.key;
     e.preventDefault();
+  }
+
+  /** Buttons take each other's place, so a double click or a late one could decide by accident. */
+  function onClickCapture(e: TargetedMouseEvent<HTMLDivElement>) {
+    const late = landed && e.detail > 0 && performance.now() - arrived.current < LATE;
+    if (!late && e.detail < 2) return;
+    e.preventDefault();
+    e.stopPropagation();
   }
 
   function drag(e: TargetedPointerEvent<HTMLDivElement>) {
@@ -197,6 +215,8 @@ export function Demo() {
             <>
               The checks pass, but two things are wrong.
               <span className="noscript:hidden"> Drag the line to find them.</span>
+              {/* A phone shows the right side of the captures, without the filters. */}
+              <span className="sm:hidden"> The filters leave 4 invoices.</span>
             </>
           ) : (
             "Revision 2. Both problems are gone."
@@ -301,7 +321,7 @@ export function Demo() {
           </Button>
         </div>
 
-        <div className="min-w-0">
+        <div className="min-w-0" onClickCapture={onClickCapture}>
           {step === "review" && (
             <div className="flex flex-wrap gap-2 noscript:hidden">
               <Button ref={ask} size="lg" onClick={() => setStep("compose")} aria-keyshortcuts="r">
