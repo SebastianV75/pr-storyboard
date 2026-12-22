@@ -49,16 +49,21 @@ pub fn run(args: &[String], at: &Path, ask: &mut dyn FnMut(&str) -> Option<bool>
         None if asked.undo => FILES.map(|f| (f.to_owned(), false)).into(),
         None => choose(&root),
     };
-    let (mut changes, mut done, mut skipped) = (Vec::new(), Vec::new(), String::new());
+    let (mut changes, mut done, mut skipped) = (Vec::new(), Vec::new(), Vec::new());
     for (f, put) in &files {
         match plan(&root, f, *put, &mut done) {
             Ok(c) => changes.extend(c),
             // One that is only looked at to clean it must not stop what can be done.
-            Err(e) if !put && asked.file.is_none() => skipped += &format!("\nNot looked at: {e}."),
+            Err(e) if !put && asked.file.is_none() => skipped.push(e),
             Err(e) => return Err(e),
         }
     }
     let place = place(&root);
+    // They may still be in one of those, so it can't say there is nothing.
+    if asked.undo && changes.is_empty() && !skipped.is_empty() {
+        return Err(skipped.join("\ntwoup: "));
+    }
+    let skipped: String = skipped.iter().map(|e| format!("\nNot looked at: {e}.")).collect();
     if changes.is_empty() {
         let names = |put| files.iter().filter(|f| f.1 == put).map(|f| plain(&f.0)).collect::<Vec<_>>();
         return Ok((0, if asked.undo {
