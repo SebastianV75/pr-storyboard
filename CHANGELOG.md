@@ -8,6 +8,7 @@ The first version of Twoup: a native review inbox for pull requests written by c
 
 **Review**
 
+- The evidence is the largest thing on the page, with what you asked for and what came back above it, next to each other when there is room. A pull request without captures opens on its failing checks, or on its code.
 - Compare before and after with a slider, side by side, or by flipping in place, and zoom in up to 8×.
 - See what changed between two captures outlined, or labeled by the agent.
 - Compare measurements, such as load time or bundle size, with their before and after.
@@ -30,6 +31,7 @@ The first version of Twoup: a native review inbox for pull requests written by c
 
 - Check for updates from the window, read what is new, install it and restart when you decide. It looks once a day by itself, which you can turn off, and never installs or restarts on its own.
 - A download is checked before it replaces anything, and the change happens in one step: if something fails, the version you have keeps working. Your inbox, your answers and an unfinished request stay.
+- These checks catch a damaged download, not a malicious release published by somebody who took over the repository. Releases are not signed.
 - A copy that can't replace itself, such as one built from source, says why and links the download.
 
 **Know before you install**
@@ -38,4 +40,5 @@ The first version of Twoup: a native review inbox for pull requests written by c
 - Findings, request against result and behavior timelines only work in the sample pull requests, which the app shows while GitHub is not connected.
 - Linux: x86_64 with glibc 2.39 or newer. Unpack the `.tar.gz` and run `./install.sh`.
 - macOS: 13 or newer, Apple silicon and Intel. The app is not notarized, so macOS blocks it the first time: allow it in System Settings › Privacy & Security › Open Anyway. Automated tests pass on macOS, but nobody has tried the window, this first launch or an update by hand on a Mac.
-- Each download has a `.sha256` file to check it with.
+- This is the first release, so updating has only been tried on Linux with test versions, never from one published release to the next.
+- Each download has a `.sha256` file to check that it arrived whole.

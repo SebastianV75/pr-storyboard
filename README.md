@@ -44,9 +44,9 @@ Twoup is young. This is what to expect before you install it.
 
 | | |
 | --- | --- |
-| **Works** | Agents send captures, marks and measurements. You approve or request changes, and they read your answer. Your open GitHub PRs, and the ones waiting for your review, are sorted into what needs you and what can wait, each with its reason and its next step. You merge your own and review the others from the window. |
+| **Works** | Agents send captures, marks and measurements. You approve or request changes, and they read your answer. Your open GitHub PRs, and the ones waiting for your review, are sorted into what needs you and what can wait, each with its reason and its next step. You merge your own and review the others from the window. New versions install [from the app](#update). |
 | **Samples only** | Findings, request against result and behavior timelines. Without GitHub, the app opens with seven sample PRs that show where it is going. |
-| **Not yet** | Asking for changes on your own PR reaches your agent, not GitHub. Captures are not published there either. |
+| **Not yet** | Asking for changes on your own PR reaches your agent, not GitHub. Captures are not published there either. Nobody has tried the window by hand on a Mac: only the automated tests run there. |
 
 ## Install
 
@@ -82,7 +82,7 @@ sudo ln -s "/Applications/Twoup.app/Contents/MacOS/twoup" /usr/local/bin/twoup
 Press `u`, or the arrow over the list. Twoup looks for a new version, shows its notes and installs it when you say so. Then it offers to restart. It never installs or restarts by itself, and what you decided and what you were writing is still there afterwards.
 
 - **Once a day** it also looks by itself, and a row under the list says when there is something new. While a new version waits to be installed, it also looks each time you open the app. That sends GitHub a request for the latest release, with nothing about you or your pull requests. To turn it off, untick **Check once a day** in the same panel.
-- **Before installing**, the download is compared with the checksum published next to it, and it has to start on your system. If anything fails, the version you have stays as it was.
+- **Before installing**, the download is compared with the checksum published next to it, and it has to start on your system. If anything fails, the version you have stays as it was. This catches a damaged download, not a malicious release published by somebody who took over the repository: releases are not signed.
 - **When it can't replace itself** it says why and links the download: a copy built from source, a folder you can't write to, or an app opened from its disk image. Then update by hand: on Linux run `./install.sh` from the newer download, on macOS replace the app in Applications.
 
 It downloads with `curl`, which macOS and most Linux systems have.
