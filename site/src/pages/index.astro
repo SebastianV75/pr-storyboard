@@ -55,13 +55,13 @@ twoup`;
 const today = [
   [
     "Works",
-    "Agents send captures and measurements. You approve or ask for changes, and they read your answer. Your GitHub pull requests are listed and sorted.",
+    "Agents send captures and measurements. You approve or ask for changes, and they read your answer. Your GitHub pull requests are listed and sorted. You merge your own and review the others from the app, with ten seconds to undo.",
   ],
   [
     "Samples only",
-    "Problems found for you, your request checked against the result, behavior timelines, and merging. Until you have pull requests of your own, the app opens with seven samples that show where it is going.",
+    "Problems found for you, your request checked against the result, and behavior timelines. Until you have pull requests of your own, the app opens with seven samples that show where it is going.",
   ],
-  ["Not yet", "Writing to GitHub. Approving or asking for a fix in Twoup tells your agent, and nothing is merged."],
+  ["Not yet", "Asking for changes on your own pull request reaches your agent, not GitHub. Captures are not published there either."],
 ];
 const queue = [
   ["To decide", "Failing checks, conflicts, reviews people are waiting for, and what is ready to go. Each one says why it is there."],
@@ -70,7 +70,7 @@ const queue = [
 const local = [
   ["Account", "None. No server and no telemetry either."],
   ["Your files", "What agents send stays in a folder on your machine, and so does the last copy of what Twoup read from GitHub. Delete the folder to remove it."],
-  ["GitHub", "Optional and read-only, through GitHub CLI. Twoup never sees your token."],
+  ["GitHub", "Optional, through GitHub CLI. Twoup only writes the merges and reviews you decide in the app, and never sees your token."],
   ["Built with", "Rust, without Electron. MIT license."],
 ];
 const structured = {
