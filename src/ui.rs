@@ -60,7 +60,8 @@ pub fn keycap(t: &Theme, k: &str, on_primary: bool) -> El {
         (true, true) => Color::srgb(0x52555c),
         (true, false) => t.on_button.alpha(0.55),
     };
-    text(k.to_owned()).font(SMALL).color(c)
+    // The button says it as a shortcut, so it isn't part of its name.
+    text(k.to_owned()).font(SMALL).color(c).a11y_hidden()
 }
 
 pub fn button(t: &Theme, key: &str, label: &str, shortcut: Option<&str>, primary: bool) -> El {
@@ -82,7 +83,7 @@ pub fn button(t: &Theme, key: &str, label: &str, shortcut: Option<&str>, primary
     };
     b = b.child(text(label.to_owned()).font(MEDIUM).color(if primary { t.on_button } else { t.text }).single_line());
     if let Some(k) = shortcut {
-        b = b.child(keycap(t, k, primary));
+        b = b.shortcut_hint(k.replace(' ', "+").replace('↵', "Enter")).child(keycap(t, k, primary));
     }
     b
 }
@@ -103,10 +104,15 @@ pub fn icon_button(t: &Theme, key: &str, label: &str, d: &str) -> El {
 
 /// One of a row of evidence kinds, with how many findings it shows.
 pub fn tab(t: &Theme, group: &str, key: String, label: &str, on: bool, count: Option<usize>) -> El {
+    let count = count.filter(|n| *n > 0);
     let mut e = row()
         .key(key)
         .role("tab")
-        .label(label.to_owned())
+        .label(match count {
+            Some(1) => format!("{label}, 1 finding"),
+            Some(n) => format!("{label}, {n} findings"),
+            None => label.to_owned(),
+        })
         .checked(on)
         .focusable(true)
         .focus_selected(on)
@@ -122,8 +128,8 @@ pub fn tab(t: &Theme, group: &str, key: String, label: &str, on: bool, count: Op
         e = e.paint_order(-1).child(thumb(t, group, 14.0));
     }
     e = e.child(text(label.to_owned()).font(MEDIUM).color(if on { t.text } else { t.text_2 }).single_line());
-    if let Some(n) = count.filter(|n| *n > 0) {
-        e = e.child(text(n.to_string()).font(SMALL_MEDIUM).color(t.red));
+    if let Some(n) = count {
+        e = e.child(text(n.to_string()).font(SMALL_MEDIUM).color(t.red).a11y_hidden());
     }
     e
 }

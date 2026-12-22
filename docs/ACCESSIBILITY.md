@@ -1,4 +1,4 @@
-# PR Storyboard (Native Rune App) — Accessibility & Layout Audit
+# Twoup (Native Rune App) — Accessibility & Layout Audit
 
 Audited against the uncommitted native Rust/Rune source copied from `/home/sebas/Projects/pr-storyboard`, pinned to `rune` / `rune-kit` commit `550ca642919196201365062962d9fa8fbc84b3e0` (`Cargo.toml`).
 
@@ -9,6 +9,23 @@ Verification methods used in an isolated build copy:
 - Exact WCAG 2.1 contrast calculations using linear-sRGB compositing matching `rune-core` (`Color::srgb`, `Color::mix`, `Color::alpha`) and `rune-runtime-a11y` (`a11y/audit/contrast.rs`).
 
 Findings are ordered by severity (12 total).
+
+---
+
+## Status of findings 7, 8, 10 and 11
+
+Fixed. The findings below keep the original text, with the line numbers of the audited source. The audit went from 258 `LabelInNameMismatch` and 17 `UnnamedImage` to none, over every sample PR and tab, both window sizes, side by side, and the confirm, merged and composing states.
+
+| Finding | Now | Test in `src/tests.rs` |
+| --- | --- | --- |
+| 7. Figures without words | The chart, both timelines and the captures are figures described in words. The drawing inside them is hidden from assistive technology. | `figures_say_in_words_what_they_draw`, `the_audit_finds_nothing_on_any_page` |
+| 8. Wrong roles | PRs and findings are options of a listbox with their position. Views use `current`. Tabs control a tab panel. | `lists_views_and_tabs_have_their_own_roles` |
+| 10. Incomplete names | Names carry the count, shortcuts are exposed as such, rows describe their state and age, findings their place. The theme and sidebar buttons say what they will do or their state. | `names_carry_the_counts_and_shortcuts_that_are_seen` |
+| 11. No landmarks or headings | Navigation, region and main landmarks that `F6` moves between, headings on two levels, and the toast and the merge question are announced. | `the_page_has_landmarks_and_headings` |
+
+A listbox takes typed letters to jump between its options, which would swallow `j`, `k`, `r` and `m`. The app's shortcuts go first (`letters_stay_shortcuts_while_a_list_has_the_focus`).
+
+Not done: nobody has listened to the app with a real screen reader (Orca or VoiceOver). All of this was checked in the accessibility tree.
 
 ---
 

@@ -1,4 +1,4 @@
-//! PR Storyboard: review pull requests written by agents from their evidence.
+//! Twoup: review pull requests written by agents from their evidence.
 
 #![forbid(unsafe_code)]
 
@@ -21,6 +21,7 @@ use rune_kit::diff::{Annotation, DiffMode, DiffState, FileDiff, LineRef, Side};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, UNIX_EPOCH};
@@ -52,6 +53,8 @@ pub struct ListCache {
     fingerprint: u64,
     valid: bool,
     entries: Vec<ListEntry>,
+    /// Which PR of the list each entry is, from 1. Headings are none.
+    positions: Rc<[Option<usize>]>,
 }
 
 pub struct App {
@@ -68,6 +71,8 @@ pub struct App {
     pub shots: [Option<Image>; 2],
     /// The same captures with all their pixels, once they are looked at up close.
     pub sharp: [Option<Image>; 2],
+    /// The captures wait for the first frame, which tells the scale to decode them at.
+    shots_wait: bool,
     /// Something that went wrong, said once.
     pub problem: Option<String>,
     /// The open PR changed while it was being read.
@@ -130,7 +135,8 @@ pub struct App {
     pub list_top: Cell<bool>,
     /// Came in while the window was open and hasn't been opened yet.
     pub arrived: HashSet<usize>,
-    /// Last observed window scale factor, used to decode captures at display resolution.
+    /// Last observed window scale factor, used to decode captures at display resolution. Zero
+    /// until the first frame.
     pub scale: Cell<f32>,
     pub list_cache: RefCell<ListCache>,
     pub kits: [Kit; 2],
@@ -155,6 +161,7 @@ impl App {
             images: ImageCache::new(Arc::new(|| {})).with_default_limits(image_limits()),
             shots: [None, None],
             sharp: [None, None],
+            shots_wait: false,
             problem: None,
             news: None,
             spot: None,
@@ -192,7 +199,7 @@ impl App {
             wide: Cell::new(true),
             list_top: Cell::new(true),
             arrived: HashSet::new(),
-            scale: Cell::new(2.0),
+            scale: Cell::new(0.0),
             list_cache: RefCell::new(ListCache::default()),
             kits: [theme::kit(false), theme::kit(true)],
         };
@@ -263,10 +270,25 @@ impl App {
                     cache.entries.push(ListEntry::Pr(i));
                 }
             }
+            let mut n = 0;
+            cache.positions = cache
+                .entries
+                .iter()
+                .map(|e| {
+                    matches!(e, ListEntry::Pr(_)).then(|| {
+                        n += 1;
+                        n
+                    })
+                })
+                .collect();
             cache.fingerprint = fp;
             cache.valid = true;
         }
         (fp, cache.entries.len())
+    }
+
+    pub fn list_positions(&self) -> Rc<[Option<usize>]> {
+        self.list_cache.borrow().positions.clone()
     }
 
     pub fn list_entry(&self, idx: usize) -> ListEntry {
@@ -416,6 +438,11 @@ impl App {
         // Drop the previous PR's handles first so their buffers are free before decoding the next.
         (self.shots, self.sharp) = ([None, None], [None, None]);
         let shots = self.captures();
+        // Guessing it would decode a big capture at up to four times the pixels it shows.
+        self.shots_wait = shots.is_some() && self.scale.get() == 0.0;
+        if self.shots_wait {
+            return;
+        }
         let scale = self.scale.get().clamp(1.0, 4.0);
         // Captures never render wider than 1320 pt or taller than this.
         let tall = shots.map_or(0.0, |s| capture::tallest(Capture::Shots(s)));
@@ -832,11 +859,18 @@ fn setup(s: &mut App, wake: Waker) {
 }
 
 fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
+    let late = s.shots_wait && s.scale.get() > 0.0;
+    if late {
+        s.load_shots();
+    }
     let arrived = take_arrivals(s, tx);
+    if s.shots_wait {
+        tx.wake_after(Duration::ZERO);
+    }
     let closed = close_notice(s, clock, tx);
     // Last, so a story that just came in is counted.
     let aged = refresh_ages(s, tx);
-    arrived || closed || aged
+    late || arrived || closed || aged
 }
 
 /// Takes the notice with Undo away once it has been up long enough, unless it is in use.
@@ -881,6 +915,7 @@ fn refresh_ages(s: &mut App, tx: &mut Tx) -> bool {
     !first
 }
 
+/// What the watcher found since the last frame.
 fn take_arrivals(s: &mut App, tx: &mut Tx) -> bool {
     let Some(v) = s.arrivals.as_ref().and_then(|r| r.try_iter().last()) else { return false };
     // Only what was already waiting at launch opens by itself. Later arrivals wait in the list.
@@ -906,6 +941,7 @@ fn take_arrivals(s: &mut App, tx: &mut Tx) -> bool {
 
 /// For pictures: opens a story without waiting for the folder to be read.
 fn story(s: &mut App, n: usize) {
+    s.scale.set(2.0);
     s.receive(inbox::load_all(&s.root));
     if PRS.len() + n < s.prs.len() {
         s.open(PRS.len() + n);
@@ -987,8 +1023,10 @@ fn main() {
                 s.merge();
             }),
         ],
-        ..AppSpec::new("PR Storyboard", (1440.0, 900.0), App::new, view::view)
+        ..AppSpec::new("Twoup", (1440.0, 900.0), App::new, view::view)
     };
+    // Same id as the launcher entry, so Linux desktops show its icon for the window.
+    rune::set_app_id("dev.sebasval.twoup");
     RuneApp::new(spec).run();
 }
 

@@ -1,8 +1,59 @@
-# PR Storyboard Performance
+# Twoup Performance
 
 Measurements on Linux (Wayland / Hyprland), AMD Ryzen 7 5800X (8C/16T), 32 GiB RAM, NVIDIA GeForce RTX 3060, Rust `1.99.1`, pinned Rune rev `550ca642`.
 
 All runtime and benchmark numbers are the **median of 5 runs** (after 1 warmup) with `[min–max]` spread. Every live window opened during measurement was closed immediately afterward. All 5 visual reference scenes (`default`, `speed`, `code`, `sessions`, `compose` at `1440x900`) were verified bit-for-bit identical before and after the changes.
+
+---
+
+## Captures at 1320 pt: What Changed
+
+Captures went from `1040` to `1320` pt wide after the numbers further down were taken. Measured again on the same machine, comparing three builds: the same code with the old limit (`1040`), `main` at `8a78fc5` (`1320`), and this change. Other work was running on the machine, so compare columns with each other and not with the older tables.
+
+**The wider limit costs nothing for 16:10 captures.** `640` pt of height is reached first, so a `2880×1800` capture is `1024×640` pt with either limit. Only captures wider than about `1.6:1` got bigger: `2880×1400` peaks 37 MiB higher at 1.6× (`201.5 → 238.5 MiB`, 3 runs).
+
+**The peak was the first pair, not the walk.** The PR open at launch was decoded before the first frame, when the window's scale isn't known, at a guessed scale of 2. That is four times the pixels at 1×. It now waits for the first frame and is decoded once, at the real scale.
+
+| Peak `VmHWM` / `RssAnon`, walking 20 PRs, 120 fps | Before (`8a78fc5`, 3 runs) | After (7 runs) |
+| --- | --- | --- |
+| `2880×1800`, window `1440×900` at 1× | `205.0` `[201.9–215.4]` / `46.9 MiB` | `156.0` `[154.3–217.0]` / `33.5 MiB` |
+| `2880×1800`, window `2400×1290` at 1.6× | `203.6` `[203.1–205.6]` / `50.6 MiB` | `192.4` `[190.1–265.2]` / `42.5 MiB` |
+| `2880×1400`, window `2400×1290` at 1.6× | `223.8` `[223.6–230.8]` / `57.5 MiB` | `205.4` `[203.9–279.2]` / `47.9 MiB` |
+
+The highest value of each "after" range is the first run of a new binary. The other six stay within 3 MiB of each other. `VmRSS` at the end of the walk is `110–142 MiB` in both.
+
+| Real window (shipping build, 5 runs after 1 warmup) | Before | After |
+| --- | --- | --- |
+| Peak `VmHWM`, 20 PRs waiting | `233.3 MiB` `[232.3–265.0]` | `172.5 MiB` `[172.3–174.6]` |
+| Settled `VmRSS`, empty inbox / 20 PRs waiting | `135.0` / `135.6 MiB` | `135.3` / `135.6 MiB` |
+| Launch to window mapped, empty inbox | `59.3 ms` `[57.1–80.7]` | `59.0 ms` `[54.7–71.7]` |
+| Launch to window mapped, 20 PRs waiting | `60.7 ms` `[51.6–84.5]` | `50.1 ms` `[49.7–53.8]` |
+| CPU over 3 s idle, empty inbox / 20 PRs waiting | `4.0` / `5.1 ms` | `4.2` / `4.4 ms` |
+| Binary size | `36,282,312 B` | `36,308,168 B` |
+
+| Frame CPU p50 / p95, `1440x900` (5 runs after 1 warmup) | `1040` | `1320` | After |
+| --- | --- | --- | --- |
+| `j`/`k`, sample PRs | `0.144` / `2.469 ms` | `0.139` / `2.448 ms` | `0.140` / `2.218 ms` |
+| Dragging the divider | `0.869` / `1.039 ms` | `0.873` / `1.122 ms` | `0.898` / `1.148 ms` |
+| Hovering the chart | `0.620` / `0.860 ms` | `0.610` / `0.867 ms` | `0.634` / `0.789 ms` |
+
+The differences between columns are smaller than the spread between runs (`0.94–1.64 ms` for the drag), so none of them is a change. With 20 PRs of real captures and `--realtime`, `j`/`k` p95 is `5.1–5.6 ms` in all three.
+
+`src/shoot.rs` did not change. Today it gives `17.75 ms` for `shoot::open` and `1.54` / `2.61 ms` for `shoot::changed` (small / large) at `2880×1800`, all inside the budget.
+
+**The `148.3 MiB` below is not comparable.** That walk ran without `--realtime`: frames went by faster than the captures could be decoded, so many were never in memory. With `--realtime` the same commit (`559845b`) peaks at `214.4 MiB`.
+
+**Tall captures still cost memory.** With the `4000` pt height limit of pull request #4, walking captures drawn `4000` pt tall peaks at `370.7 MiB` `[353.6–388.0]` and settles at `162.9 MiB`, against `217.2 MiB` for `2880×1800` in that same build. That was measured without the launch fix above. This branch keeps the `640` pt limit.
+
+To repeat the walk, point `PR_STORYBOARD_DIR` at an inbox with 20 PRs and sample `/proc/$PID/status` every 20 ms:
+
+```sh
+# /tmp/walk.json: [{"t": 1.0, "type": "type", "text": "jjjjjjjjjjjjjjjjjjj", "every": 0.4}]
+PR_STORYBOARD_DIR=/tmp/twenty-prs ./target/release/pr-storyboard \
+  --script /tmp/walk.json --frames 1200 --fps 120 --size 1440x900 --scale 1 --realtime
+```
+
+Run each new binary once before counting.
 
 ---
 
@@ -58,7 +109,7 @@ Decoding a single pair of `2880×1800` PNG captures (even simple UI screenshots 
 - **Synchronous blocking decode on the UI thread**: **`29.5–32.9 ms`** median for a `2880×1800` pair (`24.0–24.7 ms` for `2560×1600`), plus **52.73 MiB** of CPU RAM per full-resolution mip pyramid (`26.37 MiB` per image). Running this synchronously on the UI thread drops **2 frames at 60 Hz** or **4 frames at 120 Hz** on every `j`/`k` keypress.
 - **Non-blocking off-thread decode (`ImageCache::file_resized`)**: **`0.010 ms`** (10 µs) on the UI thread to enqueue both decodes on Rune's shared image decoder pool, with workers completing in `~29.7 ms` off-thread and waking the UI via `Waker`.
 - **Avoiding memory spikes across PRs**:
-  1. Never call `ImageCache::file` at full source dimensions when the UI caps rendered captures (`evidence::compare` clamps captures to `1040×640` logical points). Use `ImageCache::file_resized(path, [1040.0, 640.0], scale, SurfaceFit::Fit)` where `scale` comes from `cx.env().scale`. At 1× scale this shrinks a `2880×1800` pair from `52.73 MiB` to `6.67 MiB` (and fits into Rune's `1024×1024` shelf atlas pages instead of allocating standalone pages); at 2× HiDPI (`2048×1280`) it preserves 100% pixel-exact sharpness at half the memory.
+  1. Never call `ImageCache::file` at full source dimensions when the UI caps rendered captures (`evidence::compare` clamps captures to `1320×640` logical points). Use `ImageCache::file_resized(path, [1320.0, 640.0], scale, SurfaceFit::Fit)` where `scale` comes from `cx.env().scale`, and never before the first frame has told it. At 1× scale this shrinks a `2880×1800` pair from `52.73 MiB` to `6.67 MiB` (and fits into Rune's `1024×1024` shelf atlas pages instead of allocating standalone pages); at 2× HiDPI (`2048×1280`) it preserves 100% pixel-exact sharpness at half the memory.
   2. Set `ImageLimits::default().with_gpu_only(true)` on `ImageCache` so Rune releases CPU pixel copies after GPU upload and re-decodes on demand from the file path if evicted.
   3. Clear `self.shots = [None, None]` before enqueueing the next PR's pair, and **never wrap `Capture::Shots` inside `rune::memo`** (memoizing a subtree that holds `Pixels` pins previous PRs' decoded images in memory).
 
@@ -73,7 +124,7 @@ Decoding a single pair of `2880×1800` PNG captures (even simple UI screenshots 
 | Launch to mapped window (warm, Wayland) | `< 100 ms` | `34.6–46.2 ms` | Pass |
 | Idle CPU over 3 s (all threads, 200 stories) | `< 1.0%` (`< 30 ms` / 3 s, `0` ticks median) | `6.75 ms` (0.23% CPU, `0` ticks) | Pass |
 | Settled `VmRSS` at rest (200 stories) | `< 160 MiB` | `134.6 MiB` | Pass |
-| Peak `VmHWM` walking 20 PRs with `2880×1800` captures | `< 200 MiB` | `148.3 MiB` | Pass |
+| Peak `VmHWM` walking 20 PRs with `2880×1800` captures, `--realtime` | `< 200 MiB` | `156.0 MiB` at 1×, `192.4 MiB` at 1.6× | Pass (`205.4 MiB` with `2880×1400` captures) |
 | Stripped release binary size | `< 38 MiB` | `34.56 MiB` | Pass |
 | `shoot::open` (`2880×1800` PNG) | `< 20 ms` | `15.94 ms` | Pass |
 | `shoot::changed` (`2880×1800`) | `< 4.0 ms` | `0.96–2.47 ms` | Pass |
@@ -89,7 +140,7 @@ Decoding a single pair of `2880×1800` PNG captures (even simple UI screenshots 
 ```sh
 # Clean release build
 cargo clean && time cargo build --release
-stat -c '%s %n' target/release/pr-storyboard
+stat -c '%s %n' target/release/twoup
 
 # Incremental release build (repeat 5x)
 for i in 1 2 3 4 5; do
@@ -109,8 +160,8 @@ cargo build --release --features rune/tooling,rune/frame-profile
 First painted pixels (repeat 5x after 1 warmup):
 
 ```sh
-PR_STORYBOARD_DIR=/tmp/empty-inbox \
-  ./target/release/pr-storyboard --first-pixels --frames 1 --size 1440x900
+TWOUP_DIR=/tmp/empty-inbox \
+  ./target/release/twoup --first-pixels --frames 1 --size 1440x900
 ```
 
 Interactive scripts (repeat 5x after 1 warmup):
@@ -118,27 +169,27 @@ Interactive scripts (repeat 5x after 1 warmup):
 ```sh
 # j/k script (/tmp/jk.json):
 # [{"t": 0.05, "type": "type", "text": "jjjjjjkkkkkkjjjjjjkkkkkk", "every": 0.06}]
-PR_STORYBOARD_DIR=/tmp/empty-inbox \
-  ./target/release/pr-storyboard --script /tmp/jk.json --frames 210 --fps 120 --size 1440x900
+TWOUP_DIR=/tmp/empty-inbox \
+  ./target/release/twoup --script /tmp/jk.json --frames 210 --fps 120 --size 1440x900
 
 # Divider drag script (/tmp/drag.json):
 # [{"t": 0.05, "type": "drag", "key": "compare", "dx": -300, "dy": 0, "dur": 0.8},
 #  {"t": 0.90, "type": "drag", "key": "compare", "dx": 300, "dy": 0, "dur": 0.8}]
-PR_STORYBOARD_DIR=/tmp/empty-inbox \
-  ./target/release/pr-storyboard --script /tmp/drag.json --frames 210 --fps 120 --size 1440x900
+TWOUP_DIR=/tmp/empty-inbox \
+  ./target/release/twoup --script /tmp/drag.json --frames 210 --fps 120 --size 1440x900
 
 # Chart hover script (/tmp/hover.json: 120 pointer "move" steps across chart-hit x=608..1284, y=385):
-PR_STORYBOARD_DIR=/tmp/empty-inbox \
-  ./target/release/pr-storyboard --scene speed --script /tmp/hover.json --frames 210 --fps 120 --size 1440x900
+TWOUP_DIR=/tmp/empty-inbox \
+  ./target/release/twoup --scene speed --script /tmp/hover.json --frames 210 --fps 120 --size 1440x900
 ```
 
 Add `RUNE_FRAME_LOG=/tmp/frames.jsonl` to inspect per-frame phase breakdowns, or `--trace /tmp/trace.jsonl` for Rune's motion trace.
 
 ### 3. Live Window Launch, RSS, and Idle CPU (Hyprland / Wayland)
 
-Build the shipping release binary (`cargo build --release`). Launch with `PR_STORYBOARD_DIR` pointing to either an empty directory or a temporary 200-story directory:
+Build the shipping release binary (`cargo build --release`). Launch with `TWOUP_DIR` pointing to either an empty directory or a temporary 200-story directory:
 
-- **Launch to mapped**: listen on `$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket2.sock` for `openwindow>>...PR Storyboard` starting right before `spawn`.
+- **Launch to mapped**: listen on `$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket2.sock` for `openwindow>>...Twoup` starting right before `spawn`.
 - **RSS**: after settling 1 s + 3 s idle, read `VmRSS`, `RssAnon`, `RssFile`, `RssShmem` from `/proc/$PID/status`.
 - **Idle CPU**: sample `utime + stime` from `/proc/$PID/stat` and sum CPU nanoseconds across all threads in `/proc/$PID/task/*/schedstat` at `t = 1 s` and `t = 4 s` (3 s idle window).
 - Send `SIGTERM` after each run to close the window cleanly.

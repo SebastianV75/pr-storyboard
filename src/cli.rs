@@ -8,12 +8,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const HELP: &str = "\
-PR Storyboard shows a person what a pull request changed, before and after.
+Twoup shows a person what a pull request changed, before and after.
 
-pr-storyboard                 Open the window
-pr-storyboard add             Put a PR in the inbox, or a new revision of it
-pr-storyboard reply           Read what the person decided
-pr-storyboard guide           Instructions to paste into AGENTS.md or CLAUDE.md
+twoup                 Open the window
+twoup add             Put a PR in the inbox, or a new revision of it
+twoup reply           Read what the person decided
+twoup guide           Instructions to paste into AGENTS.md or CLAUDE.md
 
 add
   --repo NAME --pr NUMBER --title TEXT
@@ -37,7 +37,7 @@ that takes several lines goes on with two spaces in front.
 Exit codes: 0 answered, 2 still waiting, 1 error.";
 
 const GUIDE: &str = "\
-## Show visual changes in PR Storyboard
+## Show visual changes in Twoup
 
 When you open or update a pull request that changes what people see, or that changes performance:
 
@@ -45,11 +45,11 @@ When you open or update a pull request that changes what people see, or that cha
    an HTML file or a PNG. For \"before\", capture it before you edit, or run the base branch in
    another worktree. A page behind a login needs a PNG you took yourself.
 2. Send it, with the person's request in their own words:
-   pr-storyboard add --repo REPO --pr NUMBER --title TITLE --ask REQUEST --agent YOUR_NAME \\
+   twoup add --repo REPO --pr NUMBER --title TITLE --ask REQUEST --agent YOUR_NAME \\
      --before BEFORE --after AFTER --mark X,Y,W,H,LABEL --metric NAME,BEFORE,AFTER,UNIT
    Mark what changed in a few words. Send only numbers you measured.
 3. If it says the captures look the same, one of them is wrong: fix it and send it again.
-4. Read the answer with: pr-storyboard reply --repo REPO --pr NUMBER --wait 600
+4. Read the answer with: twoup reply --repo REPO --pr NUMBER --wait 600
    \"approved\" records the person's opinion; it does not merge anything. After \"changes\", make them and
    run add again, which sends a new revision. While it says \"waiting\", nobody has decided.";
 
@@ -73,11 +73,11 @@ pub fn run(args: &[String]) -> Option<i32> {
             Ok(0)
         }
         // A mistyped command must not open a window and leave an agent waiting on it.
-        word if !word.starts_with('-') => Err(format!("unknown command {word}; see pr-storyboard help")),
+        word if !word.starts_with('-') => Err(format!("unknown command {word}; see twoup help")),
         _ => return None,
     };
     Some(done.unwrap_or_else(|e| {
-        eprintln!("pr-storyboard: {e}");
+        eprintln!("twoup: {e}");
         1
     }))
 }
@@ -86,7 +86,7 @@ pub fn run(args: &[String]) -> Option<i32> {
 fn pairs<'a>(args: &'a [String], known: &[&str]) -> Result<Vec<(&'a str, &'a str)>, String> {
     let mut out = Vec::new();
     for pair in args.chunks(2) {
-        let name = pair[0].strip_prefix("--").filter(|n| known.contains(n)).ok_or_else(|| format!("unknown option {}; see pr-storyboard help", pair[0]))?;
+        let name = pair[0].strip_prefix("--").filter(|n| known.contains(n)).ok_or_else(|| format!("unknown option {}; see twoup help", pair[0]))?;
         out.push((name, pair.get(1).ok_or_else(|| format!("--{name} needs a value"))?.as_str()));
     }
     Ok(out)

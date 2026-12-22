@@ -1,10 +1,26 @@
-# PR Storyboard
+<img src="assets/icon/twoup.svg" width="96" alt="">
+
+# Twoup
+
+**See what your agents changed.**
 
 A review inbox for pull requests written by parallel coding agents. Each PR becomes a short storyboard, so you can decide in seconds without reading the whole diff.
 
 Status: native desktop app. Agents can send it captures and measurements and read your answer. The other PRs on screen are samples, and nothing is connected to GitHub yet.
 
-## Run it
+## Install
+
+Downloads for Linux (x86_64, glibc 2.39 or newer) and macOS 13 or newer (Apple silicon and Intel) go on the [releases page](https://github.com/SebastianV75/twoup/releases).
+
+- **Linux.** Unpack the `.tar.gz` and run `./install.sh`. It adds the `twoup` command and a launcher entry. `./install.sh --uninstall` removes both.
+- **macOS.** Open the `.dmg` and drag the app to Applications. It isn't notarized, so the first time macOS blocks it: allow it in System Settings › Privacy & Security › Open Anyway. For the command that agents run:
+
+  ```sh
+  sudo mkdir -p /usr/local/bin
+  sudo ln -s "/Applications/Twoup.app/Contents/MacOS/twoup" /usr/local/bin/twoup
+  ```
+
+## Run it from source
 
 ```sh
 cargo run --release
@@ -33,22 +49,22 @@ It needs Rust 1.99.1, which `rustup` installs from `rust-toolchain.toml`. The fi
 The same program is the window and the command agents run:
 
 ```sh
-pr-storyboard add --repo harbor-web --pr 512 \
+twoup add --repo harbor-web --pr 512 \
   --title "Show the total on the pay button" \
   --ask "Show the final total before people pay." --agent "Claude Code" \
   --before http://localhost:3000/cart --after http://localhost:3001/cart \
   --metric "Page load,840,310,ms"
 
-pr-storyboard reply --repo harbor-web --pr 512 --wait 600
+twoup reply --repo harbor-web --pr 512 --wait 600
 ```
 
 - **Captures.** `--before` and `--after` take a PNG the agent made, an HTML file, or a page address. For the last two the app takes the screenshot itself with an installed Chromium-based browser and an empty profile, so a page behind a login needs a PNG.
 - **What changed.** The two captures are compared and the parts that differ get an outline. An agent can name them instead with `--mark X,Y,W,H,LABEL`. If the captures look the same, both the agent and you are told.
 - **Your answer.** `reply` prints `waiting`, `approved`, or `changes` followed by your requests, one per line (further lines of the same request are indented). Approving records your opinion for the agent; it does not merge anything on GitHub. Running `add` again sends a new revision and asks you again.
 
-`pr-storyboard guide` prints instructions to paste into `AGENTS.md` or `CLAUDE.md`, and `pr-storyboard help` lists every option. `cargo install --path .` puts the command on your `PATH`.
+`twoup guide` prints instructions to paste into `AGENTS.md` or `CLAUDE.md`, and `twoup help` lists every option. `cargo install --path .` puts the command on your `PATH`.
 
-Everything stays on this machine, in `~/.local/share/pr-storyboard/inbox` (or `PR_STORYBOARD_DIR`). Delete a PR's folder to remove it. The agent has to run on the same machine.
+Everything stays on this machine, in `~/.local/share/twoup/inbox` (or `TWOUP_DIR`). Delete a PR's folder to remove it. The agent has to run on the same machine.
 
 ## Design
 
@@ -76,6 +92,10 @@ More detail: [performance](docs/PERFORMANCE.md) with measurements and budgets, a
 
 `cargo test` drives the window without a display. In a debug build, `cargo run -- --scene sessions --snap out.png --size 1440x900 --theme light` saves a picture, and `--list-scenes` lists the scenes.
 
+GitHub Actions tests every pull request on Linux and macOS, and on `main` it also builds both downloads (`.github/workflows/ci.yml`). Changes that only touch documentation skip it. To release, raise `version` in `Cargo.toml` and `Cargo.lock` on `main`, then run `gh workflow run release.yml --ref main`: it publishes right away, with the files CI built from that commit. `scripts/package.sh` builds the download for the system you are on.
+
+The logo is two frames: before in outline, after raised and solid. It is always black, white or grey. `assets/icon/twoup.png` is exported from the SVG next to it with `rsvg-convert`, and the macOS icon is made from that PNG.
+
 Fonts are Inter and IBM Plex Mono, under the SIL Open Font License 1.1 (`assets/fonts/`). `index.html` is the earlier web prototype, kept for reference.
 
 ## Concept
@@ -91,7 +111,7 @@ A PR is **Ready** only when every request is met, nothing unrequested was added,
 
 ## Market gap
 
-Agents write more code than people can review. The tools either show the raw diff or add another bot that comments on lines. PR Storyboard is a decision screen instead: request vs result, blast radius, evidence and a one-click way back to the agent.
+Agents write more code than people can review. The tools either show the raw diff or add another bot that comments on lines. Twoup is a decision screen instead: request vs result, blast radius, evidence and a one-click way back to the agent.
 
 ### Signals on X
 
