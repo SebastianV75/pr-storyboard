@@ -721,7 +721,7 @@ fn a_revision_keeps_the_evidence_being_read_and_says_it_changed() {
 
 #[test]
 fn a_long_page_keeps_a_readable_width() {
-    let shots = |w, h| Capture::Shots(Box::leak(Box::new(data::Shots { before: None, after: (PathBuf::new(), [w, h]), marks: Vec::new() })));
+    let shots = |w, h| Capture::Shots(Box::leak(Box::new(data::Shots { before: None, after: (PathBuf::new(), [w, h]), marks: Vec::new(), published: false })));
     for (w, h, width) in [(1280, 800, 1024.0), (1280, 5000, 480.0), (390, 1600, 390.0)] {
         let c = shots(w, h);
         assert!((capture::tallest(c) / h as f32 * w as f32 - width).abs() < 1.0, "{w}x{h}");

@@ -46,7 +46,7 @@ Twoup is young. This is what to expect before you install it.
 | --- | --- |
 | **Works** | Agents send captures, marks and measurements. You approve or request changes, and they read your answer. Your open GitHub PRs, and the ones waiting for your review, are sorted into what needs you and what can wait, each with its reason and its next step. You merge your own and review the others from the window. |
 | **Samples only** | Findings, request against result and behavior timelines. Without GitHub, the app opens with seven sample PRs that show where it is going. |
-| **Not yet** | Asking for changes on your own PR reaches your agent, not GitHub. Captures are not published there either. |
+| **Not yet** | Asking for changes on your own PR reaches your agent, not GitHub. Captures can be read from there, not published. |
 
 ## Install
 
@@ -143,6 +143,8 @@ Install [GitHub CLI](https://cli.github.com) and sign in once with `gh auth logi
 - **What changed.** A PR you already looked at says what is new since then. One you are reading stays open while others come and go; it only leaves if it is closed on GitHub.
 - **Postpone.** `h` puts a PR off for a day, or until it has new commits. Press it again on that PR, under Waiting, to bring it back.
 - **Evidence.** What an agent sends with `twoup add` joins the PR with the same repository and number. `--repo` takes `owner/name`, or just `name` if only one listed repository is called that: when two are, it joins neither.
+- **Captures published on GitHub.** The artifacts an agent published on the PR, as with `gh pr-artifact publish`, show up under *Artifacts* without running anything else, and you don't need that extension to see them. Two captures are compared only when the page says which one is from before; any other is shown on its own. Each document says who published it and for which commit, and tells you if that isn't the current one. What was sent with `twoup add` comes first.
+- **What a page can do.** Nothing: Twoup takes its PNG, JPEG and WebP pictures and some of its words, never runs its scripts, and loads nothing from other servers. The rest is one *Open on GitHub* away. It reads up to 30 documents, 120 pictures and 160 MB per PR.
 - **When something is in the way.** Without `gh`, without a session or without network, the list says so and offers what helps: get it, copy the command to sign in, or try again. A check that fails is named in the first line of the PR, and *See why* opens its log.
 - **Offline.** What was read last is kept in the `github` folder of the inbox, readable only by you, so the window opens with it. It includes code from private repositories. Delete the folder to remove it.
 - **Limits.** It looks at most once a minute while you use the window, less and less often when nothing changes, and not at all while the window is hidden. A PR is only read again when something in it changed. It stops when a tenth of your hourly GitHub allowance is left.
@@ -154,11 +156,12 @@ Install [GitHub CLI](https://cli.github.com) and sign in once with `gh auth logi
 | --- | --- |
 | `j` / `k` | Next / previous PR |
 | `n` | Next finding, and the spot that shows it; without findings, the next part that changed |
+| `←` / `→` | Previous / next capture published on GitHub |
 | `b` | Flip between before and after |
 | `s` | Slider or side by side |
 | `+` / `-` / `0` | Zoom the captures in or out, or fit them again |
 | `Shift` + arrows | Move a zoomed capture (dragging and the wheel work too) |
-| `1` to `9` | Open or close a kind of evidence, in the order shown: interface, performance, behavior, code, checks, comments |
+| `1` to `9` | Open or close a kind of evidence, in the order shown: interface, performance, behavior, artifacts, code, checks, comments |
 | `r` | Request changes or ask for a fix, prefilled with what is wrong |
 | `Ctrl` + `Enter` (`⌘` + `Enter` on macOS) | Send the request |
 | `a` | Approve somebody else's PR on GitHub, or the evidence an agent sent |

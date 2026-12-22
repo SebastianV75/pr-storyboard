@@ -2,6 +2,10 @@
 
 What changed in each version of Twoup. The section of a version is also its release notes.
 
+## Unreleased
+
+- The captures published on a pull request in GitHub, as with `gh pr-artifact publish`, show up in Twoup on their own. They are compared only when the page says which one is from before, and each document says who published it and for which commit.
+
 ## 0.1.0
 
 The first version of Twoup: a native review inbox for pull requests written by coding agents.
