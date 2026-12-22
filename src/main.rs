@@ -1008,13 +1008,21 @@ impl App {
     /// background, and only the last ones on screen are kept.
     pub fn thumbs(&self, c: Capture) -> [Option<Image>; 2] {
         const KEPT: usize = 32;
+        /// 1.6 MB each. Only a page many times as tall as it is wide gets there, and it is read
+        /// smaller instead.
+        const PIXELS: f32 = 400_000.0;
         let scale = self.scale.get();
         let Capture::Shots(s) = c else { return [None, None] };
         if scale == 0.0 {
             return [None, None];
         }
         let w = evidence::thumb_width(c);
-        let load = |(path, [iw, ih]): &(PathBuf, [u32; 2])| self.images.file_resized(path, [w, w * *ih as f32 / (*iw).max(1) as f32], scale.clamp(1.0, 4.0), SurfaceFit::Fit);
+        let scale = scale.clamp(1.0, 4.0);
+        let load = |(path, [iw, ih]): &(PathBuf, [u32; 2])| {
+            let h = w * *ih as f32 / (*iw).max(1) as f32;
+            let less = (PIXELS / (w * h * scale * scale)).sqrt().min(1.0);
+            self.images.file_resized(path, [w * less, h * less], scale, SurfaceFit::Fit)
+        };
         let both = [s.before.as_ref().map(load), Some(load(&s.after))];
         let mut kept = self.thumbs.borrow_mut();
         kept.retain(|k| k[1].as_ref().map(Image::id) != both[1].as_ref().map(Image::id));
