@@ -27,7 +27,7 @@ const ENTER = { top: 0.85, split: 88 };
 const LENGTH = 0.5;
 /** On a narrow screen the first stage is in view from the start, so it goes on to `split` in these pixels. */
 const FIRST = { split: 30, scroll: 320 };
-/** The line leaves while the top of what follows the last section with a rest goes from the first to the second. */
+/** The line leaves while the top of Expect goes from the first to the second, in window heights. */
 const LEAVE = [0.92, 0.6];
 
 /** What the visitor moved fades as they scroll this many pixels. */
@@ -155,6 +155,8 @@ class Line {
   private slider: HTMLInputElement | null;
   private grip: HTMLElement | null;
   private shared = false;
+  /** What the line leaves before. */
+  private expect = document.querySelector("#expect");
   private track = new Track();
   /** The opening, while it runs. It is CSS: see styles/motion.css. */
   private opening: Animation[] = [];
@@ -303,6 +305,8 @@ class Line {
 
   /** One line for all of them, and its handle. */
   private drawShared(now: number, by: number, height: number, boxes: { host: DOMRect; stage: DOMRect }[], held?: number) {
+    const end = boxes.at(-1)!.host.bottom;
+    const leaving = this.expect?.getBoundingClientRect().top ?? end;
     const route = boxes.reduce((x, { host: { top } }, i) => {
       const rest = Number(this.sections[i].host.dataset.rest);
       // A section in view when the page opens starts from there, so the first rest is always seen.
@@ -330,14 +334,17 @@ class Line {
     this.handle.y = y + this.handle.shift * (1 - p) ** 3;
     if (p < 1 && this.handle.shift) moving = true;
 
-    const end = boxes.at(-1)!.host.bottom;
-    const gone = along(end / height, LEAVE);
+    // As with the rests, what is already higher when the page opens starts from there.
+    const from = Math.min(LEAVE[0] * height, leaving + scrollY);
+    const gone = along(leaving, [from, from - (LEAVE[0] - LEAVE[1]) * height]);
     const { style } = this.root;
+    // It stops where the last section with a rest does, so it never crosses what has none.
+    style.clipPath = end < height ? `inset(0 0 ${height - end}px)` : "";
     if (!this.isOpening()) moveTo(this.root, this.track.x);
     if (this.grip) this.grip.style.translate = `-50% calc(${this.handle.y}px - 50%)`;
     style.opacity = String(1 - gone);
     // Out of sight, it is out of the tab order too.
-    style.visibility = gone === 1 ? "hidden" : "";
+    style.visibility = gone === 1 || end <= 0 ? "hidden" : "";
     tell(this.slider, this.track.x);
     return moving;
   }

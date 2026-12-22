@@ -85,6 +85,9 @@ describe("the line", { concurrency: 4 }, () => {
 
   test("leaves before the sections without a rest", () =>
     visit({}, async (page) => {
+      // Halfway from 92% to 60% of the window.
+      await scrollTo(page, "#expect", 0.76);
+      near(await page.locator("[data-line-root]").evaluate((e) => Number(getComputedStyle(e).opacity)), 0.5, 0.05);
       await scrollTo(page, "#expect", 0.1);
       assert.ok(await page.locator("[data-line-root]").evaluate((e) => getComputedStyle(e).visibility === "hidden"));
       assert.equal(await sliders(page), 0);

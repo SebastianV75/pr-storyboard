@@ -103,11 +103,50 @@ describe("hero", { concurrency: 4 }, () => {
       await page.mouse.wheel(0, 30);
       await page.waitForTimeout(100);
       const taken = await at(page);
+      assert.ok(taken > 70, `it goes on from where it was, not from its rest: ${taken}`);
       await opened(page);
       near(await at(page), taken, 0.1);
       await scrollTo(page, 0);
       await opened(page);
       assert.ok((await at(page)) <= taken + 0.1, "it doesn't open again");
+    }));
+
+  const line = (page) =>
+    page.locator("[data-line-root]").evaluate((e) => ({
+      opacity: Number(getComputedStyle(e).opacity),
+      visible: getComputedStyle(e).visibility === "visible",
+      // How far up from the bottom of the window it ends.
+      short: parseFloat(e.style.clipPath.split(" ")[2] ?? "0"),
+    }));
+
+  for (const [width, height] of [
+    [1440, 900],
+    [1080, 1920],
+    [2560, 1440],
+  ])
+    test(`${width} x ${height}: the shared line is whole when the page opens`, () =>
+      visit({ viewport: { width, height } }, async (page) => {
+        await opened(page);
+        const { opacity, visible } = await line(page);
+        assert.deepEqual([opacity, visible], [1, true]);
+        assert.equal(await page.getByRole("slider").count(), 1);
+      }));
+
+  test("the shared line stays whole over the comparison, ends where it does, and comes back", () =>
+    visit({}, async (page) => {
+      await opened(page);
+      for (const y of [200, 400]) {
+        await scrollTo(page, y);
+        const end = await page.locator("#hero").evaluate((e) => e.getBoundingClientRect().bottom);
+        const { opacity, visible, short } = await line(page);
+        assert.deepEqual([opacity, visible], [1, true], `at ${y}`);
+        near(short, 900 - end, 1);
+      }
+      await scrollTo(page, 1200);
+      assert.equal((await line(page)).visible, false, "nothing is left of it under the hero");
+      await scrollTo(page, 0);
+      const { opacity, visible } = await line(page);
+      assert.deepEqual([opacity, visible], [1, true], "it comes back");
     }));
 
   test("a drag during the opening takes the line, and it stays there", () =>
