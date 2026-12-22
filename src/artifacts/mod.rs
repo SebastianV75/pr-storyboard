@@ -387,8 +387,18 @@ fn pair(kept: Vec<(Shot, Option<Kept>)>, cut: bool) -> Vec<Picture> {
         if cut && to == kept.len() {
             break;
         }
+        // Whatever else is said of the two has to be the same, or it is about two things.
+        let agree = |all: &[One], before: usize, after: usize| {
+            let rests = |i: usize| all[i].rests.iter().filter(|r| !r.is_empty()).collect::<HashSet<_>>();
+            let others = |i: usize| -> HashSet<String> { kept[i].0.names.iter().filter(|n| matches!(say(n), Say::Nothing)).map(|n| plain(n).to_lowercase()).collect() };
+            let (a, b) = (&kept[before].0.over, &kept[after].0.over);
+            // What is over the first can be about both. Over the second, it starts something else.
+            let over = a == b || if before < after { b.is_empty() } else { a.is_empty() };
+            let (x, y) = (others(before), others(after));
+            over && rests(before) == rests(after) && (x.is_empty() || y.is_empty() || x == y)
+        };
         let join = |all: &mut Vec<One>, before: usize, after: usize| {
-            if kept[before].1.is_some() && kept[after].1.is_some() {
+            if kept[before].1.is_some() && kept[after].1.is_some() && agree(all, before, after) {
                 all[after].with = Some(before);
                 all[before].gone = true;
             }
@@ -541,7 +551,7 @@ fn look(dir: &Path, gh: impl Fn() -> Option<Gh>, wanted: &Receiver<Want>, tell: 
     const NEVER: Duration = Duration::from_secs(86_400);
     let mut open: Option<(Pull, Found)> = None;
     // What could not be read, as it was then, and when. The list is read far more often than this.
-    let mut failed: HashMap<(String, u32), (String, u64, u64)> = HashMap::new();
+    let mut failed: HashMap<(String, u32), (String, u64, u64, Trouble)> = HashMap::new();
     let (mut wait, mut paused) = (NEVER, 0);
     loop {
         match wanted.recv_timeout(wait) {
@@ -556,21 +566,21 @@ fn look(dir: &Path, gh: impl Fn() -> Option<Gh>, wanted: &Receiver<Want>, tell: 
             }
             Ok(Want::Open(p)) => {
                 let at = folder(&p.file(dir));
+                let lately = failed.get(&(p.repo.clone(), p.number)).filter(|(head, updated, at, _)| (head, *updated) == (&p.head_sha, p.updated) && now().abs_diff(*at) <= AGAIN).map(|f| f.3.clone());
                 let was = match open.take() {
                     Some((was, f)) if was.same(&p) => f,
                     _ => {
                         let f = Found::load(&at, &p);
                         if let Some(f) = &f {
                             sweep(&at, f);
-                            if !tell(Told { pull: Box::new(p.clone()), found: Some(Gallery::new(f.clone(), &at)), trouble: None }) {
+                            if !tell(Told { pull: Box::new(p.clone()), found: Some(Gallery::new(f.clone(), &at)), trouble: lately.clone() }) {
                                 return;
                             }
                         }
                         f.unwrap_or_default()
                     }
                 };
-                let lately = failed.get(&(p.repo.clone(), p.number)).is_some_and(|(head, updated, at)| (head, *updated) == (&p.head_sha, p.updated) && now().abs_diff(*at) <= AGAIN);
-                wait = if was.old(&p) && !lately { REST } else { NEVER };
+                wait = if was.old(&p) && lately.is_none() { REST } else { NEVER };
                 open = Some((p, was));
                 continue;
             }
@@ -597,7 +607,7 @@ fn look(dir: &Path, gh: impl Fn() -> Option<Gh>, wanted: &Receiver<Want>, tell: 
         match &got {
             Err(Trouble::Limited(_) | Trouble::Missing | Trouble::SignedOut) => {}
             Err(e) if *e != Trouble::Offline || too_much(e, start.elapsed()) => {
-                failed.insert(name, (p.head_sha.clone(), p.updated, now()));
+                failed.insert(name, (p.head_sha.clone(), p.updated, now(), e.clone()));
             }
             _ => {
                 failed.remove(&name);

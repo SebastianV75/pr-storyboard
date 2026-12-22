@@ -23,6 +23,8 @@ pub struct Shot<'a> {
     pub data: Option<&'a str>,
     /// The words that name it, the closest first: its caption, its description, what is over it.
     pub names: Vec<String>,
+    /// Words over its side, that say what it is of.
+    pub over: String,
     /// The heading it is under, and which part of the page that is.
     pub heading: String,
     pub part: usize,
@@ -334,6 +336,9 @@ impl<'a> Reader<'a> {
         if one_of(name, &["video", "canvas", "object", "embed", "iframe"]) {
             // Something is seen there, and it isn't known what.
             self.picture("", None);
+        } else if !name.eq_ignore_ascii_case("body") && attr(attrs, "style").is_some_and(|s| s.contains("url(")) {
+            // A picture too, behind whatever is in it.
+            self.picture("", None);
         }
         if name.eq_ignore_ascii_case("img") {
             return self.picture(attr(attrs, "src").unwrap_or_default(), attr(attrs, "alt"));
@@ -363,7 +368,7 @@ impl<'a> Reader<'a> {
         }
         let (at, gone) = (self.page.shots.len(), data.is_none());
         let names = alt.map(|a| clean(&plain(start(a, LABEL * 8)), LABEL * 2)).filter(|a| !a.is_empty()).into_iter().collect();
-        self.page.shots.push(Shot { data, names, heading: self.heading.clone(), part: self.part, code: false });
+        self.page.shots.push(Shot { data, names, over: String::new(), heading: self.heading.clone(), part: self.part, code: false });
         // The words over it, in whatever it is wrapped in.
         for f in self.open.iter_mut().rev() {
             f.pictures = true;
@@ -371,6 +376,8 @@ impl<'a> Reader<'a> {
             let first = !f.bare && !f.vague && f.named.is_empty();
             // Nothing before the first one can be about another, so what is right over it is its name.
             if let Some(near) = f.text.lines().rev().map(|l| clean(l, usize::MAX)).find(|l| !l.is_empty()).filter(|l| first && matches!(say(l), Say::Side(..))) {
+                let over = said.strip_suffix(near.as_str()).unwrap_or(&said);
+                self.page.shots[at].over = clean(over, LABEL * 4);
                 said = near;
             }
             f.text.clear();
@@ -434,6 +441,10 @@ impl<'a> Reader<'a> {
         self.name(&mut f);
         let head = heads(f.name) && !said.is_empty() && matches!(say(&said), Say::Nothing | Say::Both);
         if let Some(caption) = f.caption.filter(|c| !c.is_empty()) {
+            if self.page.shots.len() == f.from && !matches!(say(&caption), Say::Nothing) {
+                // It names something that isn't a picture here, like a drawing.
+                self.picture("", None);
+            }
             for s in &mut self.page.shots[f.from..] {
                 s.names.insert(0, caption.clone());
             }
@@ -443,7 +454,8 @@ impl<'a> Reader<'a> {
             self.part += 1;
             // What is over it is about what was before, and it names all that follows, not a picture.
             for i in 0..self.open.len() {
-                if !self.open[i].text.is_empty() || self.open[i].pictures {
+                let f = &self.open[i];
+                if !f.text.is_empty() || !f.named.is_empty() || f.bare || f.vague {
                     let mut over = std::mem::take(&mut self.open[i]);
                     self.name(&mut over);
                     over.text.clear();
@@ -490,7 +502,7 @@ impl<'a> Reader<'a> {
             self.page.odd += data.is_none() as u32;
             if self.page.shots.len() < NAMED {
                 let names = key(&code[..at]).into_iter().collect();
-                self.page.shots.push(Shot { data, names, heading: String::new(), part: self.part, code: true });
+                self.page.shots.push(Shot { data, names, over: String::new(), heading: String::new(), part: self.part, code: true });
             } else {
                 self.page.cut = true;
             }
@@ -575,12 +587,26 @@ pub fn markdown(body: &str) -> String {
             let after = &rest[i + 2..];
             // A description this long is not one, and looking further would take forever on a hostile line.
             let near = start(after, LABEL * 8);
-            let Some(alt) = near.find("](") else {
+            let mut deep = 1;
+            let end = near.bytes().position(|b| {
+                deep += (b == b'[') as i32 - (b == b']') as i32;
+                deep == 0
+            });
+            let Some(alt) = end else {
                 out.push_str(&rest[..i + 2]);
                 rest = after;
                 continue;
             };
-            let src = &after[alt + 2..];
+            let Some(src) = after[alt + 1..].strip_prefix('(') else {
+                // Its address is somewhere else in the text. It isn't looked up, but it has its place.
+                out.push_str(&rest[..i]);
+                out.push_str(&format!("<img alt=\"{}\" src=\"#\">", safe(&near[..alt])));
+                rest = &after[alt + 1..];
+                if let Some(end) = start(rest, LABEL * 8).find(']').filter(|_| rest.starts_with('[')) {
+                    rest = &rest[end + 1..];
+                }
+                continue;
+            };
             let Some(end) = src.find(')') else { break };
             out.push_str(&rest[..i]);
             let link = src[..end].trim().trim_start_matches('<');

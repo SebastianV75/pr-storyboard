@@ -176,6 +176,34 @@ fn a_bare_side_doesnt_go_with_one_that_says_more() {
 }
 
 #[test]
+fn what_else_is_said_of_the_two_has_to_agree() {
+    let none = |name: &str, body: &str| {
+        let v = seen(name, body);
+        assert!(v.len() == 2 && v.iter().all(|p| !p.1), "{name}: {v:?}");
+    };
+    none("d-cards", "<section><p>Login</p><p>Before</p><img src='{0}'></section><section><p>Settings</p><p>After</p><img src='{1}'></section>");
+    none("d-second", "<section><p>Before</p><img src='{0}'></section><section><p>Settings</p><p>After</p><img src='{1}'></section>");
+    none("d-named", "<section><p>Login</p><p>Before: phone</p><img src='{0}'></section><section><p>Settings</p><p>After: phone</p><img src='{1}'></section>");
+    none("d-rests", "<figure><figcaption>Before: mobile</figcaption><img alt='Before: login' src='{0}'></figure><figure><figcaption>After: mobile</figcaption><img alt='After: settings' src='{1}'></figure>");
+    none("d-alts", "<figure><figcaption>Before</figcaption><img alt='Login' src='{0}'></figure><figure><figcaption>After</figcaption><img alt='Settings' src='{1}'></figure>");
+    is(&seen("d-same", "<figure><figcaption>Before</figcaption><img alt='Login' src='{0}'></figure><figure><figcaption>After</figcaption><img alt='Login' src='{1}'></figure>"), &[("Login", true)]);
+    is(&seen("d-cards-same", "<section><p>Login</p><p>Before</p><img src='{0}'></section><section><p>Login</p><p>After</p><img src='{1}'></section>"), &[("", true)]);
+}
+
+#[test]
+fn what_is_drawn_without_a_picture_has_its_place_too() {
+    let fig = |side: &str, what: &str| format!("<figure><figcaption>{side}</figcaption>{what}</figure>");
+    let img = |i: u8| format!("<img src='{{{i}}}'>");
+    let (svg, back) = ("<svg><path d=''/></svg>", "<div style=\"background-image:url('x.png')\"></div>");
+    let body = [fig("Before", &img(0)), fig("After", svg), fig("Before", back), fig("After", &img(1))].concat();
+    is(&seen("s-svg", &body), &[("Before", false), ("After", false)]);
+    let f = Fake::new("s-refs");
+    publish(&f, &[artifact(1, "generic", "", &format!("![Before]({})\n![After][b]\n![Before][c] and ![After]({})\n\n[b]: https://evil.example/a.png", src(1), src(2)))]);
+    let d = fetched(&f).unwrap().documents.remove(0);
+    assert_eq!((d.pictures.len(), d.pictures.iter().any(|p| p.before.is_some()), d.elsewhere), (2, false, 2));
+}
+
+#[test]
 fn a_table_doesnt_name_a_picture_with_its_lines() {
     let f = Fake::new("t-table");
     publish(&f, &[artifact(1, "generic", "", &format!("| ![]({}) | ![]({}) |", src(1), src(2)))]);
@@ -324,6 +352,7 @@ fn a_page_made_to_be_slow_is_not() {
         html(&body);
         html(&page::markdown(&body));
     }
+    html(&("<i>".repeat(198) + "<img src=x>" + &"<h1>x</h1>".repeat(200_000)));
     let deep = "<div>".repeat(40_000) + &"<img src='data:image/png;base64,AAAA'>".repeat(20_000) + &"</div>".repeat(40_000);
     html(&deep);
     // Far more than it takes, and far less than going over it again for each piece.
@@ -400,6 +429,21 @@ fn what_was_read_is_kept_and_not_asked_for_again() {
     let again = told(&f, &p);
     assert!(again.len() == 1 && again[0].trouble.is_none() && again[0].found.as_ref().unwrap().all.len() == 1);
     assert_eq!(asked(), 1);
+    // One that failed a moment ago still says so when it is opened from disk again.
+    f.set("mode", "");
+    f.set("artifacts-1.json", "[{");
+    let (bin, other) = (f.0.join("gh"), f.inbox().pulls.remove(1));
+    let line = watch(&f.0, move || Some(Gh::at(bin.clone())), std::sync::Arc::new(|| {}));
+    let newer = Pull { updated: p.updated + 1, ..p.clone() };
+    line.want.send(Want::Open(newer.clone())).unwrap();
+    let hear = || line.told.recv_timeout(Duration::from_secs(8)).unwrap();
+    assert!(hear().trouble.is_none() && hear().trouble.is_some());
+    line.want.send(Want::Open(other)).unwrap();
+    hear();
+    line.want.send(Want::Open(newer)).unwrap();
+    let back = hear();
+    assert!(back.found.is_some() && back.trouble.is_some());
+    f.set("mode", "offline");
     // A push asks again. If it fails, what there was stays.
     let pushed = Pull { head_sha: "2222222222222222222222222222222222222222".into(), ..p.clone() };
     let after = told(&f, &pushed);
