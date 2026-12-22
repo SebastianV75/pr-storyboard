@@ -983,6 +983,10 @@ impl App {
         self.github.inbox = Some(now);
         self.age_due = 0;
         self.settle_selection();
+        if self.github.trying_pull.is_some_and(|at| self.on_github(at).is_none()) {
+            // It is gone, so nothing about it will come.
+            self.github.trying_pull = None;
+        }
         self.want();
         if read.1 && read.0 != self.sel && !first && read.0 >= PRS.len() {
             self.news = Some(format!("#{} left your GitHub list", self.prs[read.0].id));
