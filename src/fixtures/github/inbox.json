@@ -1,0 +1,110 @@
+{
+ "data": {
+  "viewer": {
+   "login": "SebastianV75"
+  },
+  "mine": {
+   "issueCount": 2,
+   "nodes": [
+    {
+     "number": 4,
+     "title": "feat: polish the review flow and add capture zoom",
+     "bodyText": "What changes\nDecisions\n\nStray letters no longer approve or merge while a request is being written. Clicking the evidence took the focus off the note, and the next a or m decided the PR.\nHolding m, or ",
+     "url": "https://github.com/SebastianV75/twoup/pull/4",
+     "isDraft": false,
+     "createdAt": "2026-12-22T02:55:33Z",
+     "headRefOid": "8abb6d5e8866b2bf7c26886b873765e17d4b16c0",
+     "additions": 1473,
+     "deletions": 170,
+     "changedFiles": 2,
+     "mergeable": "MERGEABLE",
+     "reviewDecision": null,
+     "author": {
+      "login": "SebastianV75"
+     },
+     "repository": {
+      "nameWithOwner": "SebastianV75/twoup"
+     },
+     "commits": {
+      "nodes": [
+       {
+        "commit": {
+         "statusCheckRollup": {
+          "state": "SUCCESS"
+         }
+        }
+       }
+      ]
+     }
+    },
+    {
+     "number": 6,
+     "title": "feat: finish the accessibility audit and lower peak memory at launch",
+     "bodyText": "What changes\nAccessibility (findings 7, 8, 10 and 11 of docs/ACCESSIBILITY.md)\n\nThe chart, both timelines and the captures are figures described in words. Their drawings are hidden from assistive tech",
+     "url": "https://github.com/SebastianV75/twoup/pull/6",
+     "isDraft": false,
+     "createdAt": "2026-12-22T03:17:32Z",
+     "headRefOid": "04affb80f5c5289459b1b1712a416419f8061001",
+     "additions": 458,
+     "deletions": 63,
+     "changedFiles": 7,
+     "mergeable": "MERGEABLE",
+     "reviewDecision": null,
+     "author": {
+      "login": "SebastianV75"
+     },
+     "repository": {
+      "nameWithOwner": "SebastianV75/twoup"
+     },
+     "commits": {
+      "nodes": [
+       {
+        "commit": {
+         "statusCheckRollup": {
+          "state": "PENDING"
+         }
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "asked": {
+   "issueCount": 1,
+   "nodes": [
+    {
+     "number": 7,
+     "title": "Bigger pay button",
+     "bodyText": "Makes the pay button easier to hit on phones.",
+     "url": "https://github.com/acme/shop/pull/7",
+     "isDraft": false,
+     "createdAt": "2026-12-22T02:55:33Z",
+     "headRefOid": "0000000000000000000000000000000000000007",
+     "additions": 6,
+     "deletions": 2,
+     "changedFiles": 2,
+     "mergeable": "MERGEABLE",
+     "reviewDecision": "REVIEW_REQUIRED",
+     "author": {
+      "login": "octocat"
+     },
+     "repository": {
+      "nameWithOwner": "acme/shop"
+     },
+     "commits": {
+      "nodes": [
+       {
+        "commit": {
+         "statusCheckRollup": {
+          "state": "FAILURE"
+         }
+        }
+       }
+      ]
+     }
+    }
+   ]
+  }
+ }
+}

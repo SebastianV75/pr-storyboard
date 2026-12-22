@@ -1,0 +1,859 @@
+//! Reads pull requests from GitHub through the `gh` command, which holds the login: Twoup never
+//! sees a token. Nothing here writes to GitHub: one GraphQL query for the list, and GET requests
+//! for the pull request that is open.
+//!
+//! What was read is kept next to the inbox, so the window opens with it and works without network.
+
+use crate::data::{Evidence, Pr};
+use crate::inbox::{keep, now, read};
+use rune::Waker;
+use rune_kit::diff::{FileDiff, FileStatus, parse};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashSet;
+use std::ffi::OsString;
+use std::io::{ErrorKind, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::time::{Duration, Instant};
+use std::{env, fs, thread};
+
+/// Apps opened from Finder or a launcher don't get the shell's `PATH`.
+const PLACES: &[&str] = &["/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/opt/local/bin/gh", "/home/linuxbrew/.linuxbrew/bin/gh", "/usr/bin/gh"];
+const LIMIT: Duration = Duration::from_secs(30);
+/// Seconds between two looks at GitHub: the least, and the most when nothing changes.
+const SOON: u64 = 60;
+const LATE: u64 = 300;
+/// Going down the list with `j` asks only for the one it stops at.
+const REST: Duration = Duration::from_millis(250);
+/// The description is cut here, in characters, so the evidence stays in the window.
+const LONG: usize = 320;
+
+/// The list: your open pull requests, and the ones waiting for your review.
+const QUERY: &str = "\
+query {
+  viewer { login }
+  mine: search(type: ISSUE, first: 50, query: \"is:pr is:open archived:false author:@me sort:updated-desc\") { ...found }
+  asked: search(type: ISSUE, first: 50, query: \"is:pr is:open archived:false review-requested:@me sort:updated-desc\") { ...found }
+}
+fragment found on SearchResultItemConnection {
+  issueCount
+  nodes {
+    ... on PullRequest {
+      number title bodyText url isDraft createdAt headRefOid additions deletions changedFiles mergeable reviewDecision
+      author { login }
+      repository { nameWithOwner }
+      commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+    }
+  }
+}";
+
+/// Why GitHub could not be read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Trouble {
+    Missing,
+    SignedOut,
+    Offline,
+    /// The hourly allowance is nearly used. The rest is left for other tools until then.
+    Limited(u64),
+    Other(String),
+}
+
+impl Trouble {
+    pub fn say(&self) -> String {
+        match self {
+            Trouble::Missing => "Install GitHub CLI (gh) to see your pull requests".into(),
+            Trouble::SignedOut => "Run gh auth login to see your pull requests".into(),
+            Trouble::Offline => "Can't reach GitHub".into(),
+            Trouble::Limited(until) => format!("GitHub's hourly limit is close. Trying again in {} min", until.saturating_sub(now()).div_ceil(60).max(1)),
+            Trouble::Other(why) => format!("GitHub: {why}"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Ci {
+    /// The repository has no checks for this commit.
+    None,
+    Running,
+    Pass,
+    Fail,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Fits {
+    Yes,
+    Conflicts,
+    /// GitHub works it out after each push.
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Review {
+    /// Nobody has to review it, or nobody has yet.
+    None,
+    Needed,
+    Changes,
+    Approved,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pull {
+    /// `owner/name`.
+    pub repo: String,
+    pub number: u32,
+    /// The commit all of this is about.
+    pub head_sha: String,
+    pub title: String,
+    pub body: String,
+    pub author: String,
+    /// Yours. GitHub doesn't let you approve these.
+    pub mine: bool,
+    pub draft: bool,
+    pub url: String,
+    /// Seconds since 1970.
+    pub opened: u64,
+    pub additions: u32,
+    pub deletions: u32,
+    pub files: u32,
+    pub ci: Ci,
+    pub fits: Fits,
+    pub review: Review,
+}
+
+impl Pull {
+    pub fn same(&self, o: &Pull) -> bool {
+        (self.number, &self.repo) == (o.number, &o.repo)
+    }
+
+    /// Whether an agent's story is about this one. Agents may leave the owner out.
+    pub fn named(&self, repo: &str, number: u32) -> bool {
+        let short = self.repo.rsplit('/').next().unwrap_or_default();
+        self.number == number && (repo.eq_ignore_ascii_case(&self.repo) || repo.eq_ignore_ascii_case(short))
+    }
+
+    /// Everything GitHub knows about says it can be merged.
+    pub fn green(&self) -> bool {
+        !self.draft && self.ci == Ci::Pass && self.fits == Fits::Yes && matches!(self.review, Review::None | Review::Approved)
+    }
+
+    /// What is known about it, the most pressing first.
+    pub fn facts(&self) -> Vec<&'static str> {
+        let mut v = Vec::new();
+        if self.draft {
+            v.push("Draft");
+        }
+        v.push(match self.ci {
+            Ci::None => "No checks",
+            Ci::Running => "Checks are running",
+            Ci::Pass => "Checks pass",
+            Ci::Fail => "Checks fail",
+        });
+        if self.fits == Fits::Conflicts {
+            v.push("Has conflicts");
+        }
+        match self.review {
+            Review::Changes => v.push("Changes requested"),
+            Review::Needed if self.mine => v.push("Needs a review"),
+            _ => {}
+        }
+        v
+    }
+
+    /// Adds what GitHub knows to a PR an agent sent, or to a [`Pull::blank`] one.
+    pub fn dress(&self, mut p: Pr) -> Pr {
+        let g: &'static Pull = Box::leak(Box::new(self.clone()));
+        (p.repo, p.title, p.github) = (&g.repo, &g.title, Some(g));
+        p.evidence = [p.evidence, &[Evidence::Code]].concat().leak();
+        p
+    }
+
+    /// A PR no agent has sent evidence for.
+    pub fn blank(&self) -> Pr {
+        Pr {
+            id: self.number,
+            repo: "",
+            agent: self.author.clone().leak(),
+            age: "",
+            added: Some(self.opened),
+            title: "",
+            prompt: &[],
+            findings: &[],
+            results: &[],
+            checks: &[],
+            undo: "",
+            evidence: &[],
+            code: &[],
+            notes: &[],
+            nitpicks: 0,
+            working_on: None,
+            note: None,
+            github: None,
+        }
+    }
+
+    /// `repos/owner/name`, if it is one. It goes into an address, so nothing else may.
+    fn api(&self) -> Option<String> {
+        let fine = |s: &str| !s.is_empty() && !s.starts_with('.') && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+        let (owner, name) = self.repo.split_once('/')?;
+        let sha = !self.head_sha.is_empty() && self.head_sha.chars().all(|c| c.is_ascii_hexdigit());
+        (fine(owner) && fine(name) && sha).then(|| format!("repos/{owner}/{name}"))
+    }
+
+    fn file(&self, dir: &Path) -> PathBuf {
+        let safe: String = self.repo.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
+        dir.join(format!("{safe}-{}.json", self.number))
+    }
+}
+
+/// The list as it was read last.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Inbox {
+    pub login: String,
+    /// When it was read, in seconds since 1970.
+    pub read: u64,
+    pub pulls: Vec<Pull>,
+    /// How many more there are on GitHub.
+    pub more: u32,
+    /// What GitHub refused to list, in its words.
+    pub refused: Option<String>,
+}
+
+pub struct Check {
+    pub name: String,
+    /// Nothing while it runs.
+    pub passed: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Note {
+    pub who: String,
+    pub said: String,
+    /// The file it is about, if it is about one.
+    pub place: String,
+    at: u64,
+}
+
+/// What only the open PR needs.
+pub struct Detail {
+    /// The commit `files` is about.
+    pub head: String,
+    pub files: Vec<FileDiff>,
+    pub checks: Vec<Check>,
+    /// Newest first.
+    pub notes: Vec<Note>,
+}
+
+pub enum News {
+    Inbox(Inbox),
+    /// The list could not be read.
+    Trouble(Trouble),
+    /// The open PR: what is new about it, and what could not be read.
+    Pull { pull: Box<Pull>, detail: Option<Detail>, trouble: Option<Trouble> },
+}
+
+/// An answer to one request.
+#[derive(Debug, Default)]
+struct Answer {
+    status: u16,
+    etag: Option<String>,
+    body: String,
+    /// `gh` must not be used again before this, in seconds since 1970.
+    until: Option<u64>,
+}
+
+pub struct Gh {
+    bin: PathBuf,
+}
+
+/// `TWOUP_GH` names the command to use, or turns GitHub off with `off`.
+pub fn off() -> bool {
+    env::var_os("TWOUP_GH").is_some_and(|v| v == "off")
+}
+
+pub fn find() -> Option<Gh> {
+    if let Some(bin) = env::var_os("TWOUP_GH").filter(|v| !v.is_empty()) {
+        return Some(Gh { bin: bin.into() });
+    }
+    find_in(env::var_os("PATH"), PLACES)
+}
+
+pub fn find_in(path: Option<OsString>, places: &[&str]) -> Option<Gh> {
+    let on_path = path.iter().flat_map(env::split_paths).filter(|d| d.is_absolute()).map(|d| d.join("gh"));
+    on_path.chain(places.iter().map(PathBuf::from)).find(|p| p.is_file()).map(|bin| Gh { bin })
+}
+
+impl Gh {
+    #[cfg(test)]
+    pub fn at(bin: PathBuf) -> Gh {
+        Gh { bin }
+    }
+
+    /// Runs `gh api`, the only thing it is ever used for.
+    fn api(&self, args: &[&str]) -> Result<Answer, Trouble> {
+        let mut child = Command::new(&self.bin)
+            .args(["api", "--include", "--hostname", "github.com"])
+            .args(args)
+            .env("GH_PROMPT_DISABLED", "1")
+            .env("GH_NO_UPDATE_NOTIFIER", "1")
+            .env("NO_COLOR", "1")
+            .env_remove("GH_DEBUG")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| if e.kind() == ErrorKind::NotFound { Trouble::Missing } else { Trouble::Other(format!("gh did not start: {e}")) })?;
+        // Read while it runs: a long answer fills the pipe and it would wait forever.
+        let drain = |from: Option<Box<dyn Read + Send>>| {
+            thread::spawn(move || {
+                let mut v = Vec::new();
+                from.map(|mut f| f.read_to_end(&mut v));
+                String::from_utf8_lossy(&v).into_owned()
+            })
+        };
+        let out = drain(child.stdout.take().map(|o| Box::new(o) as _));
+        let err = drain(child.stderr.take().map(|o| Box::new(o) as _));
+        let start = Instant::now();
+        let code = loop {
+            match child.try_wait() {
+                Ok(Some(s)) => break s.code(),
+                Ok(None) if start.elapsed() < LIMIT => thread::sleep(Duration::from_millis(10)),
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(Trouble::Offline);
+                }
+            }
+        };
+        judge(code, &out.join().unwrap_or_default(), &err.join().unwrap_or_default())
+    }
+
+    /// `None` when it is still what `etag` names, which costs nothing of the allowance.
+    fn get<T: DeserializeOwned>(&self, path: &str, etag: Option<&str>) -> Result<(Option<Page<T>>, Option<u64>), Trouble> {
+        let known = etag.map(|e| format!("If-None-Match: {e}"));
+        let mut args = vec!["--method", "GET", path];
+        if let Some(h) = &known {
+            args.extend(["--header", h]);
+        }
+        let a = self.api(&args)?;
+        if a.status == 304 {
+            return Ok((None, a.until));
+        }
+        let body = serde_json::from_str(&a.body).map_err(|_| Trouble::Other("the answer could not be read".into()))?;
+        Ok((Some(Page { etag: a.etag, body }), a.until))
+    }
+
+    /// The list, and until when to leave GitHub alone.
+    pub fn inbox(&self) -> Result<(Inbox, Option<u64>), Trouble> {
+        let a = self.api(&["graphql", "--raw-field", &format!("query={QUERY}")])?;
+        Ok((listed(&a.body)?, a.until))
+    }
+}
+
+/// What came of running `gh`, from its exit code and what it printed.
+fn judge(code: Option<i32>, out: &str, err: &str) -> Result<Answer, Trouble> {
+    let Some(a) = answer(out) else {
+        let said = err.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("gh gave no answer");
+        let low = err.to_lowercase();
+        return Err(if code == Some(4) || low.contains("gh auth login") {
+            Trouble::SignedOut
+        } else if ["dial tcp", "lookup", "connect", "timeout", "tls", "network", "eof"].iter().any(|w| low.contains(w)) {
+            Trouble::Offline
+        } else {
+            Trouble::Other(short(said, 120))
+        });
+    };
+    let said = || {
+        let v: Value = serde_json::from_str(&a.body).unwrap_or_default();
+        short(v["message"].as_str().unwrap_or("no reason given"), 120)
+    };
+    match a.status {
+        200..300 | 304 => Ok(a),
+        401 => Err(Trouble::SignedOut),
+        403 | 429 if a.until.is_some() || said().to_lowercase().contains("rate limit") => Err(Trouble::Limited(a.until.unwrap_or(now() + SOON))),
+        500.. => Err(Trouble::Other(format!("it is having problems ({})", a.status))),
+        s => Err(Trouble::Other(format!("{} ({s})", said()))),
+    }
+}
+
+/// The status, headers and body `gh api --include` prints.
+fn answer(out: &str) -> Option<Answer> {
+    let mut a = Answer { status: out.strip_prefix("HTTP/")?.split_whitespace().nth(1)?.parse().ok()?, ..Answer::default() };
+    let (mut left, mut most, mut reset) = (None, None, None);
+    let mut rest = out;
+    while let Some((line, more)) = rest.split_once('\n') {
+        rest = more;
+        let line = line.trim_end();
+        if line.is_empty() {
+            break;
+        }
+        let Some((name, v)) = line.split_once(": ") else { continue };
+        match name.to_ascii_lowercase().as_str() {
+            "etag" => a.etag = Some(v.to_owned()),
+            "x-ratelimit-remaining" => left = v.parse::<u64>().ok(),
+            "x-ratelimit-limit" => most = v.parse::<u64>().ok(),
+            "x-ratelimit-reset" => reset = v.parse::<u64>().ok(),
+            "retry-after" => a.until = v.parse::<u64>().ok().map(|s| now() + s),
+            _ => {}
+        }
+    }
+    a.body = rest.to_owned();
+    if let (Some(left), Some(most), Some(reset)) = (left, most, reset)
+        && left * 10 <= most
+    {
+        // The last tenth is for the person and their agents.
+        a.until = a.until.max(Some(reset));
+    }
+    Some(a)
+}
+
+fn listed(body: &str) -> Result<Inbox, Trouble> {
+    let v: Value = serde_json::from_str(body).map_err(|_| Trouble::Other("the answer could not be read".into()))?;
+    let error = v["errors"].get(0);
+    let Some(login) = v["data"]["viewer"]["login"].as_str() else {
+        return Err(match error {
+            Some(e) if e["type"] == "RATE_LIMITED" => Trouble::Limited(now() + LATE),
+            e => Trouble::Other(short(e.and_then(|e| e["message"].as_str()).unwrap_or("the answer had no pull requests"), 120)),
+        });
+    };
+    let mut i = Inbox { login: login.into(), read: now(), refused: error.map(|e| short(e["message"].as_str().unwrap_or("something was left out"), 120)), ..Inbox::default() };
+    for part in ["mine", "asked"] {
+        let Some(nodes) = v["data"][part]["nodes"].as_array() else {
+            // Taking this for an empty list would make every PR in it disappear.
+            return Err(Trouble::Other(i.refused.unwrap_or("the list came back incomplete".into())));
+        };
+        i.more += (v["data"][part]["issueCount"].as_u64().unwrap_or(0) as u32).saturating_sub(nodes.len() as u32);
+        for p in nodes.iter().filter_map(|n| pull(n, login)) {
+            if !i.pulls.iter().any(|o| o.same(&p)) {
+                i.pulls.push(p);
+            }
+        }
+    }
+    Ok(i)
+}
+
+fn pull(v: &Value, login: &str) -> Option<Pull> {
+    let text = |k: &str| v[k].as_str().unwrap_or_default().to_owned();
+    let count = |k: &str| v[k].as_u64().unwrap_or(0) as u32;
+    // A deleted account has no name.
+    let author = v["author"]["login"].as_str().unwrap_or("ghost");
+    Some(Pull {
+        repo: v["repository"]["nameWithOwner"].as_str()?.into(),
+        number: v["number"].as_u64()?.try_into().ok()?,
+        head_sha: v["headRefOid"].as_str()?.into(),
+        title: text("title"),
+        // Templates and tables leave mostly empty lines.
+        body: short(&text("bodyText").split_whitespace().collect::<Vec<_>>().join(" "), LONG),
+        author: author.into(),
+        mine: author == login,
+        draft: v["isDraft"].as_bool().unwrap_or(false),
+        url: text("url"),
+        opened: v["createdAt"].as_str().and_then(seconds).unwrap_or_else(now),
+        additions: count("additions"),
+        deletions: count("deletions"),
+        files: count("changedFiles"),
+        ci: match v["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"].as_str() {
+            None => Ci::None,
+            Some("SUCCESS") => Ci::Pass,
+            Some("FAILURE" | "ERROR") => Ci::Fail,
+            Some(_) => Ci::Running,
+        },
+        fits: match v["mergeable"].as_str() {
+            Some("MERGEABLE") => Fits::Yes,
+            Some("CONFLICTING") => Fits::Conflicts,
+            _ => Fits::Unknown,
+        },
+        review: match v["reviewDecision"].as_str() {
+            Some("APPROVED") => Review::Approved,
+            Some("CHANGES_REQUESTED") => Review::Changes,
+            Some("REVIEW_REQUIRED") => Review::Needed,
+            _ => Review::None,
+        },
+    })
+}
+
+fn short(s: &str, most: usize) -> String {
+    let s = s.trim();
+    match s.char_indices().nth(most) {
+        Some((at, _)) => format!("{}…", s[..at].trim_end()),
+        None => s.into(),
+    }
+}
+
+/// `2026-12-22T04:09:35Z` in seconds since 1970.
+fn seconds(s: &str) -> Option<u64> {
+    let n = |r: std::ops::Range<usize>| s.get(r)?.parse::<u64>().ok();
+    let (y, m, d) = (n(0..4)?, n(5..7)?, n(8..10)?);
+    if y < 1970 || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    // Years that start in March, so a leap day comes last.
+    let (y, m) = if m > 2 { (y, m - 3) } else { (y - 1, m + 9) };
+    let days = y * 365 + y / 4 - y / 100 + y / 400 + (m * 153 + 2) / 5 + d - 1;
+    Some((days - 719_468) * 86_400 + n(11..13)? * 3600 + n(14..16)? * 60 + n(17..19)?)
+}
+
+/// One answer, and the tag that asks whether it is still the same.
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct Page<T> {
+    etag: Option<String>,
+    body: T,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct RawFile {
+    filename: String,
+    #[serde(default)]
+    previous_filename: Option<String>,
+    status: String,
+    /// Missing for binary and very large files.
+    #[serde(default)]
+    patch: Option<String>,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct RawRuns {
+    check_runs: Vec<RawRun>,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct RawRun {
+    name: String,
+    conclusion: Option<String>,
+}
+
+/// Results reported the older way, by services outside GitHub Actions.
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct RawStatuses {
+    statuses: Vec<RawStatus>,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct RawStatus {
+    context: String,
+    state: String,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct RawUser {
+    login: String,
+}
+
+/// A review, a comment on a line, or a comment on the PR.
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct RawNote {
+    user: Option<RawUser>,
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    submitted_at: Option<String>,
+}
+
+/// Everything read about one PR, as it is kept on disk.
+#[derive(Default, Serialize, Deserialize)]
+struct Kept {
+    repo: String,
+    number: u32,
+    /// The commit `files` is about, and the one the checks are.
+    head: String,
+    checked: String,
+    files: Page<Vec<RawFile>>,
+    runs: Page<RawRuns>,
+    statuses: Page<RawStatuses>,
+    reviews: Page<Vec<RawNote>>,
+    lines: Page<Vec<RawNote>>,
+    comments: Page<Vec<RawNote>>,
+}
+
+impl Kept {
+    fn load(dir: &Path, p: &Pull) -> Option<Kept> {
+        read(&p.file(dir)).filter(|k: &Kept| (k.number, &k.repo) == (p.number, &p.repo))
+    }
+
+    /// Asks for what changed. Returns whether anything did, until when to stop, and what failed.
+    fn refresh(&mut self, gh: &Gh, p: &Pull) -> (bool, Option<u64>, Option<Trouble>) {
+        let Some(at) = p.api() else { return (false, None, Some(Trouble::Other("unexpected repository name".into()))) };
+        (self.repo, self.number) = (p.repo.clone(), p.number);
+        let mut changed = false;
+        if self.checked != p.head_sha {
+            self.checked.clone_from(&p.head_sha);
+            (self.runs, self.statuses) = (Page::default(), Page::default());
+            changed = true;
+        }
+        let (n, sha) = (p.number, &p.head_sha);
+        let (mut until, mut trouble) = (None, None);
+        let (files, rest) = thread::scope(|s| {
+            macro_rules! ask {
+                ($page:ident, $path:expr) => {{
+                    let page = &mut self.$page;
+                    let path = $path;
+                    s.spawn(move || {
+                        gh.get(&path, page.etag.as_deref()).map(|(new, until)| {
+                            let changed = new.is_some();
+                            if let Some(new) = new {
+                                *page = new;
+                            }
+                            (changed, until)
+                        })
+                    })
+                }};
+            }
+            let files = ask!(files, format!("{at}/pulls/{n}/files?per_page=100"));
+            let rest = [
+                ask!(runs, format!("{at}/commits/{sha}/check-runs?per_page=100")),
+                ask!(statuses, format!("{at}/commits/{sha}/status?per_page=100")),
+                ask!(reviews, format!("{at}/pulls/{n}/reviews?per_page=100")),
+                ask!(lines, format!("{at}/pulls/{n}/comments?per_page=100&sort=created&direction=desc")),
+                ask!(comments, format!("{at}/issues/{n}/comments?per_page=100")),
+            ];
+            let done = |h: thread::ScopedJoinHandle<_>| h.join().unwrap_or(Err(Trouble::Other("the request failed".into())));
+            (done(files), rest.map(done))
+        });
+        if files.is_ok() && self.head != p.head_sha {
+            self.head.clone_from(&p.head_sha);
+            changed = true;
+        }
+        for r in [files].into_iter().chain(rest) {
+            match r {
+                Ok((c, u)) => {
+                    changed |= c;
+                    until = until.max(u);
+                }
+                Err(e) => {
+                    if let Trouble::Limited(u) = e {
+                        until = until.max(Some(u));
+                    }
+                    trouble = trouble.or(Some(e));
+                }
+            }
+        }
+        (changed, until, trouble)
+    }
+
+    fn detail(&self) -> Detail {
+        let mut checks: Vec<Check> = self
+            .runs
+            .body
+            .check_runs
+            .iter()
+            .map(|r| Check { name: r.name.clone(), passed: r.conclusion.as_deref().map(|c| matches!(c, "success" | "neutral" | "skipped")) })
+            .collect();
+        checks.extend(self.statuses.body.statuses.iter().map(|s| Check { name: s.context.clone(), passed: (s.state != "pending").then_some(s.state == "success") }));
+        let mut notes: Vec<Note> = [&self.reviews, &self.lines, &self.comments].iter().flat_map(|p| &p.body).filter_map(note).collect();
+        notes.sort_by_key(|n| std::cmp::Reverse(n.at));
+        Detail { head: self.head.clone(), files: self.files.body.iter().map(file).collect(), checks, notes }
+    }
+}
+
+fn note(r: &RawNote) -> Option<Note> {
+    let did = match r.state.as_deref() {
+        Some("APPROVED") => "Approved",
+        Some("CHANGES_REQUESTED") => "Requested changes",
+        _ => "",
+    };
+    let line = first_line(r.body.as_deref().unwrap_or_default());
+    let said = match (did, line.as_str()) {
+        ("", "") => return None,
+        (did, "") => did.into(),
+        ("", line) => line.into(),
+        (did, line) => format!("{did}: {line}"),
+    };
+    Some(Note {
+        who: r.user.as_ref().map_or("ghost", |u| u.login.trim_end_matches("[bot]")).into(),
+        said,
+        place: r.path.clone().unwrap_or_default(),
+        at: r.submitted_at.as_deref().or(r.created_at.as_deref()).and_then(seconds).unwrap_or(0),
+    })
+}
+
+/// The first line with words in it. Bots start with comments nobody sees and with callouts and boxes to tick.
+fn first_line(body: &str) -> String {
+    let mut rest = body;
+    let mut seen = String::new();
+    while let Some((before, hidden)) = rest.split_once("<!--") {
+        seen.push_str(before);
+        rest = hidden.split_once("-->").map_or("", |(_, after)| after);
+    }
+    seen.push_str(rest);
+    let bare = |l: &str| l.trim_start_matches(|c: char| c.is_whitespace() || "#>*-_".contains(c)).trim_end_matches(|c: char| c.is_whitespace() || "*_".contains(c)).to_owned();
+    let line = seen.lines().map(bare).find(|l| l.chars().any(char::is_alphanumeric) && !["[!", "[ ]", "[x]", "<"].iter().any(|s| l.starts_with(s)));
+    short(&line.unwrap_or_default().replace("**", ""), 200)
+}
+
+fn file(r: &RawFile) -> FileDiff {
+    // The names are set after, so one that looks like part of a patch can't be taken for one.
+    let text = format!("diff --git a/x b/x\n--- a/x\n+++ b/x\n{}", r.patch.as_deref().unwrap_or_default());
+    let mut f = parse(&text).into_iter().next().unwrap_or_else(|| FileDiff::from_texts("", "", ""));
+    f.status = match r.status.as_str() {
+        "added" => FileStatus::Added,
+        "removed" => FileStatus::Deleted,
+        "renamed" => FileStatus::Renamed,
+        "copied" => FileStatus::Copied,
+        _ => FileStatus::Modified,
+    };
+    let old = r.previous_filename.as_ref().unwrap_or(&r.filename);
+    f.old_path = (f.status != FileStatus::Added).then(|| old.clone());
+    f.new_path = (f.status != FileStatus::Deleted).then(|| r.filename.clone());
+    f
+}
+
+/// Seconds to wait before looking again, after this many looks that found nothing new.
+fn pace(quiet: u32) -> u64 {
+    (SOON << quiet.min(3)).min(LATE)
+}
+
+/// Keeps to itself what it holds: private code ends up here.
+fn private(dir: &Path) {
+    let _ = fs::create_dir_all(dir);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+    }
+}
+
+/// Reads GitHub in the background: the list by itself, and the PRs sent through what it returns.
+/// `wake` is called whenever there is news.
+pub fn watch(root: &Path, gh: impl Fn() -> Option<Gh> + Clone + Send + 'static, wake: Waker) -> (Sender<Pull>, Receiver<News>) {
+    let dir = root.join("github");
+    let (news, inbox) = channel();
+    let (want, wanted) = channel();
+    let tell = move |n| {
+        let sent = news.send(n).is_ok();
+        wake();
+        sent
+    };
+    thread::spawn({
+        let (dir, gh, tell) = (dir.clone(), gh.clone(), tell.clone());
+        move || watch_list(&dir, gh, tell)
+    });
+    thread::spawn(move || watch_open(&dir, gh, &wanted, tell));
+    (want, inbox)
+}
+
+/// What is on disk, without asking anyone: the list and the `n`th PR in it.
+pub fn kept(root: &Path, n: usize) -> Vec<News> {
+    let dir = root.join("github");
+    let Some(i) = read::<Inbox>(&dir.join("inbox.json")) else { return Vec::new() };
+    let pull = i.pulls.get(n).and_then(|p| Some(News::Pull { pull: Box::new(p.clone()), detail: Some(Kept::load(&dir, p)?.detail()), trouble: None }));
+    [News::Inbox(i)].into_iter().chain(pull).collect()
+}
+
+fn watch_list(dir: &Path, gh: impl Fn() -> Option<Gh>, tell: impl Fn(News) -> bool) {
+    let mut last: Option<Inbox> = read(&dir.join("inbox.json"));
+    if let Some(i) = &last
+        && !tell(News::Inbox(i.clone()))
+    {
+        return;
+    }
+    let mut quiet = 0;
+    loop {
+        let (news, until) = match gh().ok_or(Trouble::Missing).and_then(|gh| gh.inbox()) {
+            Ok((mut i, until)) => {
+                settle(&mut i, last.as_ref());
+                let same = last.as_ref().is_some_and(|l| (&l.pulls, &l.login) == (&i.pulls, &i.login));
+                quiet = if same { quiet + 1 } else { 0 };
+                private(dir);
+                let _ = keep(dir, "inbox.json", &i);
+                forget(dir, &i);
+                last = Some(i.clone());
+                (News::Inbox(i), until)
+            }
+            Err(e) => {
+                quiet += 1;
+                let until = if let Trouble::Limited(u) = e { Some(u) } else { None };
+                (News::Trouble(e), until)
+            }
+        };
+        if !tell(news) {
+            return;
+        }
+        if let Some(u) = until
+            && !tell(News::Trouble(Trouble::Limited(u)))
+        {
+            return;
+        }
+        thread::sleep(Duration::from_secs(pause(quiet, until)));
+    }
+}
+
+fn pause(quiet: u32, until: Option<u64>) -> u64 {
+    until.map_or(0, |u| u.saturating_sub(now()).min(3600)).max(pace(quiet))
+}
+
+/// After each push GitHub takes a while to say whether it can be merged, and it asks itself again
+/// now and then. What it said about the same commit stands until then.
+fn settle(i: &mut Inbox, last: Option<&Inbox>) {
+    for p in i.pulls.iter_mut().filter(|p| p.fits == Fits::Unknown) {
+        if let Some(old) = last.and_then(|l| l.pulls.iter().find(|o| o.same(p) && o.head_sha == p.head_sha)) {
+            p.fits = old.fits;
+        }
+    }
+}
+
+/// Deletes what was kept about PRs that are no longer in the list.
+fn forget(dir: &Path, i: &Inbox) {
+    let open: HashSet<PathBuf> = i.pulls.iter().map(|p| p.file(dir)).chain([dir.join("inbox.json")]).collect();
+    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let at = e.path();
+        if at.extension().is_some_and(|x| x == "json") && !open.contains(&at) {
+            let _ = fs::remove_file(at);
+        }
+    }
+}
+
+fn watch_open(dir: &Path, gh: impl Fn() -> Option<Gh>, wanted: &Receiver<Pull>, tell: impl Fn(News) -> bool) {
+    const NEVER: Duration = Duration::from_secs(86_400);
+    let mut open: Option<(Pull, Kept)> = None;
+    let mut wait = NEVER;
+    let (mut quiet, mut paused) = (0, 0);
+    loop {
+        match wanted.recv_timeout(wait) {
+            Ok(p) => {
+                let kept = Kept::load(dir, &p);
+                if let Some(k) = &kept
+                    && !tell(News::Pull { pull: Box::new(p.clone()), detail: Some(k.detail()), trouble: None })
+                {
+                    return;
+                }
+                open = Some((p, kept.unwrap_or_default()));
+                (wait, quiet) = (REST, 0);
+                continue;
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        let Some((p, kept)) = &mut open else {
+            wait = NEVER;
+            continue;
+        };
+        let (changed, until, trouble) = match gh() {
+            _ if paused > now() => (false, Some(paused), Some(Trouble::Limited(paused))),
+            None => (false, None, Some(Trouble::Missing)),
+            Some(gh) => kept.refresh(&gh, p),
+        };
+        if changed {
+            private(dir);
+            let _ = keep(dir, p.file(dir).file_name().and_then(|n| n.to_str()).unwrap_or("pull.json"), kept);
+        }
+        // Without this, a PR nothing was ever read about would say it is loading forever.
+        if !tell(News::Pull { pull: Box::new(p.clone()), detail: changed.then(|| kept.detail()), trouble }) {
+            return;
+        }
+        quiet = if changed { 0 } else { quiet + 1 };
+        paused = until.unwrap_or(0);
+        wait = Duration::from_secs(pause(quiet, until));
+    }
+}
+
+#[cfg(test)]
+#[path = "github_tests.rs"]
+mod tests;

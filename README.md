@@ -44,9 +44,9 @@ Twoup is young. This is what to expect before you install it.
 
 | | |
 | --- | --- |
-| **Works** | Agents send captures, marks and measurements. You approve or request changes, and they read your answer. |
-| **Samples only** | Findings, request against result, behavior timelines, code view and merging. The app opens with seven sample PRs that show where it is going. |
-| **Not yet** | Reading PRs from GitHub. Approving in Twoup tells your agent; it does not touch GitHub. |
+| **Works** | Agents send captures, marks and measurements. You approve or request changes, and they read your answer. Your open GitHub PRs, and the ones waiting for your review, show up with their code, checks and comments. |
+| **Samples only** | Findings, request against result, behavior timelines, code view and merging. Without GitHub, the app opens with seven sample PRs that show where it is going. |
+| **Not yet** | Writing to GitHub. Approving in Twoup tells your agent; it does not touch GitHub. |
 
 ## Install
 
@@ -127,6 +127,15 @@ A few details:
 
 Everything stays on this machine, in `~/.local/share/twoup/inbox` (or `TWOUP_DIR`). Delete a PR's folder to remove it. The theme you choose is remembered there too; until then, the app follows your system. The agent has to run on the same machine.
 
+## Your GitHub pull requests
+
+Install [GitHub CLI](https://cli.github.com) and sign in once with `gh auth login`. Twoup then lists your open PRs and the ones waiting for your review. `gh` keeps the login: Twoup never sees a token, and it only reads.
+
+- **Evidence.** What an agent sends with `twoup add` joins the PR with the same repository and number. `--repo` takes `owner/name`, or just `name`.
+- **Offline.** What was read last is kept in the `github` folder of the inbox, readable only by you, so the window opens with it. It includes code from private repositories. Delete the folder to remove it.
+- **Limits.** It looks every one to five minutes, and stops when a tenth of your hourly GitHub allowance is left.
+- **Turning it off.** Set `TWOUP_GH=off` to use only the local inbox. `TWOUP_GH` also takes the path of `gh` if it is somewhere unusual.
+
 ## Shortcuts
 
 | Key | Action |
@@ -142,6 +151,7 @@ Everything stays on this machine, in `~/.local/share/twoup/inbox` (or `TWOUP_DIR
 | `Ctrl` + `Enter` (`⌘` + `Enter` on macOS) | Send the request |
 | `a` | Approve a PR an agent sent |
 | `m` | Merge a sample PR (asks first if there are findings) |
+| `o` | Open the PR on GitHub |
 | `z` | Undo the last merge or request, also after its notice is gone |
 | `[` | Show or hide the sidebar |
 
@@ -153,7 +163,7 @@ Charts by load and behavior timelines are samples today. The goal is to fill the
 | --- | --- |
 | <picture>  <source media="(prefers-color-scheme: dark)" srcset="docs/images/performance-dark.webp">  <img src="docs/images/performance-light.webp" alt="Sample performance view: a chart of response time by load, before and after, with a list of metrics"></picture> | <picture>  <source media="(prefers-color-scheme: dark)" srcset="docs/images/behavior-dark.webp">  <img src="docs/images/behavior-light.webp" alt="Sample behavior view: two timelines showing that a retry delivers the same event twice"></picture> |
 
-1. **Real PRs, read-only.** Read PRs, checks and bot comments through your local `gh` login.
+1. **Decide on GitHub.** Merge or approve with one key, with time to undo.
 2. **Push the answer.** Wake the agent that opened the PR, instead of waiting for it to ask.
 3. **Verdicts you can check.** Compare the request with the result and link each claim to code, scored against merged PRs with known problems.
 

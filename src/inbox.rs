@@ -99,14 +99,14 @@ thread_local! {
     pub static LATER: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-fn write<T: Serialize>(dir: &Path, name: &str, v: &T) -> io::Result<()> {
+pub fn keep<T: Serialize>(dir: &Path, name: &str, v: &T) -> io::Result<()> {
     let tmp = dir.join(format!(".{name}.{}", std::process::id()));
     fs::write(&tmp, serde_json::to_vec_pretty(v)?)?;
     // Readers see the old file or the new one, never half of it.
     fs::rename(tmp, dir.join(name))
 }
 
-fn read<T: for<'a> Deserialize<'a>>(path: &Path) -> Option<T> {
+pub fn read<T: for<'a> Deserialize<'a>>(path: &Path) -> Option<T> {
     serde_json::from_slice(&fs::read(path).ok()?).ok()
 }
 
@@ -123,12 +123,12 @@ pub fn theme(root: &Path) -> Option<bool> {
 
 pub fn keep_theme(root: &Path, dark: bool) -> io::Result<()> {
     fs::create_dir_all(root)?;
-    write(root, "settings.json", &Settings { dark })
+    keep(root, "settings.json", &Settings { dark })
 }
 
 impl Story {
     pub fn save(&self, root: &Path) -> io::Result<()> {
-        write(&folder(root, &self.repo, self.pr), "story.json", self)
+        keep(&folder(root, &self.repo, self.pr), "story.json", self)
     }
 
     pub fn load(root: &Path, repo: &str, pr: u32) -> Option<Story> {
@@ -143,7 +143,7 @@ impl Story {
     pub fn decide(&self, root: &Path, d: Option<(Verdict, Vec<String>)>) -> io::Result<()> {
         let dir = folder(root, &self.repo, self.pr);
         match d {
-            Some((verdict, requests)) => write(&dir, "decision.json", &Decision { revision: self.revision, verdict, requests }),
+            Some((verdict, requests)) => keep(&dir, "decision.json", &Decision { revision: self.revision, verdict, requests }),
             None => match fs::remove_file(dir.join("decision.json")) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
                 _ => Ok(()),
@@ -151,9 +151,9 @@ impl Story {
         }
     }
 
-    /// The story as the window draws it. The text is leaked because sample PRs are static: a few
+    /// The story as the window draws it. The text in it is leaked because sample PRs are static: a few
     /// kilobytes for each revision that arrives while the app is open.
-    pub fn to_pr(&self, root: &Path) -> &'static Pr {
+    pub fn to_pr(&self, root: &Path) -> Pr {
         let dir = folder(root, &self.repo, self.pr);
         let mut evidence = Vec::new();
         if let Some(after) = &self.after {
@@ -193,7 +193,7 @@ impl Story {
             (_, _, 1) => "1 part changed",
             (_, _, n) => format!("{n} parts changed").leak(),
         };
-        Box::leak(Box::new(Pr {
+        Pr {
             id: self.pr,
             repo: self.repo.clone().leak(),
             agent: self.agent.clone().leak(),
@@ -211,7 +211,8 @@ impl Story {
             nitpicks: 0,
             working_on: None,
             note: Some(note),
-        }))
+            github: None,
+        }
     }
 }
 

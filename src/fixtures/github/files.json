@@ -1,0 +1,26 @@
+[
+ {
+  "sha": "855ca10051e0bc8afa6d43541e04848368b5cb22",
+  "filename": "src/data.rs",
+  "status": "modified",
+  "additions": 10,
+  "deletions": 0,
+  "changes": 10,
+  "blob_url": "https://github.com/SebastianV75/twoup/blob/8abb6d5e8866b2bf7c26886b873765e17d4b16c0/src%2Fdata.rs",
+  "raw_url": "https://github.com/SebastianV75/twoup/raw/8abb6d5e8866b2bf7c26886b873765e17d4b16c0/src%2Fdata.rs",
+  "contents_url": "https://api.github.com/repos/SebastianV75/twoup/contents/src%2Fdata.rs?ref=8abb6d5e8866b2bf7c26886b873765e17d4b16c0",
+  "patch": "@@ -158,6 +158,16 @@ impl Pr {\n     }\n }\n \n+/// Seconds until [`Pr::age`] reads differently for something this old.\n+pub fn next_age(secs: u64) -> u64 {\n+    let step = match secs {\n+        0..3600 => 60,\n+        3600..86400 => 3600,\n+        _ => 86400,\n+    };\n+    step - secs % step\n+}\n+\n pub const PRS: &[Pr] = &[\n     Pr {\n         id: 482,"
+ },
+ {
+  "sha": "94e24383accd7563a4e1164e83837a1a4132e8d5",
+  "filename": "src/ui.rs",
+  "status": "modified",
+  "additions": 1,
+  "deletions": 0,
+  "changes": 1,
+  "blob_url": "https://github.com/SebastianV75/twoup/blob/8abb6d5e8866b2bf7c26886b873765e17d4b16c0/src%2Fui.rs",
+  "raw_url": "https://github.com/SebastianV75/twoup/raw/8abb6d5e8866b2bf7c26886b873765e17d4b16c0/src%2Fui.rs",
+  "contents_url": "https://api.github.com/repos/SebastianV75/twoup/contents/src%2Fui.rs?ref=8abb6d5e8866b2bf7c26886b873765e17d4b16c0",
+  "patch": "@@ -38,6 +38,7 @@ pub fn icon(d: &str, size: f32, c: Color) -> El {\n     canvas(Shape::new().stroke_svg(d, 1.4, LineCap::Round, c).view_box(16.0, 16.0)).size(size, size).a11y_hidden()\n }\n \n+pub const CROSS: &str = \"M5.500 5.500l5 5M10.500 5.500l-5 5\";\n pub const CHECK: &str = \"M4.500 8.300 7 10.800 11.500 5.600\";\n \n pub fn status(t: &Theme, s: Status, size: f32) -> El {"
+ }
+]

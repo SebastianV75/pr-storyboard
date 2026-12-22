@@ -1,6 +1,7 @@
 //! What the window shows, and sample pull requests. The samples are invented; real ones arrive
-//! through the inbox folder.
+//! through the inbox folder and from GitHub.
 
+use crate::github::Pull;
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -133,6 +134,8 @@ pub struct Pr {
     pub working_on: Option<&'static str>,
     /// What the list says about it, when no one has reviewed it.
     pub note: Option<&'static str>,
+    /// What GitHub knows about it: its repository with the owner, its last commit, its checks.
+    pub github: Option<&'static Pull>,
 }
 
 impl Pr {
@@ -147,14 +150,30 @@ impl Pr {
         std::ptr::from_ref(self) as usize
     }
 
+    /// What is known about it when no one has judged it: facts, never a verdict.
+    pub fn facts(&self) -> String {
+        let mut v = match self.github {
+            Some(g) => g.facts(),
+            None if self.checks.is_empty() => Vec::new(),
+            None => vec![if self.checks.iter().all(|c| c.2) { "Checks pass" } else { "A check fails" }],
+        };
+        let captures = self.evidence.iter().any(|e| matches!(e, Evidence::Interface(_)));
+        v.push(self.note.unwrap_or(if captures { "Has captures" } else { "No captures" }));
+        if let [one] = v[..] { one.into() } else { v.join(". ") + "." }
+    }
+
     pub fn age(&self) -> String {
-        let Some(added) = self.added else { return self.age.into() };
-        match crate::inbox::now().saturating_sub(added) / 60 {
-            0 => "now".into(),
-            m @ 1..60 => format!("{m}m"),
-            m @ 60..1440 => format!("{}h", m / 60),
-            m => format!("{}d", m / 1440),
-        }
+        self.added.map_or(self.age.into(), age)
+    }
+}
+
+/// How long ago something happened, as short as it goes.
+pub fn age(added: u64) -> String {
+    match crate::inbox::now().saturating_sub(added) / 60 {
+        0 => "now".into(),
+        m @ 1..60 => format!("{m}m"),
+        m @ 60..1440 => format!("{}h", m / 60),
+        m => format!("{}d", m / 1440),
     }
 }
 
@@ -263,6 +282,7 @@ export async function exportInvoices(req: Request) {
         nitpicks: 19,
         working_on: None,
         note: None,
+        github: None,
     },
     Pr {
         id: 317,
@@ -318,6 +338,7 @@ export async function getSession(id: string) {
         nitpicks: 22,
         working_on: None,
         note: None,
+        github: None,
     },
     Pr {
         id: 320,
@@ -371,6 +392,7 @@ export async function send(event: Event, url: string, attempt = 0) {
         nitpicks: 10,
         working_on: None,
         note: None,
+        github: None,
     },
     Pr {
         id: 491,
@@ -414,6 +436,7 @@ export async function send(event: Event, url: string, attempt = 0) {
         nitpicks: 6,
         working_on: None,
         note: None,
+        github: None,
     },
     Pr {
         id: 322,
@@ -442,6 +465,7 @@ export async function send(event: Event, url: string, attempt = 0) {
         nitpicks: 5,
         working_on: None,
         note: None,
+        github: None,
     },
     Pr {
         id: 488,
@@ -475,6 +499,7 @@ export async function send(event: Event, url: string, attempt = 0) {
         nitpicks: 6,
         working_on: None,
         note: None,
+        github: None,
     },
     Pr {
         id: 493,
@@ -525,6 +550,7 @@ export async function send(event: Event, url: string, attempt = 0) {
         nitpicks: 8,
         working_on: Some("Keep the old series colors."),
         note: None,
+        github: None,
     },
 ];
 

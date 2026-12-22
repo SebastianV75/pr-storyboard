@@ -1,0 +1,462 @@
+//! Against a stand-in for `gh` that answers with recorded JSON. Nothing here uses the network.
+
+use super::*;
+use crate::data::{PRS, Status};
+use crate::{App, inbox, poll, view};
+use rune::{Env, Key, KeyEvent, Runtime};
+use std::sync::Arc;
+
+/// A folder with a `gh` of its own, removed at the end.
+struct Fake(PathBuf);
+
+impl Fake {
+    fn new(name: &str) -> Fake {
+        let d = env::temp_dir().join(format!("twoup-gh-{}-{name}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/fixtures/github/gh");
+        // A link: starting a file another test is still writing fails on Linux.
+        std::os::unix::fs::symlink(real, d.join("gh")).unwrap();
+        Fake(d)
+    }
+
+    fn gh(&self) -> Gh {
+        Gh::at(self.0.join("gh"))
+    }
+
+    fn set(&self, name: &str, v: &str) {
+        fs::write(self.0.join(name), v).unwrap();
+    }
+
+    fn calls(&self) -> Vec<String> {
+        fs::read_to_string(self.0.join("calls")).unwrap_or_default().lines().map(str::to_owned).collect()
+    }
+
+    fn inbox(&self) -> Inbox {
+        self.gh().inbox().unwrap().0
+    }
+
+    fn app(&self) -> App {
+        let mut s = App::new();
+        s.root = self.0.clone();
+        s
+    }
+}
+
+impl Drop for Fake {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+type Rt = Runtime<App>;
+
+fn window(s: App, size: (f32, f32)) -> Rt {
+    let mut rt = Runtime::new(s, view::view, size, Env::new(true, 1.0));
+    rt.on_key = Some(crate::on_key);
+    rt.poll = Some(poll);
+    settled(&mut rt);
+    rt
+}
+
+fn settled(rt: &mut Rt) {
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+fn press(rt: &mut Rt, k: &str) {
+    rt.key(KeyEvent::from(Key::Text(k.into())));
+    settled(rt);
+}
+
+fn words(rt: &mut Rt) -> String {
+    settled(rt);
+    rt.accessibility_json().to_string()
+}
+
+fn row(s: &App, number: u32) -> usize {
+    (0..s.prs.len()).find(|&i| s.prs[i].id == number && s.on_github(i).is_some()).unwrap()
+}
+
+/// What the background would send after reading a PR.
+fn read_pull(fake: &Fake, p: &Pull) -> News {
+    let mut k = Kept::default();
+    let (_, _, trouble) = k.refresh(&fake.gh(), p);
+    News::Pull { pull: Box::new(p.clone()), detail: Some(k.detail()), trouble }
+}
+
+#[test]
+fn the_list_is_read_with_everything_needed_to_decide() {
+    let fake = Fake::new("list");
+    let i = fake.inbox();
+    assert_eq!((i.login.as_str(), i.pulls.len(), i.more, &i.refused), ("SebastianV75", 3, 0, &None));
+    let p = &i.pulls[0];
+    assert_eq!((p.repo.as_str(), p.number, p.mine, p.ci, p.fits), ("SebastianV75/twoup", 4, true, Ci::Pass, Fits::Yes));
+    assert_eq!(p.head_sha, "8abb6d5e8866b2bf7c26886b873765e17d4b16c0");
+    assert!(p.green() && i.pulls[1].ci == Ci::Running && !i.pulls[1].green());
+    let theirs = &i.pulls[2];
+    assert_eq!((theirs.repo.as_str(), theirs.author.as_str(), theirs.mine, theirs.ci), ("acme/shop", "octocat", false, Ci::Fail));
+}
+
+#[test]
+fn a_list_that_came_back_incomplete_is_never_taken_for_an_empty_one() {
+    let missing = r#"{"data":{"viewer":{"login":"me"},"mine":null,"asked":{"issueCount":0,"nodes":[]}},"errors":[{"message":"Something went wrong"}]}"#;
+    assert_eq!(listed(missing), Err(Trouble::Other("Something went wrong".into())));
+    assert!(matches!(listed(r#"{"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded"}]}"#), Err(Trouble::Limited(_))));
+    assert!(matches!(listed("<html>"), Err(Trouble::Other(_))));
+    // An organization that asks for its own login leaves holes, and says so.
+    let holes = r#"{"data":{"viewer":{"login":"me"},"mine":{"issueCount":60,"nodes":[null,{}]},"asked":{"issueCount":0,"nodes":[]}},"errors":[{"message":"Resource protected by organization SAML enforcement."}]}"#;
+    let i = listed(holes).unwrap();
+    assert_eq!((i.pulls.len(), i.more), (0, 58));
+    assert!(i.refused.unwrap().contains("SAML"));
+}
+
+#[test]
+fn each_way_it_can_fail_has_its_own_words() {
+    let fake = Fake::new("trouble");
+    fake.set("mode", "signed-out");
+    assert_eq!(fake.gh().inbox(), Err(Trouble::SignedOut));
+    fake.set("mode", "offline");
+    assert_eq!(fake.gh().inbox(), Err(Trouble::Offline));
+    assert_eq!(Gh::at(fake.0.join("nothing")).inbox(), Err(Trouble::Missing));
+    let http = |status: &str, more: &str, body: &str| judge(Some(1), &format!("HTTP/2.0 {status}\r\n{more}\r\n{body}"), "").unwrap_err();
+    assert_eq!(http("401 Unauthorized", "", r#"{"message":"Bad credentials"}"#), Trouble::SignedOut);
+    assert!(matches!(http("403 Forbidden", "Retry-After: 30\r\n", "{}"), Trouble::Limited(u) if u >= now() + 29));
+    assert_eq!(http("404 Not Found", "", r#"{"message":"Not Found"}"#), Trouble::Other("Not Found (404)".into()));
+    assert!(matches!(http("502 Bad Gateway", "", "<html>"), Trouble::Other(_)));
+}
+
+#[test]
+fn gh_is_found_where_macos_apps_would_miss_it() {
+    let fake = Fake::new("find");
+    let at = fake.0.join("gh");
+    let place = at.to_str().unwrap();
+    assert_eq!(find_in(Some("/no/such/folder".into()), &[place]).unwrap().bin, at);
+    assert_eq!(find_in(Some(fake.0.clone().into()), &[]).unwrap().bin, at);
+    assert!(find_in(None, &["/no/such/gh"]).is_none());
+    assert!(PLACES.contains(&"/opt/homebrew/bin/gh") && PLACES.contains(&"/usr/local/bin/gh"));
+}
+
+#[test]
+fn asking_again_sends_the_tags_and_only_takes_what_changed() {
+    let fake = Fake::new("etag");
+    let p = fake.inbox().pulls.remove(0);
+    let mut k = Kept::default();
+    let (changed, until, trouble) = k.refresh(&fake.gh(), &p);
+    assert_eq!((changed, until, trouble), (true, None, None));
+    let d = k.detail();
+    assert_eq!((d.head.as_str(), d.files.len(), d.checks.len()), (p.head_sha.as_str(), 2, 4));
+    assert!(d.files.iter().all(|f| !f.hunks.is_empty()) && d.checks.iter().all(|c| c.passed == Some(true)));
+    let said: Vec<_> = d.notes.iter().map(|n| (n.who.as_str(), n.said.as_str(), n.place.as_str())).collect();
+    assert_eq!(said[..2], [("octocat", "Requested changes", ""), ("octocat", "Does the label fit in German?", "src/ui.rs")]);
+    assert_eq!(said[3].0, "coderabbitai");
+    assert!(said[3].1.starts_with("This repository does not receive automatic reviews"), "{said:?}");
+
+    // From disk, as after closing the window: six questions, six "nothing new".
+    keep(&fake.0, "kept.json", &k).unwrap();
+    let mut k: Kept = read(&fake.0.join("kept.json")).unwrap();
+    let before = fake.calls().len();
+    assert_eq!(k.refresh(&fake.gh(), &p), (false, None, None));
+    let calls = fake.calls().split_off(before);
+    assert!(calls.len() == 6 && calls.iter().all(|c| c.contains("If-None-Match: W/")), "{calls:#?}");
+    assert_eq!(k.detail().files.len(), 2);
+
+    fake.set("issue-comments.json", "[]");
+    assert!(k.refresh(&fake.gh(), &p).0);
+    assert_eq!(k.detail().notes.len(), 2);
+
+    // After a push the checks are other ones, and what fails keeps the code that was there.
+    fake.set("mode", "offline");
+    let next = Pull { head_sha: "abc123".into(), ..p.clone() };
+    assert_eq!(k.refresh(&fake.gh(), &next), (true, None, Some(Trouble::Offline)));
+    let d = k.detail();
+    assert_eq!((d.head, d.files.len(), d.checks.len()), (p.head_sha, 2, 0));
+}
+
+#[test]
+fn github_is_only_ever_read() {
+    let fake = Fake::new("reads");
+    let p = fake.inbox().pulls.remove(0);
+    Kept::default().refresh(&fake.gh(), &p);
+    let calls = fake.calls();
+    assert_eq!(calls.len(), 7);
+    for c in calls {
+        let get = c.contains(" --method GET repos/SebastianV75/twoup/");
+        assert!(get || c.contains(" graphql --raw-field query=query {"), "{c}");
+        assert!(!c.contains("mutation"));
+    }
+    // A name that would change the address is refused before asking.
+    let odd = Pull { repo: "a/../../user".into(), ..p };
+    assert!(Kept::default().refresh(&fake.gh(), &odd).2.is_some());
+    assert_eq!(fake.calls().len(), 7);
+}
+
+#[test]
+fn the_last_tenth_of_the_allowance_is_left_alone() {
+    let fake = Fake::new("limit");
+    fake.set("left", "501");
+    assert_eq!(fake.gh().inbox().unwrap().1, None);
+    fake.set("left", "500");
+    let until = fake.gh().inbox().unwrap().1;
+    assert_eq!(until, Some(4_102_444_800));
+    assert_eq!(pause(0, until), 3600);
+    assert_eq!([0, 1, 2, 3, 40].map(pace), [60, 120, 240, 300, 300]);
+}
+
+/// Waits for the background to say something.
+fn next(rx: &Receiver<News>) -> News {
+    rx.recv_timeout(Duration::from_secs(20)).expect("news")
+}
+
+#[test]
+fn it_opens_from_disk_without_network() {
+    let fake = Fake::new("disk");
+    let start = || {
+        let bin = fake.0.join("gh");
+        watch(&fake.0, move || Some(Gh::at(bin.clone())), Arc::new(|| {}))
+    };
+    let (want, rx) = start();
+    let News::Inbox(i) = next(&rx) else { panic!("no list") };
+    want.send(i.pulls[0].clone()).unwrap();
+    assert!(matches!(next(&rx), News::Pull { detail: Some(_), trouble: None, .. }));
+    drop((want, rx));
+
+    fake.set("mode", "offline");
+    let (want, rx) = start();
+    let mut s = fake.app();
+    s.github.connecting = true;
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        let n = next(&rx);
+        seen.push(matches!(n, News::Inbox(_)));
+        s.hear(n);
+    }
+    assert_eq!(seen, [true, false], "what is on disk comes before the network");
+    assert_eq!(s.count(None), 3);
+    want.send(i.pulls[0].clone()).unwrap();
+    s.hear(next(&rx));
+    let at = row(&s, 4);
+    assert_eq!(s.diffs[at].files().len(), 2);
+    let mut rt = window(s, (1440.0, 900.0));
+    let said = words(&mut rt);
+    assert!(said.contains("Can't reach GitHub. Read just now") && !said.contains("Sample data"), "{said}");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(fake.0.join("github")).unwrap().permissions().mode() & 0o777, 0o700);
+    }
+}
+
+#[test]
+fn what_was_kept_goes_when_the_pr_does() {
+    let fake = Fake::new("forget");
+    let i = fake.inbox();
+    let (gone, open) = (i.pulls[0].file(&fake.0), i.pulls[1].file(&fake.0));
+    for f in [&gone, &open, &fake.0.join("inbox.json")] {
+        fs::write(f, "{}").unwrap();
+    }
+    forget(&fake.0, &Inbox { pulls: vec![i.pulls[1].clone()], ..Inbox::default() });
+    assert!(!gone.exists() && open.exists() && fake.0.join("inbox.json").exists() && fake.0.join("gh").exists());
+}
+
+#[test]
+fn without_gh_the_samples_stay_and_the_window_says_why() {
+    for (t, says) in [(Trouble::Missing, "Install GitHub CLI"), (Trouble::SignedOut, "gh auth login"), (Trouble::Offline, "Can't reach GitHub")] {
+        let mut s = App::new();
+        s.github.connecting = true;
+        s.show_samples(false);
+        assert_eq!(s.count(None), 0);
+        let mut rt = window(s, (960.0, 600.0));
+        assert!(words(&mut rt).contains("Reading your pull requests from GitHub"));
+        rt.update(|s, _| {
+            s.hear(News::Trouble(t.clone()));
+        });
+        assert!(words(&mut rt).contains(says));
+        assert_eq!(rt.state.count(None), PRS.len());
+        press(&mut rt, "j");
+        press(&mut rt, "m");
+    }
+}
+
+#[test]
+fn real_prs_replace_the_samples_each_in_its_group() {
+    let fake = Fake::new("groups");
+    let mut s = fake.app();
+    s.hear(News::Inbox(fake.inbox()));
+    assert_eq!((s.count(None), s.samples), (3, false));
+    assert_eq!([4, 6, 7].map(|n| s.status[row(&s, n)]), [Status::Ready, Status::Decision, Status::New]);
+    assert_eq!(s.repos(), ["SebastianV75/twoup", "acme/shop"]);
+    assert_eq!(s.pr().github.unwrap().head_sha.len(), 40);
+    assert_eq!([4, 6, 7].map(|n| s.prs[row(&s, n)].facts()), ["Checks pass. No captures.", "Checks are running. No captures.", "Checks fail. No captures."]);
+
+    // An empty inbox is good news, not a reason to show samples.
+    s.hear(News::Inbox(Inbox { login: "me".into(), ..Inbox::default() }));
+    assert_eq!((s.count(None), s.samples), (0, false));
+    // Reopened: back in the same place.
+    let rows = s.prs.len();
+    s.hear(News::Inbox(fake.inbox()));
+    assert_eq!((s.count(None), s.prs.len()), (3, rows));
+}
+
+#[test]
+fn only_what_is_green_is_ready() {
+    let fake = Fake::new("green");
+    let p = fake.inbox().pulls.remove(0);
+    for (p, facts) in [
+        (Pull { draft: true, ..p.clone() }, "Draft. Checks pass. No captures."),
+        (Pull { ci: Ci::None, ..p.clone() }, "No checks. No captures."),
+        (Pull { fits: Fits::Conflicts, ..p.clone() }, "Checks pass. Has conflicts. No captures."),
+        (Pull { fits: Fits::Unknown, ..p.clone() }, "Checks pass. No captures."),
+        (Pull { review: Review::Changes, ..p.clone() }, "Checks pass. Changes requested. No captures."),
+        (Pull { review: Review::Needed, ..p.clone() }, "Checks pass. Needs a review. No captures."),
+    ] {
+        assert_eq!(p.dress(p.blank()).facts(), facts);
+        assert_eq!(crate::standing(None, Some(&p)), Status::Decision, "{facts}");
+    }
+    // While GitHub works it out again, what it said about the same commit stands.
+    let last = Inbox { pulls: vec![p.clone()], ..Inbox::default() };
+    let mut i = Inbox { pulls: vec![Pull { fits: Fits::Unknown, ..p.clone() }, Pull { fits: Fits::Unknown, head_sha: "f00".into(), ..p }], ..Inbox::default() };
+    settle(&mut i, Some(&last));
+    assert_eq!([i.pulls[0].fits, i.pulls[1].fits], [Fits::Yes, Fits::Unknown]);
+}
+
+#[test]
+fn a_pr_without_findings_is_told_in_facts() {
+    let s = App::new();
+    for p in s.prs.iter().filter(|p| p.findings.is_empty()) {
+        assert_eq!(p.facts(), if p.id == 322 { "Checks pass. No captures." } else { "Checks pass. Has captures." });
+    }
+    let mut rt = window(s, (1440.0, 900.0));
+    assert!(!words(&mut rt).contains("Does what you asked"));
+}
+
+#[test]
+fn a_real_pr_shows_its_code_and_cannot_be_decided_here() {
+    let fake = Fake::new("page");
+    let i = fake.inbox();
+    for size in [(1440.0, 900.0), (960.0, 600.0)] {
+        let mut s = fake.app();
+        s.hear(News::Inbox(i.clone()));
+        let at = row(&s, 7);
+        s.open(at);
+        let mut rt = window(s, size);
+        assert!(words(&mut rt).contains("Reading the code from GitHub"));
+        rt.update(|s, _| {
+            s.hear(read_pull(&fake, &i.pulls[2]));
+        });
+        let said = words(&mut rt);
+        assert!(said.contains("Read only") && said.contains("Open on GitHub") && said.contains("Said on GitHub") && !said.contains("Reading the code"), "{said}");
+        assert!(rt.presented("code").is_some());
+        for k in ["a", "r"] {
+            press(&mut rt, k);
+            assert!(words(&mut rt).contains("Twoup only reads GitHub for now"));
+            assert_eq!((rt.state.status[at], rt.state.composing, rt.state.undo.is_some()), (Status::New, false, false));
+            rt.key(KeyEvent::from(Key::Escape));
+        }
+        // Yours: the key is the other one, and it is just as safe.
+        rt.update(|s, _| s.open(row(s, 4)));
+        press(&mut rt, "m");
+        assert_eq!((rt.state.pr().id, rt.state.status[rt.state.sel], rt.state.undo.is_some()), (4, Status::Ready, false));
+        rt.update(move |s, _| s.open(at));
+        press(&mut rt, "o");
+        assert!(rt.state.problem.is_none());
+        settled(&mut rt);
+        let found = rt.a11y_audit_with(&rune::A11yAuditOptions::default().enable(rune::A11yAuditRule::DanglingControls));
+        assert!(found.is_empty(), "{:?}", found.iter().map(|i| (&i.rule, &i.key, &i.detail)).collect::<Vec<_>>());
+    }
+}
+
+/// Sends a story the way an agent does.
+fn send(fake: &Fake, repo: &str, pr: &str) {
+    let args = ["--repo", repo, "--pr", pr, "--title", "From the agent", "--agent", "Ada", "--metric", "Load,900,300,ms"];
+    crate::cli::add(&args.map(String::from), &fake.0).unwrap();
+}
+
+#[test]
+fn evidence_joins_the_pr_it_is_about_whichever_comes_first() {
+    for story_first in [true, false] {
+        let fake = Fake::new(if story_first { "join-a" } else { "join-b" });
+        send(&fake, "twoup", "4");
+        let mut s = fake.app();
+        let stories = |s: &mut App| s.receive(inbox::load_all(&fake.0));
+        if story_first {
+            stories(&mut s);
+            s.hear(News::Inbox(fake.inbox()));
+        } else {
+            s.hear(News::Inbox(fake.inbox()));
+            stories(&mut s);
+        }
+        assert_eq!(s.count(None), 3, "one row for both");
+        let at = row(&s, 4);
+        let p = s.prs[at];
+        assert_eq!((p.repo, p.agent, s.status[at]), ("SebastianV75/twoup", "Ada", Status::New));
+        assert_eq!(p.evidence.iter().map(Evidence::name).collect::<Vec<_>>(), ["Performance", "Code"]);
+        assert_eq!(p.facts(), "Checks pass. New measurements.");
+
+        // Approving the evidence tells the agent. The PR is still open, so it stays to be merged.
+        s.open(at);
+        s.merge();
+        assert_eq!(s.status[at], Status::Ready);
+        assert_eq!(s.undo.as_ref().unwrap().2, "Approved #4 here, not on GitHub");
+        s.undo();
+        assert_eq!(s.status[at], Status::New);
+
+        // Merged there: the story goes on by itself.
+        let mut i = fake.inbox();
+        i.pulls.remove(0);
+        s.hear(News::Inbox(i));
+        assert!(s.on_github(at).is_none() && s.status[at] == Status::New && s.pr().evidence.len() == 1);
+    }
+}
+
+#[test]
+fn evidence_that_could_be_about_two_prs_joins_neither() {
+    let fake = Fake::new("two");
+    send(&fake, "twoup", "4");
+    let mut i = fake.inbox();
+    i.pulls.push(Pull { repo: "someone/twoup".into(), ..i.pulls[0].clone() });
+    for story_first in [true, false] {
+        let mut s = fake.app();
+        if story_first {
+            s.receive(inbox::load_all(&fake.0));
+        }
+        s.hear(News::Inbox(i.clone()));
+        s.receive(inbox::load_all(&fake.0));
+        assert_eq!(s.count(None), 5);
+        assert!(s.stories.len() == 1 && (0..s.prs.len()).all(|at| s.story(at).is_none() || s.on_github(at).is_none()));
+    }
+}
+
+#[test]
+fn news_never_moves_what_is_being_read() {
+    let fake = Fake::new("still");
+    let mut s = fake.app();
+    s.hear(News::Inbox(fake.inbox()));
+    let at = row(&s, 6);
+    s.open(at);
+    let mut i = fake.inbox();
+    i.pulls[1].head_sha = "abc".into();
+    i.pulls.insert(0, Pull { number: 9, ..i.pulls[0].clone() });
+    s.hear(News::Inbox(i.clone()));
+    assert_eq!((s.sel, s.count(None), s.news.as_deref()), (at, 4, Some("New commits on #6")));
+    i.pulls.remove(2);
+    s.hear(News::Inbox(i));
+    assert!(s.sel != at && s.news.as_deref() == Some("#6 was closed on GitHub"));
+}
+
+#[test]
+fn dates_and_odd_files_are_read_right() {
+    assert_eq!(seconds("1970-01-01T00:00:00Z"), Some(0));
+    assert_eq!(seconds("2024-02-29T12:30:05Z"), Some(1_709_209_805));
+    assert_eq!(seconds("2026-12-22T04:09:35Z"), Some(1_797_912_575));
+    assert_eq!((seconds("soon"), seconds("2024-13-01T00:00:00Z")), (None, None));
+    let raw = |name: &str, status: &str, patch: Option<&str>| RawFile { filename: name.into(), previous_filename: None, status: status.into(), patch: patch.map(Into::into) };
+    let f = file(&raw("a b/ü.ts", "added", Some("@@ -0,0 +1,2 @@\n+--- a/x\n+two")));
+    assert_eq!((f.old_path.as_deref(), f.new_path.as_deref(), f.additions()), (None, Some("a b/ü.ts"), 2));
+    // A picture has no lines to show.
+    let f = file(&raw("logo.png", "removed", None));
+    assert_eq!((f.old_path.as_deref(), f.new_path.as_deref(), f.hunks.len()), (Some("logo.png"), None, 0));
+    let f = file(&RawFile { previous_filename: Some("old.rs".into()), ..raw("new.rs", "renamed", None) });
+    assert_eq!((f.old_path.as_deref(), f.new_path.as_deref(), f.status), (Some("old.rs"), Some("new.rs"), FileStatus::Renamed));
+}
