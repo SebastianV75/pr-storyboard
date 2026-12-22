@@ -114,11 +114,11 @@ impl World {
         self.source().latest().unwrap().unwrap()
     }
 
-    fn install(&self) -> Result<(), Trouble> {
+    fn install(&self) -> Result<Version, Trouble> {
         self.install_with(&|_| Ok(()))
     }
 
-    fn install_with(&self, go: &dyn Fn(Step) -> Result<(), Trouble>) -> Result<(), Trouble> {
+    fn install_with(&self, go: &dyn Fn(Step) -> Result<(), Trouble>) -> Result<Version, Trouble> {
         self.source().install(&self.latest(), &Place::at(&self.app), version("0.1.0"), go)
     }
 
@@ -353,14 +353,20 @@ fn failing_at_the_last_step_leaves_the_old_version() {
 fn what_another_window_installed_is_not_replaced_by_something_older() {
     let w = World::new("race");
     w.publish("0.2.0");
-    w.install_with(&|s| {
+    let there = w.install_with(&|s| {
         if s == Step::Replace {
             write_app(&w.app, "0.3.0");
         }
         Ok(())
-    })
-    .unwrap();
-    assert_eq!(w.installed(), "0.3.0");
+    });
+    assert_eq!((there, w.installed()), (Ok(version("0.3.0")), "0.3.0".into()));
+    // The window says the one that is there.
+    let mut rt = w.window();
+    press(&mut rt, Key::Text("u".into()));
+    wait(&mut rt);
+    click(&mut rt, "update-go");
+    wait(&mut rt);
+    assert_eq!(rt.state.updates.news(), Some("Restart to use Twoup 0.3.0".into()));
 }
 
 #[test]
@@ -573,6 +579,13 @@ fn turning_it_off_counts_for_the_windows_that_are_open_too() {
     wait(&mut other);
     assert!(!other.state.updates.auto);
     assert_eq!(w.times_asked(), so_far);
+    // Turned on again, the other finds out by itself.
+    click(&mut one, "update-auto");
+    inbox::LATER.set(5 * DAY);
+    frames(&mut other);
+    wait(&mut other);
+    assert!(other.state.updates.auto && w.times_asked() > so_far);
+    click(&mut one, "update-auto");
     // Nor does an answer that was already on its way turn it on again.
     other.state.updates.auto = true;
     other.update(|s, _| s.updates.look(true));
@@ -647,10 +660,12 @@ fn what_was_being_written_is_there_after_the_restart() {
 fn a_window_keeps_what_another_was_writing() {
     let w = World::new("drafts-two");
     let mut one = w.window();
-    let kept = serde_json::json!({ "of/another#1": [[true], "Theirs"] });
+    let kept = serde_json::json!({ "of/another#1": [[["Something", true]], "Theirs"] });
     fs::write(w.dir.join("inbox/drafts.json"), kept.to_string()).unwrap();
     press(&mut one, Key::Text("r".into()));
+    let mut early = w.window();
     one.update(|s, _| s.note = rune::TextEdit::new("Mine"));
+    one.update(|s, _| s.include[0] = false);
     one.update(|s, _| {
         s.put_away();
         s.keep_drafts().unwrap();
@@ -661,7 +676,11 @@ fn a_window_keeps_what_another_was_writing() {
     let mut again = w.window();
     press(&mut again, Key::Text("r".into()));
     assert_eq!(again.state.note.text.to_string(), "Mine");
+    assert!(!again.state.include[0]);
     assert!(there().contains("Theirs") && !there().contains("Mine"));
+    // It is with that window now, so one that was open from before doesn't offer it too.
+    press(&mut early, Key::Text("r".into()));
+    assert_ne!(early.state.note.text.to_string(), "Mine");
 }
 
 #[test]

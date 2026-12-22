@@ -242,8 +242,8 @@ impl Source {
     }
 
     /// Puts `new` in the place of this copy. Until the last step nothing of it is touched, and that
-    /// one either happens whole or not at all.
-    pub fn install(&self, new: &Release, place: &Place, now: Version, go: Go) -> Result<(), Trouble> {
+    /// one either happens whole or not at all. Returns the version that is there at the end.
+    pub fn install(&self, new: &Release, place: &Place, now: Version, go: Go) -> Result<Version, Trouble> {
         if new.version <= now {
             return Err(Trouble::Other(format!("Twoup {} isn't newer than this one.", new.version)));
         }
@@ -275,10 +275,10 @@ impl Source {
         }
         go(Step::Replace)?;
         // Another window, or the installer, may have been faster. Never go back from what it left.
-        if version_of(&program(app)).is_some_and(|there| there >= new.version) {
-            return Ok(());
+        if let Some(there) = version_of(&program(app)).filter(|there| *there >= new.version) {
+            return Ok(there);
         }
-        replace(&fresh, app).map_err(|e| Trouble::Other(format!("The new version could not be put in place: {e}.")))
+        replace(&fresh, app).map(|()| new.version).map_err(|e| Trouble::Other(format!("The new version could not be put in place: {e}.")))
     }
 }
 

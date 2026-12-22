@@ -115,6 +115,10 @@ pub struct Undo {
 /// The repository, the commit and the branch it goes into, and the revision of its evidence.
 type Version = (Option<[String; 3]>, u32);
 
+/// A request left unfinished when the app restarted to update: each finding by its title, whether it
+/// was ticked, and what was written.
+type Left = (Vec<(String, bool)>, String);
+
 pub struct App {
     /// The samples, then what agents sent and what is on GitHub, in the order it came. A PR keeps
     /// its place, so an index is good for as long as the window is open.
@@ -188,8 +192,6 @@ pub struct App {
     pub note: TextEdit,
     /// Requests left unfinished or just sent, per PR: what was ticked and what was written.
     drafts: HashMap<usize, (Vec<bool>, String)>,
-    /// Those that were unfinished when the app restarted to update, by the key of their PR.
-    left: HashMap<String, (Vec<bool>, String)>,
     /// Merge was pressed on a PR there is something to say about first.
     pub confirming: bool,
     /// What the question says, for a PR on GitHub.
@@ -282,7 +284,6 @@ impl App {
             include: Vec::new(),
             note: TextEdit::new(""),
             drafts: HashMap::new(),
-            left: HashMap::new(),
             confirming: false,
             doubts: Vec::new(),
             warned: Vec::new(),
@@ -979,33 +980,40 @@ impl App {
     }
 
     /// Writes down the requests left unfinished, for the version that opens next.
-    fn keep_drafts(&mut self) -> std::io::Result<()> {
-        let mine = self.drafts.iter().filter(|(at, _)| self.status[**at] != Status::Agent).map(|(at, d)| (self.prs[*at].key(), d.clone()));
-        // Another window may have left its own there since.
-        self.left.extend(self.drafts_there());
-        self.left.extend(mine);
-        if self.left.is_empty() { Ok(()) } else { inbox::keep(&self.root, "drafts.json", &self.left) }
+    fn keep_drafts(&self) -> std::io::Result<()> {
+        let mine: Vec<_> = self.drafts.iter().filter(|(at, _)| self.status[**at] != Status::Agent).collect();
+        if mine.is_empty() {
+            return Ok(());
+        }
+        let _lock = inbox::lock(&self.root, "drafts.lock")?;
+        let mut all = self.drafts_there();
+        for (at, (include, note)) in mine {
+            let p = &self.prs[*at];
+            let ticked = p.findings.iter().map(|f| f.title.to_string()).zip(include.iter().copied()).collect();
+            all.insert(p.key(), (ticked, note.clone()));
+        }
+        inbox::keep(&self.root, "drafts.json", &all)
     }
 
-    /// Takes them back. Each stays written down until it is opened.
-    fn take_drafts(&mut self) {
-        self.left = self.drafts_there();
-    }
-
-    fn drafts_there(&self) -> HashMap<String, (Vec<bool>, String)> {
+    fn drafts_there(&self) -> HashMap<String, Left> {
         inbox::read(&self.root.join("drafts.json")).unwrap_or_default()
     }
 
-    /// The one for the open PR, which from here on is in the composer.
-    fn take_draft(&mut self) -> Option<(Vec<bool>, String)> {
-        let key = self.pr().key();
-        let left = self.left.remove(&key)?;
-        // Those of another window stay.
-        let mut rest = self.drafts_there();
-        rest.remove(&key);
+    /// The one for the open PR, which from here on is in the composer. It is looked up when it is
+    /// needed: another window may have opened it, or written a newer one.
+    fn take_draft(&self) -> Option<(Vec<bool>, String)> {
+        let (at, key) = (self.root.join("drafts.json"), self.pr().key());
+        if !at.exists() {
+            return None;
+        }
+        let _lock = inbox::lock(&self.root, "drafts.lock").ok()?;
+        let mut all = self.drafts_there();
+        let (ticked, note) = all.remove(&key)?;
         // If it can't be changed, it only offers the same words again another day.
-        let _ = if rest.is_empty() { std::fs::remove_file(self.root.join("drafts.json")) } else { inbox::keep(&self.root, "drafts.json", &rest) };
-        Some(left)
+        let _ = if all.is_empty() { std::fs::remove_file(at) } else { inbox::keep(&self.root, "drafts.json", &all) };
+        // By name: there may be others since. A new one starts ticked, as always.
+        let include = self.pr().findings.iter().map(|f| ticked.iter().find(|(t, _)| t == f.title).is_none_or(|(_, on)| *on)).collect();
+        Some((include, note))
     }
 
     fn load_shots(&mut self) {
@@ -1314,8 +1322,7 @@ impl App {
             self.composing = true;
             self.confirming = false;
             self.asking = self.version();
-            let left = self.take_draft();
-            let (include, note) = self.drafts.remove(&self.sel).or(left).unwrap_or_default();
+            let (include, note) = self.drafts.remove(&self.sel).or_else(|| self.take_draft()).unwrap_or_default();
             let known = self.on_github(self.sel).map(|g| flow::fix(g, &self.failed(self.sel)));
             let note = if note.trim().is_empty() { known.unwrap_or_default() } else { note };
             let n = self.pr().findings.len();

@@ -7,7 +7,7 @@ use crate::inbox::{self, Decision, Verdict};
 use crate::{App, flow};
 use rune::Waker;
 use std::collections::HashMap;
-use std::fs::{self, File};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
@@ -556,16 +556,9 @@ fn plain(job: &Job, why: String) -> Failure {
 }
 
 /// One window at a time, from looking until the answer is written: the next one then sees that it is
-/// done already. The system lets go of it if Twoup ends halfway.
-fn lock(root: &Path) -> std::io::Result<File> {
-    fs::create_dir_all(root)?;
-    let f = File::options().create(true).truncate(false).write(true).open(root.join("outbox.lock"))?;
-    f.lock()?;
-    Ok(f)
-}
-
+/// done already.
 fn deliver(gh: &Gh, root: &Path, job: &Job, last: &mut Option<Now>) -> Result<String, Failure> {
-    let _lock = lock(root).map_err(|e| not(job, format!("Twoup could not make sure that no other window sends it too: {e}.")))?;
+    let _lock = inbox::lock(root, "outbox.lock").map_err(|e| not(job, format!("Twoup could not make sure that no other window sends it too: {e}.")))?;
     let p = &job.pull;
     fn look<'a>(gh: &Gh, job: &Job, last: &'a mut Option<Now>) -> Result<&'a Now, Trouble> {
         Ok(last.insert(gh.now(&job.pull, &job.login)?))

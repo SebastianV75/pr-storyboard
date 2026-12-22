@@ -45,7 +45,7 @@ pub enum Phase {
 enum Event {
     Looked(Result<Option<Release>, Trouble>, Option<Stuck>),
     Step(Step),
-    Installed(Result<(), Trouble>),
+    Installed(Result<Version, Trouble>),
 }
 
 /// What is remembered between two times the app is open.
@@ -108,11 +108,15 @@ impl Default for Updates {
 }
 
 impl Updates {
-    fn keep(&self) -> std::io::Result<()> {
-        let Some(dir) = &self.dir else { return Ok(()) };
-        std::fs::create_dir_all(dir)?;
+    /// Writes it down. Unless it was `chosen` here just now, what another window chose stays.
+    fn keep(&mut self, chosen: bool) -> std::io::Result<()> {
+        let Some(dir) = self.dir.clone() else { return Ok(()) };
+        let _lock = inbox::lock(&dir, "updates.lock")?;
+        if !chosen {
+            self.choice();
+        }
         let found = self.release.as_ref().map(|r| r.version.to_string());
-        inbox::keep(dir, "updates.json", &Kept { auto: self.auto, looked: self.looked, found })
+        inbox::keep(&dir, "updates.json", &Kept { auto: self.auto, looked: self.looked, found })
     }
 
     /// Another window may have turned it on or off since. Only pressing it here changes it.
@@ -125,9 +129,9 @@ impl Updates {
         }
     }
 
-    /// Whether it can look by itself. A copy built from source is updated by whoever builds it.
+    /// Whether it could look by itself. A copy built from source is updated by whoever builds it.
     fn on_its_own(&self) -> bool {
-        self.auto && self.from.as_ref().is_some_and(|(_, place)| !place.built())
+        self.from.as_ref().is_some_and(|(_, place)| !place.built())
     }
 
     fn start(&mut self, work: impl FnOnce(&Source, &Place, &dyn Fn(Event) -> bool) + Send + 'static) {
@@ -214,7 +218,13 @@ impl Updates {
                 Event::Installed(end) => {
                     self.work = None;
                     self.phase = match end {
-                        Ok(()) => Phase::Ready,
+                        Ok(there) => {
+                            // Something newer, if another window or the installer was faster.
+                            if let Some(r) = self.release.as_mut().filter(|r| r.version != there) {
+                                (r.version, r.notes) = (there, String::new());
+                            }
+                            Phase::Ready
+                        }
                         Err(Trouble::Stuck(s)) => Phase::Found(Some(s)),
                         Err(why) => Phase::Failed { installing: true, why },
                     };
@@ -233,9 +243,8 @@ impl Updates {
                                 (None, true) => Phase::Current,
                                 (None, false) => Phase::NoReleases,
                             };
-                            self.choice();
                             // Without it, it only looks again sooner than it has to.
-                            let _ = self.keep();
+                            let _ = self.keep(false);
                         }
                         Err(why) => {
                             self.due = now + AGAIN;
@@ -301,14 +310,13 @@ pub fn setup(s: &mut App, wake: Waker) {
         let found = k.found.as_deref().and_then(Version::read);
         if found == Some(u.this) {
             u.said = Some(format!("Twoup was updated to {}", u.this));
-            let _ = u.keep();
+            let _ = u.keep(false);
         }
         // One that is waiting is told about again right away.
         if found.is_none_or(|v| v <= u.this) {
             u.due = u.due.max(u.looked + DAY);
         }
     }
-    s.take_drafts();
 }
 
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
@@ -336,6 +344,10 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
             u.choice();
             if u.auto {
                 u.look(true);
+            } else {
+                // Another window may turn it on.
+                u.due = inbox::now() + AGAIN;
+                tx.wake_at_wall_time_key(WAKE, UNIX_EPOCH + Duration::from_secs(u.due));
             }
         } else {
             tx.wake_after_key(WAKE, Duration::from_secs(60));
@@ -441,7 +453,7 @@ fn toggle_auto(s: &mut App) {
     let u = &mut s.updates;
     u.auto = !u.auto;
     u.due = (u.looked + DAY).max(inbox::now() + SOON);
-    let kept = u.keep();
+    let kept = u.keep(true);
     u.unsaved = kept.is_err();
     if let Err(e) = kept {
         u.open = false;
