@@ -26,6 +26,10 @@ pub const WAIT: u64 = 12;
 pub const HELD: u64 = 6;
 const FILE: &str = "wake.json";
 const PROJECTS: &str = "projects.json";
+/// Seconds after which an answer is no longer fresh: Twoup was closed, or the computer slept. What was
+/// asked may be done by now, so GitHub has to be read again first, and this long is it waited for.
+const STALE: u64 = 60;
+const PATIENCE: u64 = 1200;
 /// Answers remembered for each pull request, and folders for each repository.
 const ANSWERS: usize = 8;
 const FOLDERS: usize = 4;
@@ -80,6 +84,9 @@ struct Note {
     answer: Decision,
     /// Seconds since 1970.
     due: u64,
+    /// GitHub has to be read after this for it to go, in seconds since 1970.
+    #[serde(default)]
+    since: u64,
     state: State,
 }
 
@@ -110,25 +117,45 @@ fn turn(root: &Path) -> io::Result<File> {
 
 /// An answer was written, or taken back. Only a request for changes is told, `wait` seconds later. One
 /// that counts again after an undo was told already, or can't be anymore.
-pub fn note(dir: &Path, d: Option<&Decision>, wait: u64) {
-    let done = edit(dir, |v| match d {
+pub fn note(dir: &Path, d: Option<&Decision>, wait: u64) -> io::Result<()> {
+    edit(dir, |v| match d {
         None => v.clear(),
         Some(d) => {
             // Whatever waited was about an answer that no longer counts.
             v.retain(|n| n.answer == *d || n.state != State::Waiting);
             if d.verdict == Verdict::Changes && !v.iter().any(|n| n.answer == *d) {
-                v.push(Note { answer: d.clone(), due: now() + wait, state: State::Waiting });
+                v.push(Note { answer: d.clone(), due: now() + wait, since: 0, state: State::Waiting });
                 v.drain(..v.len().saturating_sub(ANSWERS));
             }
         }
+    })
+}
+
+/// Takes an answer back before anyone is told, and says how far that had come. After this it can't start.
+pub fn withdraw(dir: &Path, d: &Decision) -> Option<State> {
+    let was = edit(dir, |v| {
+        let at = v.iter().position(|n| n.answer == *d)?;
+        Some(if v[at].state == State::Waiting { v.remove(at).state } else { v[at].state.clone() })
     });
-    // The answer is saved, which is what counts. `twoup reply` still gives it.
-    drop(done);
+    was.unwrap_or_else(|_| state(dir, d))
 }
 
 /// The person is still at the notice with Undo.
 pub fn hold(dir: &Path) {
     let _ = edit(dir, |v| v.iter_mut().filter(|n| n.state == State::Waiting).for_each(|n| n.due = n.due.max(now() + HELD)));
+}
+
+/// The computer slept, and the notice with Undo did not count that time.
+fn slept(root: &Path) {
+    for dir in folders_in(root) {
+        if notes(&dir).iter().any(|n| n.state == State::Waiting) {
+            let _ = edit(&dir, |v| v.iter_mut().filter(|n| n.state == State::Waiting).for_each(|n| (n.due, n.since) = (n.due.max(now() + WAIT), now())));
+        }
+    }
+}
+
+fn folders_in(root: &Path) -> impl Iterator<Item = PathBuf> {
+    fs::read_dir(root).into_iter().flatten().flatten().map(|e| e.path())
 }
 
 /// An agent is reading this answer, so it needn't be told.
@@ -151,11 +178,23 @@ fn set(v: &mut [Note], d: &Decision, from: &State, to: State) -> bool {
 /// The folders of each repository, by its name in lower case, as agents wrote it.
 type Projects = BTreeMap<String, Vec<PathBuf>>;
 
+/// The whole name of a repository, from where its checkout pushes to.
+fn owned(repo: &str, at: &Path) -> Option<String> {
+    let git = Command::new("git").arg("-C").arg(at).args(["remote", "get-url", "origin"]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    let url = String::from_utf8(git.stdout).ok().filter(|_| git.status.success())?;
+    let url = url.trim().trim_end_matches('/');
+    let mut parts = url.strip_suffix(".git").unwrap_or(url).rsplit(['/', ':']);
+    let (name, owner) = (parts.next()?, parts.next().filter(|o| !o.is_empty())?);
+    name.eq_ignore_ascii_case(repo).then(|| format!("{owner}/{name}"))
+}
+
 /// Remembers where a repository is on this machine: T3 Code lists threads by folder. `at` is where the
 /// agent works, which is often a worktree that T3 Code doesn't know, so the main checkout goes first.
 pub fn learn(root: &Path, repo: &str, at: &Path) -> io::Result<()> {
     let git = Command::new("git").arg("-C").arg(at).args(["worktree", "list", "--porcelain"]).stdin(Stdio::null()).stderr(Stdio::null()).output();
     let main = git.ok().filter(|o| o.status.success()).and_then(|o| Some(PathBuf::from(String::from_utf8(o.stdout).ok()?.lines().next()?.strip_prefix("worktree ")?)));
+    let whole = if repo.contains('/') { None } else { owned(repo, at) };
+    let repo = whole.as_deref().unwrap_or(repo);
     let _lock = turn(root)?;
     let mut all: Projects = read(&root.join(PROJECTS)).unwrap_or_default();
     let was = all.entry(repo.to_lowercase()).or_default();
@@ -183,6 +222,13 @@ fn folders(root: &Path, repo: &str) -> Vec<PathBuf> {
         }
     }
     v
+}
+
+/// The name with its owner that this machine knows for one without it, if only one can be meant.
+fn known(root: &Path, repo: &str) -> Option<String> {
+    let all: Projects = read(&root.join(PROJECTS)).unwrap_or_default();
+    let mut names = all.into_keys().filter(|name| same_repo(name, repo));
+    names.next().filter(|name| name.contains('/') && names.next().is_none())
 }
 
 /// Two names of a repository, either of which may lack its owner.
@@ -219,6 +265,9 @@ fn find_in(set: Option<OsString>, path: Option<OsString>, places: impl Iterator<
 #[serde(rename_all = "camelCase")]
 struct Thread {
     thread_id: String,
+    /// It asked something, and what it gets next is taken as the answer.
+    #[serde(default)]
+    waiting_for_input: bool,
     #[serde(default)]
     pull_requests: Vec<Link>,
 }
@@ -322,6 +371,7 @@ impl T3 {
             return Err("Twoup doesn't know where this project is yet. It learns it when an agent there runs twoup add".into());
         }
         let (mut made, mut repos, mut heard, mut why) = (Vec::<String>::new(), Vec::<String>::new(), false, String::new());
+        let mut asking = false;
         for dir in folders {
             let Some(dir) = dir.to_str() else { continue };
             let said = match self.run(&["thread", "list", &format!("--project={dir}"), "--json"], None) {
@@ -349,6 +399,7 @@ impl T3 {
                     }
                     if !made.contains(&t.thread_id) {
                         made.push(t.thread_id.clone());
+                        asking = t.waiting_for_input;
                     }
                     // The one in the address is the name it has now.
                     let name = names.last().cloned().unwrap_or_default();
@@ -363,6 +414,7 @@ impl T3 {
             return Err(why);
         }
         match made.as_slice() {
+            [_] if repos.len() == 1 && asking => Err("its thread in T3 Code asked you something else, and would take this as the answer. Answer it there first".into()),
             [one] if repos.len() == 1 && !one.starts_with('-') => Ok(one.clone()),
             [_, _, ..] | [_] => Err("more than one thread in T3 Code may have made it".into()),
             [] if heard => Err("no thread in T3 Code made it".into()),
@@ -405,22 +457,41 @@ fn whole(root: &Path, repo: &str, pr: u32) -> Option<String> {
 /// Tells the agent. The answer is about `repo` as the agent wrote it, and `whole` with its owner if known.
 fn tell(t3: Option<T3>, root: &Path, (repo, pr): &(String, u32), d: &Decision) -> State {
     let Some(t3) = t3 else { return State::Nowhere };
-    let whole = if repo.contains('/') { None } else { whole(root, repo, *pr) };
-    let whole = whole.as_deref().unwrap_or(repo);
+    let whole = if repo.contains('/') { Some(repo.clone()) } else { whole(root, repo, *pr).or_else(|| known(root, repo)) };
+    // Another repository may be called the same, and this would go to whoever works there.
+    let Some(whole) = &whole else { return State::Failed(format!("Twoup can't tell whose repository {repo} is. The agent can send it as owner/{repo}")) };
     let to = match t3.maker(whole, *pr, &folders(root, whole)) {
         Ok(to) => to,
         Err(why) => return State::Failed(why),
     };
     match t3.run(&["thread", "send", &to, "-"], Some(&message(whole, *pr, repo, d))) {
         Ran::Done(_) => State::Sent,
-        Ran::No(why) | Ran::Never(why) => State::Failed(why),
-        Ran::Cut => State::Unsure,
+        Ran::Never(why) => State::Failed(why),
+        Ran::No(why) if refused(&why) => State::Failed(why),
+        // Such as a connection lost after T3 Code took it.
+        Ran::No(_) | Ran::Cut => State::Unsure,
     }
 }
 
+/// The words of T3 Code when it did not even start to send.
+fn refused(why: &str) -> bool {
+    ["No running T3 Code", "The thread was not found", "This T3 Code server has no", "T3 Code has moved"].iter().any(|w| why.starts_with(w))
+}
+
+/// Whether GitHub was read recently enough for an answer about a commit, or why it can't be known.
+/// `began` is when this Twoup started sending.
+fn fresh(root: &Path, n: &Note, began: u64) -> Result<bool, String> {
+    let late = now() > n.due + STALE;
+    let from = if late { n.since.max(n.due) } else { n.since };
+    if n.answer.head.is_none() || from == 0 || read::<github::Inbox>(&root.join("github/inbox.json")).is_some_and(|i| i.read >= from) {
+        return Ok(true);
+    }
+    if now() > began.max(n.due) + PATIENCE { Err("Twoup could not read GitHub to see if there are newer commits".into()) } else { Ok(false) }
+}
+
 /// Goes through every pull request once. Only who has the lock of [`watch`] may do this.
-fn round(root: &Path, find: &impl Fn() -> Option<T3>) {
-    for dir in fs::read_dir(root).into_iter().flatten().flatten().map(|e| e.path()) {
+fn round(root: &Path, find: &impl Fn() -> Option<T3>, began: u64) {
+    for dir in folders_in(root) {
         for n in notes(&dir) {
             if n.state == State::Sending {
                 // Whoever was sending it is gone, and may have been in time.
@@ -428,6 +499,14 @@ fn round(root: &Path, find: &impl Fn() -> Option<T3>) {
             }
             if n.state != State::Waiting || n.due > now() {
                 continue;
+            }
+            match fresh(root, &n, began) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(why) => {
+                    let _ = edit(&dir, |v| set(v, &n.answer, &State::Waiting, State::Failed(why)));
+                    continue;
+                }
             }
             let pr = about(&dir, &n.answer).filter(|(repo, pr)| counts(root, repo, *pr, &n.answer));
             let mine = edit(&dir, |v| match &pr {
@@ -452,16 +531,15 @@ fn counts(root: &Path, repo: &str, pr: u32, d: &Decision) -> bool {
     !pushed && cli::answer(root, repo, pr).is_ok_and(|now| now.as_ref() == Some(d))
 }
 
-/// What came of each answer that still is in its folder, by the folder.
-pub type Told = HashMap<PathBuf, State>;
+/// What came of each answer that still is in its folder, by the folder, and when it was due.
+pub type Told = HashMap<PathBuf, (State, u64)>;
 
 fn told(root: &Path) -> Told {
-    let dirs = fs::read_dir(root).into_iter().flatten().flatten().map(|e| e.path());
-    dirs.filter_map(|dir| {
+    folders_in(root).filter_map(|dir| {
         let all = notes(&dir);
         let d: Decision = read(&dir.join("decision.json")).filter(|_| !all.is_empty())?;
         let n = all.into_iter().find(|n| n.answer == d)?;
-        Some((dir, n.state))
+        Some((dir, (n.state, n.due)))
     })
     .collect()
 }
@@ -480,8 +558,15 @@ pub fn watch(root: &Path, find: impl Fn() -> Option<T3> + Send + 'static, wake: 
                     Ok(None) | Err(_) => thread::sleep(LOOK),
                 }
             };
+            let began = now();
+            let (mut clock, mut awake) = (began, Instant::now());
             loop {
-                round(&root, &find);
+                // This clock stops while the computer sleeps, and the other one doesn't.
+                if now() > clock + awake.elapsed().as_secs() + 3 {
+                    slept(&root);
+                }
+                (clock, awake) = (now(), Instant::now());
+                round(&root, &find, began);
                 thread::sleep(LOOK);
                 // Kept for as long as this goes on.
                 let _ = &lock;
@@ -491,11 +576,12 @@ pub fn watch(root: &Path, find: impl Fn() -> Option<T3> + Send + 'static, wake: 
     // On its own: T3 Code may take a while, and what others did has to show meanwhile.
     thread::spawn(send);
     thread::spawn(move || {
-        let mut last = Told::new();
+        let mut last = None;
         loop {
+            // Also when there is nothing, so the window can tell what is new from what was there.
             let now = told(&root);
-            if now != last {
-                last.clone_from(&now);
+            if last.as_ref() != Some(&now) {
+                last = Some(now.clone());
                 if tell.send(now).is_err() {
                     return;
                 }

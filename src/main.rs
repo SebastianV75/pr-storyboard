@@ -137,6 +137,8 @@ pub struct App {
     /// What came of telling agents, by the folder of each pull request.
     told: wake::Told,
     tellings: Option<Receiver<wake::Told>>,
+    /// What didn't arrive and was said, or was so before the window opened. Nothing until that is known.
+    told_off: Option<HashSet<(PathBuf, (State, u64))>>,
     /// The folder has been read once.
     loaded: bool,
     images: ImageCache,
@@ -259,6 +261,7 @@ impl App {
             arrivals: None,
             told: wake::Told::new(),
             tellings: None,
+            told_off: None,
             loaded: false,
             images: ImageCache::new(Arc::new(|| {})).with_default_limits(image_limits()),
             shots: [None, None],
@@ -1414,13 +1417,17 @@ impl App {
             self.come_back(i);
             return;
         }
-        let told = self.told_now(i);
+        let asked = self.home(i).zip(self.answer_to(i));
+        let told = asked.as_ref().and_then(|(dir, d)| wake::withdraw(dir, d));
         // An answer given before this one counts again.
         let kept = match (&u.was, self.home(i)) {
             (Some(was), Some(dir)) => self.write(&dir, Some(was.clone())),
             _ => self.record(i, None),
         };
         if !kept {
+            if let Some((dir, d)) = asked.filter(|_| told == Some(State::Waiting)) {
+                let _ = wake::note(&dir, Some(&d), wake::WAIT);
+            }
             self.undo = Some(u);
             return;
         }
@@ -1433,20 +1440,19 @@ impl App {
         }
     }
 
-    /// Whether the agent was told the answer that counts for a PR, as it is on disk now.
-    fn told_now(&self, at: usize) -> Option<State> {
-        wake::state(&self.home(at)?, &self.answer_to(at)?)
-    }
-
     /// Takes in what came of telling agents. By now the PR is under Waiting and another one is open, so
     /// a request that didn't arrive has to say so by itself.
     pub fn hear_told(&mut self, new: wake::Told) {
-        let was = std::mem::replace(&mut self.told, new);
+        self.told = new;
+        let wrong = self.told.iter().filter(|(_, (state, _))| matches!(state, State::Failed(_) | State::Unsure));
+        let wrong: HashSet<_> = wrong.map(|(dir, came)| (dir.clone(), came.clone())).collect();
+        // What went wrong before the window opened is on its page.
+        let old = self.told_off.clone().unwrap_or_else(|| wrong.clone());
+        self.told_off.get_or_insert_default().extend(wrong);
         self.github.version += 1;
         for i in 0..self.prs.len() {
             let Some(now @ (State::Failed(_) | State::Unsure)) = self.told(i) else { continue };
-            // What went wrong before the window opened is on its page.
-            if !self.home(i).and_then(|dir| was.get(&dir)).is_some_and(|w| matches!(w, State::Waiting | State::Sending)) {
+            if self.home(i).is_some_and(|dir| self.told.get(&dir).is_some_and(|came| old.contains(&(dir, came.clone())))) {
                 continue;
             }
             let (who, id) = (self.worker(i), self.prs[i].id);
@@ -1456,7 +1462,7 @@ impl App {
 
     /// The same as the background said last. Nothing for an answer nobody had to be told.
     pub fn told(&self, at: usize) -> Option<&State> {
-        self.told.get(&self.home(at)?)
+        self.told.get(&self.home(at)?).map(|(state, _)| state)
     }
 
     /// Where the answer to a PR is kept. Samples have nowhere.
@@ -1713,7 +1719,8 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     let aged = refresh_ages(s, tx);
     let looked = notice_look(s, clock, tx);
     let updated = update_view::poll(s, tx);
-    late || arrived || sent || closed || aged || looked || updated || take_told(s) || take_told(s)
+    let told = take_told(s);
+    late || arrived || sent || closed || aged || looked || updated || take_told(s) || take_told(s) || told
 }
 
 /// Counts down what waits to be sent, and takes in how the rest went.

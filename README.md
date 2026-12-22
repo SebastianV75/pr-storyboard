@@ -143,12 +143,12 @@ Everything stays on this machine, in `~/.local/share/twoup/inbox` (or `TWOUP_DIR
 
 ### Agents in T3 Code
 
-When you request changes, Twoup sends your words to the T3 Code thread that created the PR, so the agent starts on them without being asked. The PR says how it went: on its way, received, or not delivered and why.
+When you request changes, Twoup sends your words to the T3 Code thread that created the PR, so the agent starts on them without being asked. The PR says how it went: sent, read by the agent, or not delivered and why.
 
 - **What it needs.** The `t3` command on this machine with T3 Code running, and an agent that ran `twoup add` inside the project, which is how Twoup learns where that repository is.
 - **When.** Only when you request changes, after the time to undo it. Approving and merging send nothing. Each answer is sent once, also if you close the window and open it again. If the agent was already waiting with `twoup reply --wait`, it gets the answer there and nothing is sent.
-- **What is sent.** Your requests, and the title, repository and number of the PR. Comments from GitHub are not included unless you put them in your request.
-- **When it can't.** Without T3 Code, with no thread for that PR, or with more than one, nothing is sent and your answer stays where `twoup reply` reads it. If sending is cut halfway, Twoup says it can't be sure and doesn't send it twice.
+- **What is sent.** Your requests, the repository and number of the PR, the commit or revision you reviewed, and how to answer. Comments from GitHub are not included unless you put them in your request.
+- **When it can't.** Without T3 Code, with no thread for that PR, or with more than one, nothing is sent and your answer stays where `twoup reply` reads it. The same goes for a PR made by a subagent, which T3 Code doesn't list, and for a thread that is waiting for you to answer a question. If the window was closed before it was sent, Twoup reads GitHub first, so a request about an older commit doesn't go out. If sending is cut halfway, Twoup says it can't be sure and doesn't send it twice.
 - **Turning it off.** Set `TWOUP_T3=off`. `TWOUP_T3` also takes the path of `t3` if it is somewhere unusual.
 
 ## Your GitHub pull requests

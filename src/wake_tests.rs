@@ -52,7 +52,7 @@ impl Box5 {
     }
 
     fn round(&self) {
-        round(self.root(), &|| self.t3());
+        round(self.root(), &|| self.t3(), now());
     }
 
     fn sent(&self) -> String {
@@ -180,13 +180,15 @@ fn without_one_thread_to_tell_the_answer_stays_and_it_says_why() {
     assert!(failed("odd", &|b| b.0.set("threads.json", "hello")).contains("could not read"));
     assert!(failed("down", &|b| b.0.set("mode", "down")).contains("No running T3 Code"));
     assert!(failed("refuse", &|b| b.0.set("mode", "refuse")).contains("not found"));
+    let asking = MADE.replace(r#""threadId":"made","#, r#""threadId":"made","waitingForInput":true,"#);
+    assert!(failed("asking", &|b| b.0.set("threads.json", &asking)).contains("asked you something else"));
     assert!(failed("no-folder", &|b| fs::remove_file(b.root().join(PROJECTS)).unwrap()).contains("where this project is"));
     assert!(failed("no-command", &|b| fs::remove_file(b.root().join("t3")).unwrap()).contains("did not start"));
 
     let b = Box5::new("none");
     let d = b.ask("Bigger");
     later(WAIT);
-    round(b.root(), &|| None);
+    round(b.root(), &|| None, now());
     assert_eq!((b.state(&d), b.reply().as_str()), (Some(State::Nowhere), "changes\nBigger"));
 }
 
@@ -195,6 +197,14 @@ fn one_that_may_have_arrived_is_never_sent_again() {
     // T3 Code took it and never answered.
     let b = Box5::new("hang");
     b.0.set("mode", "hang");
+    let d = b.ask("Bigger");
+    later(WAIT);
+    b.round();
+    b.round();
+    assert_eq!((b.times(), b.state(&d)), (1, Some(State::Unsure)));
+    // Or it took it, and the connection dropped before it said so.
+    let b = Box5::new("lost");
+    b.0.set("mode", "lost");
     let d = b.ask("Bigger");
     later(WAIT);
     b.round();
@@ -223,7 +233,7 @@ fn only_one_window_sends_and_another_goes_on_when_it_closes() {
     let first = alone(b.root()).unwrap().unwrap();
     let bin = b.root().join("t3");
     let told = watch(b.root(), move || Some(T3::at(bin.clone())), Arc::new(|| {}));
-    assert_eq!(told.recv_timeout(LIMIT).unwrap()[&b.dir()], State::Waiting);
+    assert_eq!(told.recv_timeout(LIMIT).unwrap()[&b.dir()], (State::Waiting, 0));
     thread::sleep(LOOK * 10);
     assert_eq!(b.times(), 0);
     drop(first);
@@ -332,9 +342,111 @@ fn the_window_says_what_came_of_it() {
         let short = state.short("An agent");
         assert!(short.is_none_or(|w| all.contains(&w)), "{all}");
     }
+    // One that goes wrong before the window saw it wait is said too, once.
+    for (due, says) in [(1, true), (1, false), (2, true)] {
+        edit(&b.dir(), |v| (v[0].state, v[0].due) = (State::Failed("no".into()), due)).unwrap();
+        let now = told(b.root());
+        rt.update(move |s, _| {
+            s.news = None;
+            s.hear_told(now.clone());
+        });
+        assert_eq!(rt.state.news.is_some(), says, "{due}");
+    }
     // Taking it back says that the agent may be at it already.
     edit(&b.dir(), |v| v[0].state = State::Sent).unwrap();
     press(&mut rt, "z");
     assert!(words(&mut rt).contains("may already have the request"));
     assert_eq!((b.reply().as_str(), notes(&b.dir()).len()), ("waiting", 0));
+}
+
+#[test]
+fn an_answer_that_is_no_longer_fresh_waits_until_github_is_read() {
+    let b = Box5::new("stale");
+    let github = b.root().join("github");
+    fs::create_dir_all(&github).unwrap();
+    let list = |read| keep(&github, "inbox.json", &github::Inbox { read, more: 1, ..Default::default() }).unwrap();
+    let ask = |words: &str| {
+        let d = Decision { head: Some("abc".into()), ..b.ask(words) };
+        inbox::answer(&b.dir(), None).unwrap();
+        inbox::answer(&b.dir(), Some(&d)).unwrap();
+        d
+    };
+    // On time it goes with the list there is.
+    list(now());
+    ask("Bigger");
+    later(WAIT);
+    b.round();
+    assert_eq!(b.times(), 1);
+    // Twoup was closed for a day.
+    let d = ask("Smaller");
+    later(86_400);
+    b.round();
+    assert_eq!((b.times(), b.state(&d)), (1, Some(State::Waiting)));
+    list(now());
+    b.round();
+    assert_eq!((b.times(), b.state(&d)), (2, Some(State::Sent)));
+    // GitHub can't be read: it says so in the end.
+    let d = ask("Rounder");
+    later(86_400);
+    let began = now();
+    round(b.root(), &|| b.t3(), began);
+    assert_eq!(b.state(&d), Some(State::Waiting));
+    later(PATIENCE + 1);
+    round(b.root(), &|| b.t3(), began);
+    assert!(matches!(b.state(&d), Some(State::Failed(why)) if why.contains("could not read GitHub")));
+    // The computer slept while it could still be undone: that time doesn't count, and the list is old.
+    let d = ask("Flatter");
+    later(3600);
+    slept(b.root());
+    b.round();
+    later(WAIT);
+    b.round();
+    assert_eq!((b.times(), b.state(&d)), (2, Some(State::Waiting)));
+    list(now());
+    b.round();
+    assert_eq!((b.times(), b.state(&d)), (3, Some(State::Sent)));
+}
+
+#[test]
+fn a_name_without_its_owner_reaches_nobody_elses_thread() {
+    let b = Box5::new("owner");
+    let git = |at: &Path, args: &[&str]| assert!(Command::new("git").arg("-C").arg(at).args(args).stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap().success());
+    let ask = || {
+        cli::add(&["--repo", "shop", "--pr", "5", "--title", "Pay", "--metric", "Load,8,3,ms"].map(String::from), b.root()).unwrap();
+        let revision = Story::load(b.root(), "shop", 5).unwrap().revision;
+        let d = Decision { revision, verdict: Verdict::Changes, requests: vec!["Bigger".into()], head: None, repo: None, merged: false };
+        let dir = inbox::folder(b.root(), "shop", 5);
+        inbox::answer(&dir, Some(&d)).unwrap();
+        later(WAIT);
+        b.round();
+        state(&dir, &d)
+    };
+    // `add` learns from where it runs, which is the checkout of these tests.
+    fs::remove_file(b.root().join(PROJECTS)).unwrap();
+    assert!(matches!(ask(), Some(State::Failed(why)) if why.contains("whose repository shop is")));
+    assert_eq!(b.times(), 0);
+    // The checkout says whose it is.
+    fs::remove_file(b.root().join(PROJECTS)).unwrap();
+    let there = b.root().join("there");
+    fs::create_dir(&there).unwrap();
+    git(&there, &["init"]);
+    git(&there, &["remote", "add", "origin", "git@github.com:Ana/shop.git"]);
+    learn(b.root(), "shop", &there).unwrap();
+    assert_eq!(known(b.root(), "shop").as_deref(), Some("ana/shop"));
+    for (url, name) in [("https://github.com/Bob/shop", Some("Bob/shop")), ("ssh://git@github.com/Bob/shop.git/", Some("Bob/shop")), ("https://github.com/Bob/other", None)] {
+        git(&there, &["remote", "set-url", "origin", url]);
+        assert_eq!(owned("shop", &there).as_deref(), name, "{url}");
+    }
+    learn(b.root(), "bob/shop", &there).unwrap();
+    assert_eq!(known(b.root(), "shop"), None);
+}
+
+#[test]
+fn taking_it_back_stops_it_or_says_it_is_too_late() {
+    let b = Box5::new("withdraw");
+    let d = b.ask("Bigger");
+    assert_eq!((withdraw(&b.dir(), &d), b.state(&d)), (Some(State::Waiting), None));
+    let d = b.ask("Smaller");
+    edit(&b.dir(), |v| set(v, &d, &State::Waiting, State::Sending)).unwrap();
+    assert_eq!((withdraw(&b.dir(), &d), b.state(&d)), (Some(State::Sending), Some(State::Sending)));
 }

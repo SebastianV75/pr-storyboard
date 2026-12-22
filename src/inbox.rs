@@ -89,8 +89,20 @@ pub fn answer(dir: &Path, d: Option<&Decision>) -> io::Result<()> {
 }
 
 fn write_answer(dir: &Path, d: Option<&Decision>, wait: u64) -> io::Result<()> {
+    if d.is_some_and(|d| d.verdict == Verdict::Changes) {
+        if d.is_some_and(|d| d.repo.is_some()) {
+            fs::create_dir_all(dir)?;
+        }
+        // Before the answer, so an agent that reads it right away is known to have it. A disk without
+        // locks tells nobody, and `twoup reply` still works.
+        match wake::note(dir, d, wait) {
+            Err(e) if e.kind() != io::ErrorKind::Unsupported => return Err(e),
+            _ => return put_answer(dir, d),
+        }
+    }
     put_answer(dir, d)?;
-    wake::note(dir, d, wait);
+    // The answer is saved, which is what counts: nothing goes out for one that isn't there.
+    let _ = wake::note(dir, d, wait);
     Ok(())
 }
 
@@ -111,7 +123,7 @@ fn put_answer(dir: &Path, d: Option<&Decision>) -> io::Result<()> {
 
 /// The same for one that comes back from GitHub: it may be late, and then a newer answer stays.
 pub fn answer_late(dir: &Path, d: &Decision) -> io::Result<()> {
-    if read::<Decision>(&dir.join("decision.json")).is_some_and(|now| now.revision > d.revision) { Ok(()) } else { write_answer(dir, Some(d), 0) }
+    if read::<Decision>(&dir.join("decision.json")).is_some_and(|now| now.revision > d.revision) { Ok(()) } else { write_answer(dir, Some(d), 2) }
 }
 
 /// The request made about a pull request nobody sent evidence for. An agent may leave the owner out,
