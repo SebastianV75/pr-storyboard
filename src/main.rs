@@ -605,7 +605,6 @@ fn main() {
         fonts: &[
             include_bytes!("../assets/fonts/InterVariable.ttf"),
             include_bytes!("../assets/fonts/IBMPlexMono-Regular.ttf"),
-            include_bytes!("../assets/fonts/IBMPlexMono-Medium.ttf"),
         ],
         families: ("Inter", "IBM Plex Mono"),
         on_key: Some(on_key),
