@@ -48,9 +48,26 @@ In `src/config.ts`, change `release` from `null` to `{ version: "0.1.0" }`. The 
 
 ## Where things are
 
-- `src/pages/index.astro`: the page and its words. What it says works should match [What works today](../README.md#what-works-today).
-- `src/components/demo.tsx`: the demo. It only shows what the app does today: the outlines are the ones `twoup add` finds in those captures, and the commands and their output are the real ones. The agent is scripted, and the page says so. The words and coordinates are in `src/lib/sample.ts`, and `capture.tsx` draws the captures.
-- `src/styles/global.css`: the colors in [docs/DESIGN.md](../docs/DESIGN.md).
+`src/pages/index.astro` only puts the sections in order. Each section is one file with its own words, so two people can work on two of them without touching the same file:
+
+| Part of the page | File |
+| --- | --- |
+| Header and navigation | `src/components/sections/header.astro` |
+| Headline, main buttons and demo | `src/components/sections/hero.astro` |
+| Works with any agent (`#agents`) | `src/components/sections/agents.astro` |
+| Your GitHub pull requests (`#github`) | `src/components/sections/github.astro` |
+| What works today (`#today`) | `src/components/sections/today.astro` |
+| It stays on your machine | `src/components/sections/local.astro` |
+| Install (`#install`) | `src/components/sections/install.astro` |
+| Footer | `src/components/sections/footer.astro` |
+
+What the page says it does should match [What works today](../README.md#what-works-today).
+
+- `src/styles/tokens.css`: every color, size, space, radius, shadow, layer and curve, named by what it is for. It follows [docs/DESIGN.md](../docs/DESIGN.md). Components write no values of their own, and `tests/tokens.test.mjs` checks it.
+- `src/components/ui/`: shadcn/ui, adjusted to the tokens. Add more with `npx shadcn@latest add <name>`, then move its sizes, colors and shadows to the tokens: the test lists what is left.
+- `src/components/twoup/`: what is Twoup's own, such as the seam, the headline, a block of commands or a section.
+- `src/components/demo/`: the demo. `demo.tsx` holds what happens and `use-seam.ts` moves the seam. It only shows what the app does today: the outlines are the ones `twoup add` finds in those captures, and the commands and their output are the real ones. The agent is scripted, and the page says so. The words and coordinates are in `src/lib/sample.ts`, and `capture.tsx` draws the captures.
+- `src/layouts/page.astro`: the metadata, and the theme before anything is painted.
 - `src/assets/fonts/`: the app's Inter, cut down to the characters the page uses, and IBM's own Latin file of Plex Mono, whose license reserves the name for unmodified files. Other characters fall back to a system font.
 - `src/assets/shots/`: the app's own window with the demo's pull request, taken from a debug build. Its GitHub list is sample data. The outlines are the ones the app found.
 - `public/og.png`: made from the page with `npm run og`, after a build.

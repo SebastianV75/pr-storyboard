@@ -1,0 +1,24 @@
+---
+import Fact from "@/components/twoup/fact.astro";
+import Section from "@/components/twoup/section.astro";
+import SectionHeading from "@/components/twoup/section-heading.astro";
+
+const today = [
+  [
+    "Works",
+    "Agents send captures and measurements. You approve or ask for changes, and they read your answer. Your GitHub pull requests are listed and sorted. You merge your own and review the others from the app, with ten seconds to undo.",
+  ],
+  [
+    "Samples only",
+    "Problems found for you, your request checked against the result, and behavior timelines. Until you have pull requests of your own, the app opens with seven samples that show where it is going.",
+  ],
+  ["Not yet", "Asking for changes on your own pull request reaches your agent, not GitHub. Captures are not published there either."],
+];
+---
+
+<Section id="today">
+  <SectionHeading>What works today</SectionHeading>
+  <dl class="grid gap-x-gutter gap-y-stack md:col-span-2 md:grid-cols-3">
+    {today.map(([name, text]) => <Fact name={name} text={text} />)}
+  </dl>
+</Section>
