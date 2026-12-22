@@ -3,6 +3,7 @@
 use crate::capture;
 use crate::data::{Capture, Evidence, Met, Status};
 use crate::flow::{self, Group, Step};
+use crate::outbox::{Failure, Stage};
 use crate::theme::*;
 use crate::ui::*;
 use crate::{App, ListEntry, evidence};
@@ -57,10 +58,23 @@ fn open_row(s: &App) -> String {
     format!("pr-{}", s.pr().key())
 }
 
+/// Whether this press is the end of a double one. It would decide the next PR, or answer a question
+/// nobody has read.
+fn too_soon(s: &App, tx: &Tx) -> bool {
+    tx.clock() < s.calm
+}
+
 pub fn merge(s: &mut App, tx: &mut Tx) {
-    let was = s.confirming;
+    if too_soon(s, tx) {
+        return;
+    }
+    let was = (s.confirming, s.sel, s.doubts.len());
+    let sent = s.outbox.orders.len();
     s.merge();
-    if s.confirming && !was {
+    if (s.confirming, s.sel, s.doubts.len()) != was || s.outbox.orders.len() != sent {
+        s.calm = tx.clock() + crate::CALM;
+    }
+    if s.confirming && !was.0 {
         // Never on "Merge anyway": a second press must be meant.
         hand_focus(tx, "cancel-merge".into());
     } else if !s.confirming {
@@ -71,6 +85,7 @@ pub fn merge(s: &mut App, tx: &mut Tx) {
 pub fn send_it(s: &mut App, tx: &mut Tx) {
     s.send();
     if !s.composing {
+        s.calm = tx.clock() + crate::CALM;
         hand_focus(tx, open_row(s));
     }
 }
@@ -147,10 +162,39 @@ pub fn open_there(s: &mut App, tx: &mut Tx) {
 }
 
 pub fn undo(s: &mut App, tx: &mut Tx) {
-    let some = s.undo.is_some();
+    let (some, orders) = (s.undo.is_some(), s.outbox.orders.len());
     s.undo();
-    if some && s.undo.is_none() {
+    if s.outbox.orders.len() < orders {
+        taken_back(s, tx);
+    } else if some && s.undo.is_none() {
         tx.announce(format!("Restored #{}", s.pr().id), LiveRegion::Polite);
+        hand_focus(tx, open_row(s));
+    }
+}
+
+/// Takes back one decision, before it is sent.
+fn recall(s: &mut App, id: u32, tx: &mut Tx) {
+    if s.recall(id) {
+        taken_back(s, tx);
+    }
+}
+
+fn taken_back(s: &mut App, tx: &mut Tx) {
+    s.outbox.held = false;
+    s.calm = tx.clock() + crate::CALM;
+    hand_focus(tx, open_row(s));
+}
+
+/// Closes a card, and opens what it is about if asked to.
+fn close_card(s: &mut App, id: u32, show: bool, tx: &mut Tx) {
+    s.outbox.held = false;
+    if tx.focus_within("outbox") {
+        hand_focus(tx, open_row(s));
+    }
+    let Some(i) = s.outbox.orders.iter().position(|o| o.id() == id) else { return };
+    let at = s.outbox.orders.remove(i).at;
+    if show && s.group(at).is_some() {
+        s.come_back(at);
         hand_focus(tx, open_row(s));
     }
 }
@@ -301,8 +345,12 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         body = body.child(el().key("sidebar-place").h_full().child(memo("sidebar", (dark, side_fp, stories), || sidebar(s, &t))));
     }
     body = body.child(row().key("panel").grow(1.0).min_w(0.0).h_full().py(8.0).pr(8.0).pl(if side { 0.0 } else { 8.0 }).child(framed));
-    if let Some(b) = toast(s, &t, 8.0 + (detail_w - inner) / 2.0, inner).filter(|_| !s.composing) {
-        body = body.child(b);
+    if !s.composing {
+        // One on top of the other, so no notice covers the Undo of another.
+        let (said, sent) = (toast(s, &t, inner), outbox(s, &t, inner));
+        if said.is_some() || sent.is_some() {
+            body = body.child(col().key("notices").pin(None, None, Some(8.0 + (detail_w - inner) / 2.0), Some(28.0)).items_end().gap(8.0).children(sent).children(said));
+        }
     }
     if shown && !wide {
         // No room beside the list: it comes out over it, and goes back once it has been used.
@@ -565,6 +613,9 @@ fn waits(s: &App, i: usize) -> Option<String> {
     if let Some(until) = s.later.get(&i) {
         return Some(format!("Postponed, {}", flow::back_in(until.saturating_sub(crate::inbox::now()))));
     }
+    if let Some(o) = s.outbox.of(i) {
+        return Some(if o.stage == Stage::Waiting { "Decided. You can still undo it".into() } else { "On its way to GitHub".into() });
+    }
     let who = s.worker(i);
     (s.status[i] == Status::Agent).then(|| if s.prs[i].added.is_some() { format!("Waiting for {who}") } else { format!("{who} is working on it") })
 }
@@ -574,6 +625,9 @@ fn summary(s: &App, i: usize) -> String {
     let p = s.prs[i];
     if let Some(why) = waits(s, i) {
         return why;
+    }
+    if let Some(f) = s.outbox.returned.get(&i) {
+        return format!("{}. {}", f.what, f.why);
     }
     if let Some(f) = p.findings.first() {
         return f.title.into();
@@ -725,6 +779,55 @@ fn arrive() -> Transition {
     Transition { insertion: Effect::opacity(0.7), ..Transition::opacity() }
 }
 
+/// The last decision didn't get through: why, until there is another one.
+fn came_back(t: &Theme, f: &Failure) -> El {
+    row()
+        .key("came-back")
+        .role("group")
+        .label("Your last decision")
+        .w_full()
+        .px(12.0)
+        .py(9.0)
+        .gap(10.0)
+        .radius(8.0)
+        .fill(t.red_soft)
+        .child(text(f.what).font(MEDIUM).color(t.red).single_line())
+        .child(text(f.why.clone()).font(BODY).color(t.text).wrap().grow(1.0).min_w(0.0))
+}
+
+/// What is on its way to GitHub, one card each, the last one at the bottom.
+fn outbox(s: &App, t: &Theme, room: f32) -> Option<El> {
+    if s.outbox.orders.is_empty() {
+        return None;
+    }
+    let mut e = col().key("outbox").role("group").label("On its way to GitHub").items_end().gap(8.0).on_hover_change(|s: &mut App, over, _| s.outbox.held = over);
+    // The letter does nothing while a request is being written, and an earlier Undo goes first.
+    let z = s.outbox.last_waiting().filter(|_| !s.composing && s.undo.is_none());
+    for o in &s.outbox.orders {
+        let id = o.id();
+        let mut card = row().key(format!("order-{id}")).min_h(38.0).pl(14.0).pr(5.0).py(4.0).gap(6.0).items_center().radius(10.0).fill(t.popover).border(1.0, t.line_strong);
+        card = card.shadow(8.0, 24.0, rune::Color::BLACK.alpha(if t.dark { 0.5 } else { 0.12 })).max_w(room.min(460.0));
+        // Only the words are read out, once for each step. The seconds would never let it finish.
+        let said = text(o.say()).key("order-said").role("status").live_region(LiveRegion::Polite).font(MEDIUM).color(t.text).wrap().min_w(0.0).shrink();
+        card = match &o.stage {
+            Stage::Waiting => {
+                let left = if s.outbox.paused { "paused".into() } else { format!("in {} s", o.seconds()) };
+                let undo = button(t, &format!("undo-{id}"), "Undo", Some("Z").filter(|_| z == Some(id)), false).label(format!("Undo. {}", o.say()));
+                card.child(said).child(text(left).key("order-left").font(MEDIUM).color(t.text_2).single_line().w(52.0).a11y_hidden()).child(undo.on_press(move |s: &mut App, tx: &mut Tx| recall(s, id, tx)))
+            }
+            Stage::Sending => card.pr(14.0).child(said),
+            Stage::Sent(_) => card.child(icon(CHECK, 16.0, t.green)).child(said.pr(8.0)).child(icon_button(t, &format!("close-{id}"), "Dismiss", CROSS).on_press(move |s: &mut App, tx: &mut Tx| close_card(s, id, false, tx))),
+            Stage::Failed(_) => card
+                .child(icon("M5 5l6 6M11 5l-6 6", 16.0, t.red))
+                .child(said.pr(8.0))
+                .children(s.group(o.at).filter(|_| s.sel != o.at || !s.listed()).map(|_| button(t, &format!("show-{id}"), "Show", None, false).label(format!("Show #{}", s.prs[o.at].id)).on_press(move |s: &mut App, tx: &mut Tx| close_card(s, id, true, tx))))
+                .child(icon_button(t, &format!("close-{id}"), "Dismiss", CROSS).on_press(move |s: &mut App, tx: &mut Tx| close_card(s, id, false, tx))),
+        };
+        e = e.child(card.transition(Transition::offset(0.0, 12.0).combined(Transition::opacity())).transition_motion(motion::SETTLE, motion::SNAP_EXIT));
+    }
+    Some(e)
+}
+
 fn detail(s: &App, t: &Theme, k: &Kit, w: f32, inner: f32) -> El {
     if !s.listed() {
         return empty(s, t);
@@ -740,6 +843,7 @@ fn detail(s: &App, t: &Theme, k: &Kit, w: f32, inner: f32) -> El {
         .child(text(p.title).role("heading").level(1).font(TITLE).color(t.text).wrap())
         .child(headline(s, t).mt(10.0))
         .child(memo("detail-meta", (t.dark, p.uid(), age.as_str(), s.github.version), || meta(s, t).mt(8.0)))
+        .children(s.outbox.returned.get(&s.sel).map(|f| came_back(t, f).mt(16.0)))
         .children(alarms(s, t).map(|e| e.mt(16.0)));
     if let Some(g) = p.github.filter(|g| p.prompt.is_empty() && !g.body.is_empty()) {
         // Whoever opened it wrote this, so it doesn't pass for the person's request.
@@ -770,16 +874,18 @@ fn detail(s: &App, t: &Theme, k: &Kit, w: f32, inner: f32) -> El {
         .child(top_bar(s, t, inner))
         .child(el().grow(1.0).min_h(0.0).w_full().child(scroll));
     if s.composing {
+        // Over the composer it would cover the words.
+        e = e.children(outbox(s, t, inner).map(|o| row().w_full().justify_center().pb(10.0).child(row().w(inner).justify_end().child(o))));
         e = e.child(composer(s, t, k, inner));
     }
     e
 }
 
-fn toast(s: &App, t: &Theme, right: f32, room: f32) -> Option<El> {
+fn toast(s: &App, t: &Theme, room: f32) -> Option<El> {
     let said = s.problem.as_ref().or(s.news.as_ref()).or(s.undo.as_ref().filter(|_| s.notice).map(|u| &u.said))?;
     let undo = (s.problem.is_none() && s.news.is_none()).then(|| button(t, "undo", "Undo", Some("Z"), false).on_press(undo));
     Some(
-        row().key("toast").role("status").live_region(LiveRegion::Polite).on_hover_change(|s: &mut App, over, _| s.held = over).pin(None, None, Some(right), Some(28.0)).transition(Transition::offset(0.0, 12.0).combined(Transition::opacity())).transition_motion(motion::SETTLE, motion::SNAP_EXIT).child(
+        row().key("toast").role("status").live_region(LiveRegion::Polite).on_hover_change(|s: &mut App, over, _| s.held = over).transition(Transition::offset(0.0, 12.0).combined(Transition::opacity())).transition_motion(motion::SETTLE, motion::SNAP_EXIT).child(
             row()
                 .h(38.0)
                 .pl(14.0)
@@ -816,11 +922,17 @@ fn actions(s: &App, t: &Theme, inner: f32) -> El {
         .child(el().grow(1.0));
     let n = p.findings.len();
     if s.confirming {
-        let what = if n == 1 { "this finding".to_owned() } else { format!("{n} findings") };
+        let there = s.on_github(s.sel).is_some();
+        let (short, whole) = if there {
+            crate::outbox::question(&s.doubts, p.id)
+        } else {
+            let q = format!("Merge with {} open?", if n == 1 { "this finding".to_owned() } else { format!("{n} findings") });
+            (q.clone(), q)
+        };
         e = e
-            .child(text(format!("Merge with {what} open?")).key("merge-question").role("alert").font(MEDIUM).color(t.text).pr(4.0).transition(Transition::offset(8.0, 0.0).combined(Transition::opacity())).transition_motion(motion::SNAP, Anim::INSTANT))
+            .child(text(short).label(whole.clone()).help(whole).key("merge-question").role("alert").font(MEDIUM).color(t.text).pr(4.0).transition(Transition::offset(8.0, 0.0).combined(Transition::opacity())).transition_motion(motion::SNAP, Anim::INSTANT))
             .child(button(t, "cancel-merge", "Cancel", Some("Esc"), false).on_press(cancel).transition_motion(motion::SNAP, Anim::INSTANT))
-            .child(button(t, "merge", "Merge anyway", Some("M"), true).on_press(merge).transition_motion(motion::SNAP, Anim::INSTANT));
+            .child(button(t, "merge", if there && s.doubts.is_empty() { "Merge" } else { "Merge anyway" }, Some("M"), true).on_press(merge).transition_motion(motion::SNAP, Anim::INSTANT));
         return e;
     }
     if matches!(s.group(s.sel), Some(Group::Decide)) {
@@ -829,7 +941,9 @@ fn actions(s: &App, t: &Theme, inner: f32) -> El {
     // A sample an agent works on has nothing to take back or to give anyone.
     let answered = s.status[s.sel] == Status::Agent && p.added.is_some();
     let (first, other) = s.steps();
-    e.children(answered.then(|| button(t, "again", "Decide again", None, false).on_press(decide_again)))
+    let there = s.on_github(s.sel).is_some() && first != Step::Open && other != Some(Step::Open);
+    e.children(there.then(|| icon_button(t, "open-there", "Open on GitHub (O)", "M6.500 3.500h-3v9h9v-3M9 3h4v4M13 3 7.500 8.500").shortcut_hint("O").on_press(open_there)))
+        .children(answered.then(|| button(t, "again", "Decide again", None, false).on_press(decide_again)))
         .children(other.map(|o| step(t, o, false)))
         .children((first != Step::Copy || !s.asked[s.sel].is_empty()).then(|| step(t, first, true)))
 }
@@ -844,6 +958,11 @@ fn step(t: &Theme, what: Step, first: bool) -> El {
         Step::Fix => b("request", "Ask for a fix", Some("R")).on_press(compose),
         Step::Open => b("open-there", "Open on GitHub", Some("O")).on_press(open_there),
         Step::Copy => b("copy", "Copy request", None).on_press(copy_request),
+        Step::Undo => b("take-back", "Undo", None).on_press(|s: &mut App, tx: &mut Tx| {
+            if let Some(id) = s.outbox.of(s.sel).map(|o| o.id()) {
+                recall(s, id, tx);
+            }
+        }),
         Step::Resume => b("later", "Bring it back", Some("H")).on_press(postpone),
     }
 }
@@ -1204,7 +1323,10 @@ fn composer(s: &App, t: &Theme, k: &Kit, w: f32) -> El {
     let send = button(t, "send", "Send", Some(if cfg!(target_os = "macos") { "⌘ ↵" } else { "Ctrl ↵" }), true);
     let send = if s.can_send() { send.on_press(send_it) } else { send.disabled(true).opacity(0.4) };
     // Where it goes, before it goes.
-    let reads = (p.added.is_some() && s.problem.is_none()).then(|| text(format!("Stays on this machine, not on GitHub. {} reads it with twoup reply", if s.story(s.sel).is_some() { p.agent } else { "Your agent" })).key("send-where").font(SMALL).color(t.text_2).wrap().min_w(0.0).shrink());
+    let who = if s.story(s.sel).is_some() { p.agent } else { "Your agent" };
+    let login = s.github.inbox.as_ref().map_or("you", |i| &i.login);
+    let goes = if s.asks_there() { format!("Goes to GitHub as a review by {login}, 10 seconds after you send it") } else { format!("Stays on this machine, not on GitHub. {who} reads it with twoup reply") };
+    let reads = (p.added.is_some() && s.problem.is_none()).then(|| text(goes).key("send-where").font(SMALL).color(t.text_2).wrap().min_w(0.0).shrink());
     let field = TextArea::new(&s.note)
         .plain()
         .auto_grow(1, 6)

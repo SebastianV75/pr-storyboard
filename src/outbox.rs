@@ -1,0 +1,624 @@
+//! What is on its way to GitHub. A decision waits here a few seconds, while it can still be undone,
+//! and is sent once. It lives in the window's memory only: closing the window sends nothing, and
+//! nothing is sent later by opening it again.
+
+use crate::github::{Ci, Fits, Gh, Now, Pull, Review, State, Trouble};
+use crate::inbox::{self, Decision, Verdict};
+use crate::{App, flow};
+use rune::Waker;
+use std::collections::HashMap;
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::thread;
+use std::time::Duration;
+
+/// How deciding works, for what could reasonably be otherwise. Change it here and nowhere else.
+#[derive(Clone, Copy, Debug)]
+pub struct Rules {
+    /// One key merges when everything is green. Without it, merging always asks first.
+    pub one_key: bool,
+    /// What is asked for on your own pull request also goes to GitHub, as a comment. Without it, only
+    /// your agent gets it, through `twoup reply`.
+    pub own_requests_there: bool,
+}
+
+impl Rules {
+    pub const NOW: Rules = Rules { one_key: true, own_requests_there: false };
+}
+
+/// Seconds a decision can be undone before it is sent.
+pub const WAIT: f64 = 10.0;
+/// Seconds it says that it arrived.
+const SAID: f64 = 6.0;
+/// How many can be on their way at once. Each has its own Undo on screen.
+const MOST: usize = 4;
+/// Seconds without a tick after which nobody can have been watching the countdown.
+const GAP: u64 = 30;
+/// Times GitHub is asked again when it has no answer yet, and the rest between them.
+const TRIES: u32 = 4;
+const REST: Duration = Duration::from_millis(if cfg!(test) { 5 } else { 2000 });
+
+/// What a person says yes with, for the open pull request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Yes {
+    /// Yours goes in, on GitHub.
+    Merge,
+    /// Somebody else's gets your approval, on GitHub.
+    Approve,
+    /// The agent is told on this machine. Nothing goes to GitHub.
+    Here,
+    /// A sample. Nothing happens anywhere.
+    Sample,
+}
+
+/// A reason to ask before merging.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Doubt {
+    Fail,
+    Running,
+    NoChecks,
+    Changes,
+    /// GitHub hasn't worked out yet whether there are conflicts.
+    Fits,
+    Alarm,
+    /// Its code or its comments are not here, so nobody can have read them.
+    Unread,
+}
+
+impl Doubt {
+    pub fn say(self) -> &'static str {
+        match self {
+            Doubt::Fail => "Checks fail",
+            Doubt::Running => "Checks are running",
+            Doubt::NoChecks => "No checks",
+            Doubt::Changes => "Changes requested",
+            Doubt::Fits => "Conflicts not known yet",
+            Doubt::Alarm => "Security warning",
+            Doubt::Unread => "Not all of it is here to read",
+        }
+    }
+}
+
+/// What GitHub says that asks for a second thought.
+fn doubts(g: &Pull) -> Vec<Doubt> {
+    let checks = match g.ci {
+        Ci::Fail => Some(Doubt::Fail),
+        Ci::Running => Some(Doubt::Running),
+        Ci::None => Some(Doubt::NoChecks),
+        Ci::Pass => None,
+    };
+    let changes = (g.review == Review::Changes).then_some(Doubt::Changes);
+    checks.into_iter().chain(changes).chain((g.fits == Fits::Unknown).then_some(Doubt::Fits)).collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Act {
+    Merge,
+    Approve,
+    Request(Vec<String>),
+}
+
+impl Act {
+    fn doing(&self, n: u32) -> String {
+        match self {
+            Act::Merge => format!("Merging #{n} on GitHub"),
+            Act::Approve => format!("Approving #{n} on GitHub"),
+            Act::Request(_) => format!("Requesting changes on #{n}"),
+        }
+    }
+
+    fn done(&self, n: u32) -> String {
+        match self {
+            Act::Merge => format!("Merged #{n} on GitHub"),
+            Act::Approve => format!("Approved #{n} on GitHub"),
+            Act::Request(_) => format!("Requested changes on #{n}"),
+        }
+    }
+
+    fn not(&self) -> &'static str {
+        match self {
+            Act::Merge => "Not merged",
+            Act::Approve => "Not approved",
+            Act::Request(_) => "Request not sent",
+        }
+    }
+}
+
+/// Everything that is needed to send a decision, as it was when it was taken.
+#[derive(Clone, Debug)]
+pub struct Job {
+    id: u32,
+    /// The pull request that was on screen. Only this commit gets the decision.
+    pull: Pull,
+    /// Whose list it was on.
+    login: String,
+    act: Act,
+    /// What the person was told before confirming.
+    accepted: Vec<Doubt>,
+    /// Where the answer is written once GitHub has it, and what it says.
+    dir: PathBuf,
+    answer: Decision,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stage {
+    Waiting,
+    Sending,
+    Sent(String),
+    Failed(Failure),
+}
+
+/// Why a decision came back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failure {
+    /// "Not merged", or that nobody knows.
+    pub what: &'static str,
+    pub why: String,
+}
+
+pub struct Order {
+    pub at: usize,
+    job: Job,
+    pub stage: Stage,
+    /// Seconds until it is sent, or until it stops saying that it was.
+    left: f64,
+    /// The clock and the time of day at the last tick.
+    seen: Option<(f64, u64)>,
+}
+
+impl Order {
+    pub fn id(&self) -> u32 {
+        self.job.id
+    }
+
+    /// It can still change what happens to its pull request.
+    fn active(&self) -> bool {
+        matches!(self.stage, Stage::Waiting | Stage::Sending)
+    }
+
+    pub fn seconds(&self) -> u32 {
+        self.left.ceil().max(1.0) as u32
+    }
+
+    pub fn say(&self) -> String {
+        let n = self.job.pull.number;
+        match &self.stage {
+            Stage::Waiting => self.job.act.doing(n),
+            Stage::Sending => format!("{} now", self.job.act.doing(n)),
+            Stage::Sent(said) => said.clone(),
+            Stage::Failed(f) => format!("#{n}: {}. {}", f.what.to_lowercase(), f.why),
+        }
+    }
+}
+
+/// How one was sent.
+pub struct Done {
+    id: u32,
+    end: Result<String, Failure>,
+    /// The pull request as it was last read, and whether it is still open.
+    now: Option<(Pull, State)>,
+}
+
+/// The window's side of [`watch`].
+pub struct Line {
+    send: Sender<Job>,
+    done: Receiver<Done>,
+}
+
+pub struct Outbox {
+    pub rules: Rules,
+    /// Oldest first.
+    pub orders: Vec<Order>,
+    /// Why the last decision on a pull request came back, until there is another one.
+    pub returned: HashMap<usize, Failure>,
+    pub line: Option<Line>,
+    /// The pointer is on one of them: none of them is sent meanwhile.
+    pub held: bool,
+    /// The countdown stands still.
+    pub paused: bool,
+    /// Said to whoever tries to undo what already left.
+    left: Option<String>,
+    next: u32,
+}
+
+impl Default for Outbox {
+    fn default() -> Outbox {
+        Outbox { rules: Rules::NOW, orders: Vec::new(), returned: HashMap::new(), line: None, held: false, paused: false, left: None, next: 0 }
+    }
+}
+
+impl Outbox {
+    /// What is on its way for a row.
+    pub fn of(&self, at: usize) -> Option<&Order> {
+        self.orders.iter().find(|o| o.at == at && o.active())
+    }
+
+    /// The one `z` takes back.
+    pub fn last_waiting(&self) -> Option<u32> {
+        self.orders.iter().rev().find(|o| o.stage == Stage::Waiting).map(Order::id)
+    }
+
+    /// Nothing that waits is sent anymore.
+    pub fn close(&mut self) {
+        self.orders.retain(|o| o.stage != Stage::Waiting);
+    }
+
+    /// Moves the countdowns on. Returns whether what is on screen changed, and when to come back.
+    pub fn tick(&mut self, clock: f64, time: u64, held: bool) -> (bool, Option<f64>) {
+        let stood = std::mem::replace(&mut self.paused, held);
+        let mut changed = stood != held && !self.orders.is_empty();
+        let mut next: Option<f64> = None;
+        for i in 0..self.orders.len() {
+            let o = &mut self.orders[i];
+            if matches!(o.stage, Stage::Sending | Stage::Failed(_)) {
+                continue;
+            }
+            let (was, then) = o.seen.replace((clock, time)).unwrap_or((clock, time));
+            if o.stage == Stage::Waiting && time.abs_diff(then) > GAP {
+                // Sleeping, most likely. Waking up must not merge anything.
+                self.fail(i, "The countdown was interrupted, so nothing was sent.".into());
+                changed = true;
+                continue;
+            }
+            let shown = o.seconds();
+            if !held && !stood {
+                o.left -= clock - was;
+            }
+            if o.left > 0.0 {
+                changed |= o.stage == Stage::Waiting && o.seconds() != shown;
+                let due = clock + (o.left - (o.left.ceil() - 1.0)).max(0.02);
+                next = Some(next.map_or(due, |n| n.min(due)));
+                continue;
+            }
+            changed = true;
+            if o.stage == Stage::Waiting {
+                let sent = self.line.as_ref().is_some_and(|l| l.send.send(o.job.clone()).is_ok());
+                if sent {
+                    o.stage = Stage::Sending;
+                    self.left = Some(format!("#{} is already on its way to GitHub. It can't be undone here", o.job.pull.number));
+                } else {
+                    self.fail(i, "Twoup could not start sending it. Open it again to retry.".into());
+                }
+            }
+        }
+        self.orders.retain(|o| o.left > 0.0 || !matches!(o.stage, Stage::Sent(_)));
+        (changed, next)
+    }
+
+    fn fail(&mut self, i: usize, why: String) {
+        let f = Failure { what: self.orders[i].job.act.not(), why };
+        self.returned.insert(self.orders[i].at, f.clone());
+        self.orders[i].stage = Stage::Failed(f);
+    }
+}
+
+impl App {
+    /// What yes means for a row, or why it can't be said here.
+    pub fn yes(&self, at: usize) -> Result<Yes, String> {
+        let told = self.status[at] == crate::data::Status::New;
+        let Some(g) = self.on_github(at) else { return Ok(if told { Yes::Here } else { Yes::Sample }) };
+        if !g.mine {
+            return Ok(Yes::Approve);
+        }
+        let why = if g.draft {
+            "It's a draft. Mark it as ready on GitHub first"
+        } else if g.fits == Fits::Conflicts {
+            "It has conflicts, so it can't be merged yet. Press R to ask for a fix"
+        } else if g.review == Review::Needed {
+            "Someone else has to review it before it can be merged"
+        } else {
+            return Ok(Yes::Merge);
+        };
+        // The agent can still be told that its evidence is fine.
+        if told && self.story(at).is_some() { Ok(Yes::Here) } else { Err(why.into()) }
+    }
+
+    /// Reasons to think twice before merging a row, all of them.
+    pub fn doubts(&self, at: usize) -> Vec<Doubt> {
+        let Some(g) = self.on_github(at) else { return Vec::new() };
+        let d = self.github.details.get(&at);
+        let mut v = doubts(g);
+        v.extend(d.is_some_and(|d| d.notes.iter().any(|n| n.alarm)).then_some(Doubt::Alarm));
+        let read = d.is_some_and(|d| d.trouble.is_none() && (g.files == 0 || d.head.as_ref() == Some(&g.head_sha)));
+        v.extend((!read).then_some(Doubt::Unread));
+        v
+    }
+
+    /// Puts a decision about the open pull request on its way. It can be undone until it is sent.
+    pub fn queue(&mut self, act: Act, accepted: Vec<Doubt>) {
+        let at = self.sel;
+        let Some(g) = self.on_github(at) else { return };
+        if self.outbox.of(at).is_some() {
+            return;
+        }
+        if self.outbox.orders.iter().filter(|o| o.active()).count() >= MOST {
+            self.news = Some(format!("{MOST} decisions are on their way. Wait for one to arrive"));
+            return;
+        }
+        let Some(login) = self.github.inbox.as_ref().map(|i| i.login.clone()) else { return };
+        let story = self.story(at);
+        let requests = if let Act::Request(r) = &act { r.clone() } else { Vec::new() };
+        let answer = Decision {
+            revision: story.map_or(0, |s| s.revision),
+            verdict: if requests.is_empty() { Verdict::Approved } else { Verdict::Changes },
+            requests,
+            head: Some(g.head_sha.clone()),
+            repo: story.is_none().then(|| g.repo.clone()),
+            merged: act == Act::Merge,
+        };
+        let dir = story.map_or_else(|| inbox::folder(&self.root, &g.repo, g.number), |s| inbox::folder(&self.root, &s.repo, s.pr));
+        self.outbox.next += 1;
+        let job = Job { id: self.outbox.next, pull: g.clone(), login, act, accepted, dir, answer };
+        self.resume(at);
+        self.leave(|s| {
+            // `z` is for this one now, not for something decided before it.
+            (s.undo, s.notice) = (None, false);
+            s.outbox.returned.remove(&at);
+            // Only one card for each pull request.
+            s.outbox.orders.retain(|o| o.at != at);
+            s.outbox.left = None;
+            s.outbox.orders.push(Order { at, job, stage: Stage::Waiting, left: WAIT, seen: None });
+        });
+    }
+
+    /// Takes a decision back before it is sent. Returns whether it was in time.
+    pub fn recall(&mut self, id: u32) -> bool {
+        let Some(i) = self.outbox.orders.iter().position(|o| o.id() == id && o.stage == Stage::Waiting) else { return false };
+        let o = self.outbox.orders.remove(i);
+        self.come_back(o.at);
+        self.news = Some(format!("Undone. Nothing about #{} was sent to GitHub", o.job.pull.number));
+        true
+    }
+
+    /// Why there is nothing left to take back, if something was sent.
+    pub fn too_late(&self) -> Option<String> {
+        self.outbox.left.clone()
+    }
+
+    /// Takes back what waits about something that is no longer what was on screen.
+    pub fn check_orders(&mut self) {
+        for i in 0..self.outbox.orders.len() {
+            let o = &self.outbox.orders[i];
+            if o.stage != Stage::Waiting {
+                continue;
+            }
+            let revision = self.story(o.at).map_or(0, |s| s.revision);
+            let why = match self.on_github(o.at) {
+                None => "It's no longer open on GitHub.",
+                Some(g) if g.head_sha != o.job.pull.head_sha => PUSHED,
+                Some(_) if revision != o.job.answer.revision => "The agent sent new evidence. Look at it first.",
+                _ => continue,
+            };
+            self.outbox.fail(i, why.into());
+        }
+    }
+
+    /// Takes in how the ones that were sent went. Returns whether there was any.
+    pub fn take_sent(&mut self) -> bool {
+        let all: Vec<Done> = self.outbox.line.iter().flat_map(|l| l.done.try_iter()).collect();
+        let any = !all.is_empty();
+        for d in all {
+            let Some(i) = self.outbox.orders.iter().position(|o| o.id() == d.id) else { continue };
+            let (at, job) = (self.outbox.orders[i].at, self.outbox.orders[i].job.clone());
+            let sent = d.end.is_ok();
+            match d.end {
+                Ok(said) => {
+                    self.outbox.left = Some(format!("{said}. It can't be undone here"));
+                    let o = &mut self.outbox.orders[i];
+                    (o.stage, o.left, o.seen) = (Stage::Sent(said), SAID, None);
+                }
+                Err(f) => {
+                    self.outbox.left = None;
+                    self.outbox.orders[i].stage = Stage::Failed(f.clone());
+                    self.outbox.returned.insert(at, f);
+                }
+            }
+            // Nobody else knows it sooner than who just asked.
+            if let Some((p, state)) = d.now
+                && self.on_github(at).is_some_and(|g| g.same(&p))
+            {
+                let back = self.outbox.returned.remove(&at);
+                let open = state == State::Open;
+                if !open || self.on_github(at) != Some(&p) {
+                    self.place(at, Some(&p).filter(|_| open));
+                }
+                self.outbox.returned.extend(back.filter(|_| open).map(|f| (at, f)));
+            }
+            if sent {
+                // Also when the answer could not be written: it is true on GitHub.
+                self.status[at] = crate::standing(true, Some(&job.answer), self.on_github(at));
+                self.asked[at] = job.answer.requests;
+            }
+            self.age_due = 0;
+        }
+        if any {
+            self.settle_selection();
+            self.want();
+            self.say_look();
+        }
+        any
+    }
+}
+
+const PUSHED: &str = "There are new commits since you looked. Look at them first.";
+
+/// Sends what it is given, one at a time. `wake` is called when one is done.
+pub fn watch(root: &Path, gh: impl Fn() -> Option<Gh> + Send + 'static, wake: Waker) -> Line {
+    let (send, jobs) = channel::<Job>();
+    let (tell, done) = channel();
+    let root = root.to_owned();
+    thread::spawn(move || {
+        for job in jobs {
+            let mut now = None;
+            let end = match gh() {
+                Some(gh) => deliver(&gh, &root, &job, &mut now),
+                None => Err(not(&job, Trouble::Missing.say() + ".")),
+            };
+            if tell.send(Done { id: job.id, end, now: now.map(|n: Now| (n.pull, n.state)) }).is_err() {
+                return;
+            }
+            wake();
+        }
+    });
+    Line { send, done }
+}
+
+fn not(job: &Job, why: String) -> Failure {
+    Failure { what: job.act.not(), why }
+}
+
+/// One window at a time, from looking until the answer is written: the next one then sees that it is
+/// done already. The system lets go of it if Twoup ends halfway.
+fn lock(root: &Path) -> std::io::Result<File> {
+    fs::create_dir_all(root)?;
+    let f = File::options().create(true).truncate(false).write(true).open(root.join("outbox.lock"))?;
+    f.lock()?;
+    Ok(f)
+}
+
+fn deliver(gh: &Gh, root: &Path, job: &Job, last: &mut Option<Now>) -> Result<String, Failure> {
+    let _lock = lock(root).map_err(|e| not(job, format!("Twoup could not make sure that no other window sends it too: {e}.")))?;
+    let p = &job.pull;
+    fn look<'a>(gh: &Gh, job: &Job, last: &'a mut Option<Now>) -> Result<&'a Now, Trouble> {
+        Ok(last.insert(gh.now(&job.pull, &job.login)?))
+    }
+    for left in (0..TRIES).rev() {
+        let now = look(gh, job, last).map_err(|t| not(job, explain(&t, &job.act)))?;
+        if done(job, now) {
+            return Ok(written(job));
+        }
+        if job.act == Act::Merge && now.state == State::Open && now.pull.fits == Fits::Unknown && left > 0 {
+            // It works it out because it was asked.
+            thread::sleep(REST);
+            continue;
+        }
+        refusal(job, now).map_or(Ok(()), |why| Err(not(job, why)))?;
+        break;
+    }
+    let method = last.as_ref().map_or("merge", |n| n.method);
+    let sent = match &job.act {
+        Act::Merge => gh.merge(p, method),
+        Act::Approve => gh.review(p, "APPROVE", ""),
+        // GitHub doesn't let anyone request changes on their own.
+        Act::Request(_) => gh.review(p, if p.mine { "COMMENT" } else { "REQUEST_CHANGES" }, &body(job)),
+    };
+    match sent {
+        Ok(()) => return Ok(written(job)),
+        Err(t @ (Trouble::Missing | Trouble::SignedOut | Trouble::Limited(_))) => return Err(not(job, explain(&t, &job.act))),
+        Err(t @ Trouble::Refused(s, _)) if s != 408 => {
+            // What is on screen may be old news by now.
+            let _ = look(gh, job, last);
+            return Err(not(job, explain(&t, &job.act)));
+        }
+        Err(_) => {}
+    }
+    // It may have arrived and only the answer got lost. Asking tells; sending again could do it twice.
+    let mut open = false;
+    for i in 0..TRIES {
+        if i > 0 {
+            thread::sleep(REST);
+        }
+        match look(gh, job, last) {
+            Ok(now) if done(job, now) => return Ok(written(job)),
+            Ok(_) => open = true,
+            Err(_) => {}
+        }
+    }
+    let why = if open { "GitHub gave no answer and doesn't show it. It was sent once and not again." } else { "The connection was lost while it was being sent, so it may have arrived. Twoup checks before sending anything again." };
+    Err(Failure { what: "Not confirmed", why: why.into() })
+}
+
+/// GitHub has it already: from here, from another window, or from its own page.
+fn done(job: &Job, now: &Now) -> bool {
+    if now.login != job.login || now.pull.head_sha != job.pull.head_sha {
+        return false;
+    }
+    let said = |state: &str| now.review.as_ref().is_some_and(|(s, b, at)| s == state && *at == job.pull.head_sha && (job.act == Act::Approve || b.trim() == body(job).trim()));
+    match job.act {
+        Act::Merge => now.state == State::Merged,
+        Act::Approve => said("APPROVED"),
+        Act::Request(_) => said(if job.pull.mine { "COMMENTED" } else { "CHANGES_REQUESTED" }),
+    }
+}
+
+/// Why it must not be sent after all.
+fn refusal(job: &Job, now: &Now) -> Option<String> {
+    let (was, is) = (&job.pull, &now.pull);
+    if now.login != job.login {
+        return Some(format!("gh is signed in as {} now, not as {}.", now.login, job.login));
+    }
+    match now.state {
+        State::Merged => return Some("It was merged on GitHub already.".into()),
+        State::Closed => return Some("It was closed on GitHub.".into()),
+        State::Open => {}
+    }
+    if is.head_sha != was.head_sha {
+        return Some(PUSHED.into());
+    }
+    if job.act != Act::Merge {
+        return None;
+    }
+    if !was.base.is_empty() && is.base != was.base {
+        return Some(format!("It goes into {} now, not into {}.", is.base, was.base));
+    }
+    if is.draft {
+        return Some("It's a draft now.".into());
+    }
+    if is.fits == Fits::Conflicts {
+        return Some("It has conflicts now.".into());
+    }
+    if let Some(d) = doubts(is).into_iter().find(|d| !job.accepted.contains(d)) {
+        return Some(match d {
+            Doubt::Fits => "GitHub is still working out whether it has conflicts. Try again in a moment.".into(),
+            d => format!("{} now. Merge it again if that's fine.", d.say()),
+        });
+    }
+    if now.blocked {
+        // An administrator could get past this without noticing.
+        return Some(format!("The rules of {} don't let it in yet: a review or a check is missing.", if is.base.is_empty() { "the branch" } else { &is.base }));
+    }
+    None
+}
+
+fn body(job: &Job) -> String {
+    if let Act::Request(r) = &job.act { r.join("\n\n") } else { String::new() }
+}
+
+/// Writes the answer down for the agent, now that GitHub has it.
+fn written(job: &Job) -> String {
+    let said = job.act.done(job.pull.number);
+    match inbox::answer(&job.dir, Some(&job.answer)) {
+        Ok(()) => said,
+        Err(e) => format!("{said}, but your agent can't read it: {e}"),
+    }
+}
+
+/// Why GitHub said no, and what to do about it.
+fn explain(t: &Trouble, act: &Act) -> String {
+    let what = if *act == Act::Merge { "merge" } else { "review" };
+    match t {
+        Trouble::Missing => "GitHub CLI (gh) is missing.".into(),
+        Trouble::SignedOut => "Run gh auth login and try again.".into(),
+        Trouble::Offline => "Can't reach GitHub, so nothing was sent. Try again when you're back online.".into(),
+        Trouble::Limited(until) => format!("GitHub's limit is used up. Try again in {} min.", until.saturating_sub(inbox::now()).div_ceil(60).max(1)),
+        Trouble::Refused(403 | 404, w) => format!("Your GitHub login isn't allowed to {what} here: {}.", w.trim_end_matches('.')),
+        Trouble::Refused(409, _) => PUSHED.into(),
+        Trouble::Refused(_, w) => format!("GitHub said no: {}.", w.trim_end_matches('.')),
+        Trouble::Other(w) => format!("GitHub could not be asked first, so nothing was sent: {}.", w.trim_end_matches('.')),
+    }
+}
+
+/// The doubts in one question. The rest of a long list is for the label.
+pub fn question(d: &[Doubt], n: u32) -> (String, String) {
+    let all: Vec<String> = d.iter().map(|d| d.say().to_owned()).collect();
+    match d {
+        [] => (format!("Merge #{n} on GitHub?"), format!("Merge #{n} on GitHub?")),
+        [one] => (format!("{}. Merge anyway?", one.say()), format!("{}. Merge anyway?", one.say())),
+        [one, rest @ ..] => (format!("{} and {} more. Merge anyway?", one.say(), rest.len()), format!("{} Merge anyway?", flow::sentence(&all))),
+    }
+}
+
+#[cfg(test)]
+#[path = "outbox_tests.rs"]
+mod tests;

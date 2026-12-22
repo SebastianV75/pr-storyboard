@@ -724,7 +724,7 @@ fn a_mistyped_command_is_refused_and_a_long_wait_is_fine() {
     let dir = Dir::new("wait");
     dir.add(&["--metric", "Load,900,300,ms"]).unwrap();
     let s = inbox::load_all(&dir.0).remove(0);
-    let d = Decision { revision: s.revision, verdict: Verdict::Changes, requests: vec!["One\ntwo".into(), "Three".into()], head: None, repo: None };
+    let d = Decision { revision: s.revision, verdict: Verdict::Changes, requests: vec!["One\ntwo".into(), "Three".into()], head: None, repo: None, merged: false };
     inbox::answer(&inbox::folder(&dir.0, &s.repo, s.pr), Some(&d)).unwrap();
     let said = cli::reply(&strings(&["--repo", "acme/shop", "--pr", "7", "--wait", &u64::MAX.to_string()]), &dir.0).unwrap();
     assert_eq!(said.1, "changes\nOne\n  two\nThree");

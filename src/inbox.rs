@@ -1,5 +1,6 @@
 //! The folder agents and the app share. Each PR is a folder with `story.json` and its captures,
-//! written by `twoup add`; the app answers in `decision.json`.
+//! written by `twoup add`; the app answers in `decision.json`. An answer that also goes to GitHub is
+//! written once GitHub has it.
 
 use crate::data::{Capture, Evidence, Mark, Metric, Perf, Pr, Shots, Spot};
 use crate::flow::Seen;
@@ -76,6 +77,9 @@ pub struct Decision {
     /// `owner/name`, when nobody sent evidence and the folder has only this file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo: Option<String>,
+    /// It was merged on GitHub from here. The list there may take a while to say so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub merged: bool,
 }
 
 /// Records an answer in a pull request's folder, or takes it back.
