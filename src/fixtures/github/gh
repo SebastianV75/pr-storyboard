@@ -69,6 +69,13 @@ case "$*" in
   # What is published: `artifacts-1.json` and so on, or the status in `no-artifacts`.
   all="$*"
   name=artifacts-${all##*&page=}
+  # Asked for one by one: `artifact-1.json` and so on, and nothing after the last.
+  case "$all" in *per_page=1\&*)
+    name=artifact-${all##*&page=}
+    [ -f "$dir/$name.json" ] || echo '[]' >"$dir/$name.json"
+    ;;
+  esac
+  [ -f "$dir/$name.huge" ] && { printf 'HTTP/2.0 200 OK\r\n\r\n'; head -c 5000000 /dev/zero | tr '\0' ' '; exit 0; }
   if [ ! -f "$dir/$name.json" ]; then
     no=$(cat "$dir/no-artifacts" 2>/dev/null || echo 404)
     printf 'HTTP/2.0 %s No\r\n\r\n{"message":"Resource not accessible by personal access token"}' "$no"

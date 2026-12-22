@@ -33,7 +33,13 @@ const ASIDE: u64 = 300;
 /// Going down the list with `j` asks only for the one it stops at.
 const REST: Duration = Duration::from_millis(250);
 /// No answer is longer than this, in bytes. What passes it is not read to the end.
-const MOST: u64 = 48 << 20;
+const MOST: u64 = if cfg!(test) { 4 } else { 48 } << 20;
+const TOO_LARGE: &str = "the answer is too large to read";
+
+/// Whether a read that took `took` failed because of how much there was: past the size or the time limit.
+pub fn too_much(e: &Trouble, took: Duration) -> bool {
+    matches!(e, Trouble::Other(w) if w == TOO_LARGE) || *e == Trouble::Offline && took >= LIMIT
+}
 /// The description is cut here, in characters, so the evidence stays in the window.
 const LONG: usize = 320;
 
@@ -433,7 +439,7 @@ impl Gh {
         };
         let out = out.join().unwrap_or_default();
         if out.len() as u64 > MOST {
-            return Err(Trouble::Other("the answer is too large to read".into()));
+            return Err(Trouble::Other(TOO_LARGE.into()));
         }
         judge(code, &out, &err.join().unwrap_or_default())
     }

@@ -62,7 +62,7 @@ fn bar(s: &App, t: &Theme, g: &Gallery, w: f32) -> El {
     let (at, n) = (s.picture, g.all.len());
     let step = |key: &str, label: &str, hint: &str, d: &str, by: i32| {
         let there = at.checked_add_signed(by as isize).is_some_and(|i| i < n);
-        icon_button(t, key, label, d).size(26.0, 26.0).opacity(if there { 1.0 } else { 0.4 }).shortcut_hint(hint).on_press(move |s: &mut App, tx: &mut Tx| walk(s, by, tx))
+        icon_button(t, key, label, d).size(26.0, 26.0).disabled(!there).opacity(if there { 1.0 } else { 0.4 }).shortcut_hint(hint).on_press(move |s: &mut App, tx: &mut Tx| walk(s, by, tx))
     };
     let mut e = row().key("pictures").w_full().min_h(28.0).gap(10.0).items_center();
     if n > 1 {
@@ -132,11 +132,13 @@ pub fn note(s: &App, t: &Theme) -> Option<El> {
     s.on_github(s.sel)?;
     let d = s.github.details.get(&s.sel);
     let there = d.is_some_and(|d| d.published.is_some());
+    let too_much = d.and_then(|d| d.published).is_some_and(|g| g.more && g.documents.is_empty());
     let said = match d.and_then(|d| d.unread.as_ref()) {
         // The code and the checks already say so.
         Some(why) if d.is_some_and(|d| d.trouble.as_ref() == Some(why)) => return None,
         Some(why) if there => format!("These captures may be out of date. {}", why.say()),
         Some(why) => format!("Can't read the captures on GitHub. {}", why.say()),
+        None if too_much => "What is published on GitHub is too large to show here".into(),
         None if there || !s.reads_published() => return None,
         None => "Looking for captures on GitHub".into(),
     };

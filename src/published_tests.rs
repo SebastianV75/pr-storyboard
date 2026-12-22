@@ -186,6 +186,81 @@ fn newer_captures_replace_the_ones_that_are_open() {
     assert!(words(&mut rt).contains("New"));
 }
 
+/// What the background says about #4 when `all` is published, read from nothing.
+fn anew(f: &Fake, all: &[Value]) -> Vec<Told> {
+    publish(f, all);
+    let _ = std::fs::remove_dir_all(crate::artifacts::folder(&f.inbox().pulls.iter().find(|p| p.number == 4).unwrap().file(&f.0.join("github"))));
+    read(f, 1)
+}
+
+#[test]
+fn captures_that_go_away_while_the_evidence_is_closed_leave_it_closed() {
+    let f = Fake::new("p-away");
+    let mut rt = opened(&f);
+    let p = f.inbox().pulls.into_iter().find(|p| p.number == 4).unwrap();
+    let news = read_pull(&f, &p);
+    rt.update(|s, _| {
+        s.hear(news);
+    });
+    let told = anew(&f, &[artifact(1, "embedded_html", NOW, &page())]);
+    hear(&mut rt, told);
+    // The last one, so there is nothing in its place later.
+    rt.update(|s, _| {
+        let last = s.pr().evidence.len() - 1;
+        s.show(last);
+        s.flip_tab(last);
+    });
+    settled(&mut rt);
+    let name = open_name(&rt);
+    let told = anew(&f, &[]);
+    hear(&mut rt, told);
+    assert!(rt.state.shut && open_name(&rt) == name);
+    let _ = (rt.state.gallery().is_none(), rt.state.evidence());
+    // And they don't open it when they are back.
+    let told = anew(&f, &[artifact(1, "embedded_html", NOW, &page())]);
+    hear(&mut rt, told);
+    assert!(rt.state.shut && open_name(&rt) == name);
+    // Even if what was closed is what goes away.
+    rt.update(|s, _| {
+        let at = s.pr().evidence.iter().position(|e| e.name() == "Artifacts").unwrap();
+        s.show(at);
+        s.flip_tab(at);
+    });
+    let told = anew(&f, &[]);
+    hear(&mut rt, told);
+    assert!(rt.state.shut && rt.state.tab < rt.state.pr().evidence.len());
+}
+
+#[test]
+fn the_capture_that_is_open_stays_when_another_document_comes() {
+    let f = Fake::new("p-stays");
+    let first = artifact(1, "embedded_html", NOW, &page());
+    let mut rt = opened(&f);
+    let told = anew(&f, &[first.clone()]);
+    hear(&mut rt, told);
+    arrow(&mut rt, Key::Right);
+    rt.update(|s, _| s.zoom = 2.0);
+    let was = rt.state.captures().unwrap().after.0.clone();
+    let new = format!("<img alt='New' src='data:image/png;base64,{}'>", png(640, 400, 77));
+    let told = anew(&f, &[first, artifact(2, "embedded_html", NOW, &new)]);
+    hear(&mut rt, told);
+    // The newest goes first, so this one is the third now.
+    assert_eq!((rt.state.picture, &rt.state.captures().unwrap().after.0, rt.state.zoom), (2, &was, 2.0));
+}
+
+#[test]
+fn only_words_dont_open_before_the_code() {
+    let f = Fake::new("p-words");
+    let mut rt = opened(&f);
+    let told = anew(&f, &[artifact(1, "generic", NOW, "# Notes\n\nOnly words here.")]);
+    hear(&mut rt, told);
+    assert_eq!(open_name(&rt), "Code");
+    assert!(rt.state.pr().evidence.iter().any(|e| e.name() == "Artifacts"));
+    let told = anew(&f, &[artifact(1, "embedded_html", NOW, &page())]);
+    hear(&mut rt, told);
+    assert_eq!(open_name(&rt), "Artifacts");
+}
+
 #[test]
 fn the_way_to_github_is_never_taken_from_the_page() {
     let f = Fake::new("p-link");

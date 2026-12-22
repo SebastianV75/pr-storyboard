@@ -782,7 +782,9 @@ impl App {
             self.drafts.remove(&at);
         }
         let open = self.open_tab();
-        let had: Vec<_> = self.prs[at].evidence.iter().map(Evidence::name).collect();
+        let named = self.prs[at].evidence.get(self.tab).map(Evidence::name);
+        let kinds = |p: &Pr| p.evidence.iter().map(|e| (e.name(), e.on_demand())).collect::<Vec<_>>();
+        let had = kinds(self.prs[at]);
         self.status[at] = standing(told, decision.as_ref(), g);
         self.asked[at] = decision.map(|d| d.requests).unwrap_or_default();
         let was = (self.prs[at].repo, self.on_github(at).map(|g| &g.head_sha));
@@ -813,8 +815,10 @@ impl App {
         }
         if self.sel == at {
             // The same kind may be in another place now.
-            let kinds = |p: &Pr| p.evidence.iter().map(Evidence::name).collect::<Vec<_>>();
-            if kinds(self.pr()) != had && self.pr().evidence.get(self.tab).map(Evidence::name) != open {
+            if self.shut && kinds(self.pr()) != had {
+                // It stays closed, and still points at something there is.
+                self.tab = self.pr().evidence.iter().position(|e| Some(e.name()) == named).unwrap_or_else(|| self.start());
+            } else if kinds(self.pr()) != had && self.pr().evidence.get(self.tab).map(Evidence::name) != open {
                 self.show_again(open);
             }
             if was.1.is_some() && g.is_some() && g.map(|g| &g.head_sha) != was.1 {
@@ -852,7 +856,10 @@ impl App {
     fn start(&self) -> usize {
         let p = self.pr();
         let failing = p.github.is_some_and(|g| g.ci == Ci::Fail) && p.evidence.first().is_some_and(|e| e.on_demand());
-        p.evidence.iter().position(|e| failing && matches!(e, Evidence::Checks)).unwrap_or(0)
+        let find = |want: fn(&Evidence) -> bool| p.evidence.iter().position(want);
+        let best = if failing { find(|e| matches!(e, Evidence::Checks)) } else { None };
+        // Without a capture, what is published is only more to read.
+        best.or_else(|| find(|e| !matches!(e, Evidence::Artifacts(g) if g.all.is_empty()))).unwrap_or(0)
     }
 
     /// The kinds of evidence there is something of, as places in the PR's own list.
@@ -899,6 +906,9 @@ impl App {
     pub fn try_again(&mut self) {
         let Some(line) = &self.github.line else { return };
         self.github.trying = line.look.send(Look::Again).is_ok();
+        if let Some(line) = &self.github.published {
+            let _ = line.want.send(Want::Again);
+        }
         self.github.version += 1;
     }
 
@@ -971,17 +981,28 @@ impl App {
         {
             let first = d.published.is_none();
             let nothing = first && new.documents.is_empty();
+            // The one being looked at can be in another place now.
+            let seen = d.published.and_then(|g| g.all.get(self.picture)).filter(|_| self.sel == at).and_then(|p| new.find(p.2));
             d.published = Some(Box::leak(Box::new(new)));
             changed = true;
             if !nothing {
                 let g = self.prs[at].github;
                 if self.sel == at {
-                    self.picture = 0;
+                    self.picture = seen.unwrap_or(0);
                 }
+                let looking = self.sel == at && !self.shut && self.gallery().is_some() && seen.is_some();
+                let was = (self.zoom, self.at, self.split, self.side_by_side);
                 self.place(at, g);
-                if self.sel == at && self.gallery().is_some() {
-                    // The same kind is still open, with other captures.
+                if self.sel == at && !self.shut && self.gallery().is_some() {
+                    // The same kind is still open, with other captures. If this one is still there,
+                    // it is seen as it was.
                     self.show(self.tab);
+                    if looking {
+                        (self.zoom, self.at, self.split, self.side_by_side) = was;
+                        if self.zoom > 1.0 {
+                            self.load_sharp();
+                        }
+                    }
                 }
             }
         }

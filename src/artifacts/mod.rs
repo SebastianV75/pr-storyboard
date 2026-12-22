@@ -9,7 +9,7 @@ mod label;
 mod page;
 
 use crate::data::{Capture, Shots};
-use crate::github::{Gh, Pull, Trouble, private, seconds};
+use crate::github::{Gh, Pull, Trouble, private, seconds, too_much};
 use crate::inbox::{keep, now, read};
 use label::{Say, clean, plain, say};
 use page::{Page, Shot};
@@ -21,11 +21,11 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{fs, thread};
 
 /// Goes up when the same page would be read in another way, so it is read again.
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 /// How many come in one answer, and how many answers are asked for. Each one carries whole pages.
 const EACH: usize = 5;
 const PAGES: usize = 6;
@@ -114,9 +114,16 @@ impl Gallery {
         self.all.get(at).map(|p| Capture::Shots(p.2))
     }
 
-    /// The one that says the most at a glance: the first that is compared, or the first.
+    /// The one that says the most at a glance: the first that is compared in the first document
+    /// that has any, or its first. Another document can be about an older commit.
     pub fn cover(&self) -> Option<Capture> {
-        self.capture(self.all.iter().position(|p| p.2.before.is_some()).unwrap_or(0))
+        let doc = self.all.first()?.0;
+        self.capture(self.all.iter().position(|p| p.0 == doc && p.2.before.is_some()).unwrap_or(0))
+    }
+
+    /// Where the same capture as `s` is.
+    pub fn find(&self, s: &Shots) -> Option<usize> {
+        self.all.iter().position(|p| (&p.2.before, &p.2.after) == (&s.before, &s.after))
     }
 
     /// Whether it says the same as `o`. The files are named after what is in them.
@@ -189,22 +196,65 @@ fn fetch(gh: &Gh, p: &Pull, dir: &Path, was: &Found) -> Result<(Found, Option<u6
     let mut f = Found { format: FORMAT, repo: p.repo.clone(), number: p.number, head: p.head_sha.clone(), updated: p.updated, read: now(), ..Found::default() };
     let mut store = Store { dir, known: was.files().map(|k| k.file.clone()).collect(), sizes: HashMap::new(), left: ALL, room: PICTURES };
     let mut until = None;
+    let list = |each: usize, page: usize| {
+        let start = Instant::now();
+        let got = gh.list::<Raw>(&format!("{at}/pulls/{}/artifacts?commit_oid=all&per_page={each}&page={page}", p.number));
+        let heavy = got.as_ref().is_err_and(|e| too_much(e, start.elapsed()));
+        (got, heavy)
+    };
+    let mut seen = HashSet::new();
+    let (mut left_out, mut slow) = (false, false);
     for page in 1..=PAGES {
-        let (raw, wait) = match gh.list::<Raw>(&format!("{at}/pulls/{}/artifacts?commit_oid=all&per_page={EACH}&page={page}", p.number)) {
+        let mut last = false;
+        let raw = match list(EACH, page) {
             // Not every repository has them, and one that hides them says the same.
-            Err(Trouble::Refused(404, _)) if page == 1 => (Vec::new(), None),
-            r => r?,
+            (Err(Trouble::Refused(404, _)), _) if page == 1 => {
+                last = true;
+                Vec::new()
+            }
+            // One of them is too large. The others are not: each is asked for on its own.
+            (Err(_), true) => {
+                for one in (page - 1) * EACH + 1..=page * EACH {
+                    match list(1, one) {
+                        // A second one that takes forever is the network, not what is in it.
+                        (Err(e), true) if e == Trouble::Offline && std::mem::replace(&mut slow, true) => return Err(e),
+                        (Err(_), true) => left_out = true,
+                        (r, _) => {
+                            let (raw, wait) = r?;
+                            until = until.max(wait);
+                            last = raw.is_empty();
+                            for r in raw {
+                                if seen.insert(r.number) {
+                                    f.documents.push(store.document(r)?);
+                                }
+                            }
+                        }
+                    }
+                    if last {
+                        break;
+                    }
+                }
+                Vec::new()
+            }
+            (r, _) => {
+                let (raw, wait) = r?;
+                until = until.max(wait);
+                last = raw.len() < EACH;
+                raw
+            }
         };
-        until = until.max(wait);
-        let last = raw.len() < EACH;
         for r in raw {
-            f.documents.push(store.document(r)?);
+            // One published meanwhile moves the others to the next answer.
+            if seen.insert(r.number) {
+                f.documents.push(store.document(r)?);
+            }
         }
         if last {
             break;
         }
         f.more = page == PAGES;
     }
+    f.more |= left_out;
     // The ones for this commit first, then the newest.
     f.documents.sort_by_key(|d| (d.commit != p.head_sha, std::cmp::Reverse((d.at, d.number))));
     Ok((f, until))
@@ -226,20 +276,30 @@ impl Store<'_> {
         let top = body.trim_start().get(..9).unwrap_or_default().to_ascii_lowercase();
         let web = r.kind.as_deref() == Some("embedded_html") || top == "<!doctype" || top.starts_with("<html");
         let text = if web { String::new() } else { page::markdown(&body) };
-        let Page { shots, elsewhere, mut odd, words } = page::html(if web { &body } else { &text });
+        let Page { shots, elsewhere, mut odd, words, cut } = page::html(if web { &body } else { &text });
         let mut kept = Vec::new();
         let mut seen = HashSet::new();
         for s in shots {
-            match self.keep(&s) {
+            let Some(data) = s.data else {
+                kept.push((s, None));
+                continue;
+            };
+            match self.keep(data) {
                 // A report can hold a picture twice: where it shows it, and in its data.
                 Ok(Some(k)) => {
-                    if s.part != usize::MAX || !seen.contains(&k.file) {
-                        seen.insert(k.file.clone());
-                        kept.push((s, k));
+                    let again = !seen.insert(k.file.clone()) && s.code;
+                    kept.push((s, Some(k).filter(|_| !again)));
+                }
+                // An icon is not one of the captures, unless the page names it like one.
+                Ok(None) => {
+                    if s.side().is_some() {
+                        kept.push((s, None));
                     }
                 }
-                Ok(None) => {}
-                Err(Bad::Picture) => odd += 1,
+                Err(Bad::Picture) => {
+                    odd += 1;
+                    kept.push((s, None));
+                }
                 Err(Bad::Disk(e)) => return Err(Trouble::Other(format!("what was published could not be saved: {e}"))),
             }
         }
@@ -251,7 +311,7 @@ impl Store<'_> {
             by: r.creator.map_or("ghost".into(), |u| clean(&u.login, 60)),
             commit,
             at: r.updated_at.as_deref().and_then(seconds).unwrap_or(0),
-            pictures: pair(kept),
+            pictures: pair(kept, cut),
             words,
             elsewhere,
             odd,
@@ -259,12 +319,12 @@ impl Store<'_> {
     }
 
     /// Checks a picture and writes it down. Nothing if it is only an icon.
-    fn keep(&mut self, s: &Shot) -> Result<Option<Kept>, Bad> {
+    fn keep(&mut self, data: &str) -> Result<Option<Kept>, Bad> {
         // Three bytes for each four letters.
-        if self.room == 0 || s.data.len() / 4 * 3 > FILE.min(self.left) {
+        if self.room == 0 || data.len() / 4 * 3 > FILE.min(self.left) {
             return Err(Bad::Picture);
         }
-        let bytes = decode(s.data).ok_or(Bad::Picture)?;
+        let bytes = decode(data).ok_or(Bad::Picture)?;
         let limits = ImageLimits::default().with_max_source_side(SIDE).with_max_source_pixels(PIXELS);
         let (info, format) = probe_raster_with_format(&bytes, limits).map_err(|_| Bad::Picture)?;
         let kind = match format {
@@ -301,7 +361,9 @@ enum Bad {
 }
 
 /// Puts each "after" with its "before" when the page leaves no doubt about which ones go together.
-fn pair(kept: Vec<(Shot, Kept)>) -> Vec<Picture> {
+/// Pictures that can't be shown are here too, without a file: they count to know what is next to
+/// what, and are left out. `cut` is for when there were more than these.
+fn pair(kept: Vec<(Shot, Option<Kept>)>, cut: bool) -> Vec<Picture> {
     struct One {
         side: Option<bool>,
         rests: Vec<String>,
@@ -322,9 +384,14 @@ fn pair(kept: Vec<(Shot, Kept)>) -> Vec<Picture> {
         let part = kept[from].0.part;
         let to = from + kept[from..].iter().take_while(|k| k.0.part == part).count();
         let free = |all: &[One], side: bool| -> Vec<usize> { (from..to).filter(|&i| all[i].side == Some(side) && all[i].with.is_none() && !all[i].gone).collect() };
+        if cut && to == kept.len() {
+            break;
+        }
         let join = |all: &mut Vec<One>, before: usize, after: usize| {
-            all[after].with = Some(before);
-            all[before].gone = true;
+            if kept[before].1.is_some() && kept[after].1.is_some() {
+                all[after].with = Some(before);
+                all[before].gone = true;
+            }
         };
         // The same words on both sides, and on no other picture of this part.
         let mut pairs = Vec::new();
@@ -344,9 +411,10 @@ fn pair(kept: Vec<(Shot, Kept)>) -> Vec<Picture> {
         }
         // Only "Before" and "After", taking turns: each goes with the one next to it.
         let (old, new) = (free(&all, false), free(&all, true));
-        let bare = |i: &usize| all[*i].rests.iter().any(String::is_empty);
+        let bare = |i: &usize| all[*i].rests.iter().all(String::is_empty);
         let turns = |a: &[usize], b: &[usize]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a + 1 == *b);
-        let sure = if old.len() == 1 && new.len() == 1 { old.iter().chain(&new).any(bare) } else { old.iter().chain(&new).all(bare) };
+        // In a script nothing is next to anything: only the same name says that two go together.
+        let sure = !kept[from].0.code && old.iter().chain(&new).all(bare);
         if sure && (turns(&old, &new) || turns(&new, &old)) {
             for (b, a) in old.into_iter().zip(new) {
                 join(&mut all, b, a);
@@ -356,15 +424,13 @@ fn pair(kept: Vec<(Shot, Kept)>) -> Vec<Picture> {
     }
     let mut out = Vec::new();
     for (i, (s, k)) in kept.iter().enumerate() {
-        if all[i].gone {
-            continue;
-        }
+        let Some(k) = k.as_ref().filter(|_| !all[i].gone) else { continue };
         let name = match all[i].with {
             // The side is said on the picture. What is left of the words says what it shows.
             Some(b) => s.names.iter().chain(&kept[b].0.names).filter_map(|n| rest_of(n)).max_by_key(|n| n.chars().count()).unwrap_or_default(),
             None => s.names.iter().find(|n| !matches!(say(n), Say::Side(_, r) if r.is_empty())).or(s.names.first()).cloned().unwrap_or_default(),
         };
-        out.push(Picture { name, heading: s.heading.clone(), before: all[i].with.map(|b| kept[b].1.clone()), after: k.clone() });
+        out.push(Picture { name, heading: s.heading.clone(), before: all[i].with.and_then(|b| kept[b].1.clone()), after: k.clone() });
     }
     out
 }
@@ -443,6 +509,8 @@ pub enum Want {
     Kept(Pull),
     /// It is open: what is kept, and what is new.
     Open(Pull),
+    /// The person asked to try again, however recently it failed.
+    Again,
 }
 
 /// The window's side of [`watch`].
@@ -472,6 +540,8 @@ fn look(dir: &Path, gh: impl Fn() -> Option<Gh>, wanted: &Receiver<Want>, tell: 
     const REST: Duration = Duration::from_millis(250);
     const NEVER: Duration = Duration::from_secs(86_400);
     let mut open: Option<(Pull, Found)> = None;
+    // What could not be read, as it was then, and when. The list is read far more often than this.
+    let mut failed: HashMap<(String, u32), (String, u64, u64)> = HashMap::new();
     let (mut wait, mut paused) = (NEVER, 0);
     loop {
         match wanted.recv_timeout(wait) {
@@ -499,8 +569,16 @@ fn look(dir: &Path, gh: impl Fn() -> Option<Gh>, wanted: &Receiver<Want>, tell: 
                         f.unwrap_or_default()
                     }
                 };
-                wait = if was.old(&p) { REST } else { NEVER };
+                let lately = failed.get(&(p.repo.clone(), p.number)).is_some_and(|(head, updated, at)| (head, *updated) == (&p.head_sha, p.updated) && now().abs_diff(*at) <= AGAIN);
+                wait = if was.old(&p) && !lately { REST } else { NEVER };
                 open = Some((p, was));
+                continue;
+            }
+            Ok(Want::Again) => {
+                failed.clear();
+                if open.as_ref().is_some_and(|(p, was)| was.old(p)) {
+                    wait = REST;
+                }
                 continue;
             }
             Err(RecvTimeoutError::Timeout) => wait = NEVER,
@@ -508,11 +586,23 @@ fn look(dir: &Path, gh: impl Fn() -> Option<Gh>, wanted: &Receiver<Want>, tell: 
         }
         let Some((p, was)) = &mut open else { continue };
         let at = folder(&p.file(dir));
+        let start = Instant::now();
         let got = match gh() {
             _ if paused > now() => Err(Trouble::Limited(paused)),
             None => Err(Trouble::Missing),
             Some(gh) => fetch(&gh, p, &at, was),
         };
+        // Without network it fails at once and asks for nothing, so that is always tried again.
+        let name = (p.repo.clone(), p.number);
+        match &got {
+            Err(Trouble::Limited(_) | Trouble::Missing | Trouble::SignedOut) => {}
+            Err(e) if *e != Trouble::Offline || too_much(e, start.elapsed()) => {
+                failed.insert(name, (p.head_sha.clone(), p.updated, now()));
+            }
+            _ => {
+                failed.remove(&name);
+            }
+        }
         let pull = Box::new(p.clone());
         let told = match got {
             Ok((f, until)) => {

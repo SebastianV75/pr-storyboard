@@ -5,24 +5,29 @@
 
 use super::label::{Say, clean, say};
 
-/// The most pictures taken from one page, and the most elements kept open at once.
+/// The most pictures taken from one page, the most it can name in all, and the most elements kept
+/// open at once.
 const PICTURES: usize = 60;
+const NAMED: usize = 240;
 const DEEP: usize = 200;
 /// The most of its words that are kept, in bytes.
 const WORDS: usize = 2_000;
 /// A label is at most this long, in characters. Anything longer is a paragraph.
 const LABEL: usize = 80;
 
-/// A picture that came inside the page, and what the page says about it.
+/// A picture of the page, and what the page says about it.
 #[derive(Debug, Default)]
 pub struct Shot<'a> {
-    /// The image, still as text.
-    pub data: &'a str,
+    /// The image, still as text. Nothing if it can't be shown: it still has its place, or the ones
+    /// around it would look like they go together.
+    pub data: Option<&'a str>,
     /// The words that name it, the closest first: its caption, its description, what is over it.
     pub names: Vec<String>,
     /// The heading it is under, and which part of the page that is.
     pub heading: String,
     pub part: usize,
+    /// Whether it comes from a script.
+    pub code: bool,
 }
 
 impl Shot<'_> {
@@ -50,6 +55,8 @@ pub struct Page<'a> {
     pub odd: u32,
     /// How it starts, as plain words.
     pub words: String,
+    /// It names more pictures than were looked at, so its last part is not whole.
+    pub cut: bool,
 }
 
 enum Piece<'a> {
@@ -245,12 +252,14 @@ fn inside(s: &str) -> (Option<&str>, bool) {
 #[derive(Default)]
 struct Frame<'a> {
     name: &'a str,
-    /// The words in it since the last picture. Too many are not a label.
+    /// The words in it since the last picture, one block on each line. Too many are not a label.
     text: String,
     /// The pictures directly under those words, and whether one came before any words.
     named: Vec<(usize, String)>,
     bare: bool,
     pictures: bool,
+    /// Whether the first picture is under words that say no side.
+    vague: bool,
     /// Which picture came first in it.
     from: usize,
     caption: Option<String>,
@@ -261,6 +270,8 @@ struct Reader<'a> {
     open: Vec<Frame<'a>>,
     heading: String,
     part: usize,
+    /// How many more pictures there is room for.
+    room: usize,
 }
 
 const VOID: &[&str] = &["img", "br", "hr", "input", "meta", "link", "source", "wbr", "area", "col", "embed", "track", "param", "base"];
@@ -302,7 +313,8 @@ impl<'a> Reader<'a> {
             }
         }
         if let Some(f) = self.open.last_mut().filter(|f| f.text.len() < LABEL * 4) {
-            f.text.push_str(start(&said, LABEL * 4));
+            // A line here is a block, not how the page is written.
+            f.text.push_str(&start(&said, LABEL * 4).replace(['\n', '\r'], " "));
         }
     }
 
@@ -317,6 +329,11 @@ impl<'a> Reader<'a> {
     fn start(&mut self, name: &'a str, attrs: &'a str, alone: bool) {
         if one_of(name, BLOCKS) {
             self.line();
+            self.split();
+        }
+        if one_of(name, &["video", "canvas", "object", "embed", "iframe"]) {
+            // Something is seen there, and it isn't known what.
+            self.picture("", None);
         }
         if name.eq_ignore_ascii_case("img") {
             return self.picture(attr(attrs, "src").unwrap_or_default(), attr(attrs, "alt"));
@@ -335,26 +352,39 @@ impl<'a> Reader<'a> {
 
     fn picture(&mut self, src: &'a str, alt: Option<&str>) {
         let (data, here) = inside(src);
-        let Some(data) = data.filter(|_| self.page.shots.len() < PICTURES) else {
+        let data = data.filter(|_| self.room > 0);
+        self.room -= data.is_some() as usize;
+        if data.is_none() {
             *(if here { &mut self.page.odd } else { &mut self.page.elsewhere }) += !src.trim().is_empty() as u32;
+        }
+        if self.page.shots.len() == NAMED {
+            self.page.cut = true;
             return;
-        };
-        let at = self.page.shots.len();
+        }
+        let (at, gone) = (self.page.shots.len(), data.is_none());
         let names = alt.map(|a| clean(&plain(start(a, LABEL * 8)), LABEL * 2)).filter(|a| !a.is_empty()).into_iter().collect();
-        self.page.shots.push(Shot { data, names, heading: self.heading.clone(), part: self.part });
+        self.page.shots.push(Shot { data, names, heading: self.heading.clone(), part: self.part, code: false });
         // The words over it, in whatever it is wrapped in.
         for f in self.open.iter_mut().rev() {
             f.pictures = true;
-            let said = clean(&f.text, usize::MAX);
+            let mut said = clean(&f.text, usize::MAX);
+            let first = !f.bare && !f.vague && f.named.is_empty();
+            // Nothing before the first one can be about another, so what is right over it is its name.
+            if let Some(near) = f.text.lines().rev().map(|l| clean(l, usize::MAX)).find(|l| !l.is_empty()).filter(|l| first && matches!(say(l), Say::Side(..))) {
+                said = near;
+            }
             f.text.clear();
             if said.is_empty() {
-                f.bare = true;
+                // One that isn't shown says nothing about how the ones before it are named.
+                f.bare |= first || !gone;
                 if one_of(f.name, &["figure", "td", "th", "li"]) {
                     break;
                 }
                 continue;
             }
-            if said.chars().count() <= LABEL {
+            let short = said.chars().count() <= LABEL;
+            f.vague |= first && !(short && matches!(say(&said), Say::Side(..)));
+            if short {
                 f.named.push((at, said));
             }
             break;
@@ -375,26 +405,54 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// Closes the last element, and works out what its words name.
-    fn end(&mut self) {
-        let Some(f) = self.open.pop() else { return };
-        let said = clean(&f.text, usize::MAX);
-        let short = said.chars().count() <= LABEL;
-        // Words under the pictures: then each could be about the one before it.
-        let under = f.bare || short && !matches!(say(&said), Say::Nothing);
-        if !under {
-            for (at, name) in f.named {
+    /// Starts another block in the words of what is open.
+    fn split(&mut self) {
+        if let Some(f) = self.open.last_mut().filter(|f| !f.text.is_empty() && !f.text.ends_with('\n')) {
+            f.text.push('\n');
+        }
+    }
+
+    /// Gives the pictures of an element the words over them, if that is where they are named.
+    fn name(&mut self, f: &mut Frame) {
+        let sided = |s: &str| s.chars().count() <= LABEL && !matches!(say(s), Say::Nothing);
+        let next = f.text.lines().map(|l| clean(l, usize::MAX)).find(|l| !l.is_empty()).unwrap_or_default();
+        // A side under the last picture, or none over the first one and one over another: the words
+        // could be under the picture they are about, and then every one of them is about another.
+        let under = f.bare || sided(&next) || f.vague && f.named.iter().any(|(_, n)| sided(n));
+        for (at, name) in std::mem::take(&mut f.named) {
+            if !under {
                 self.page.shots[at].names.push(name);
             }
         }
+        (f.bare, f.vague) = (false, false);
+    }
+
+    /// Closes the last element, and works out what its words name.
+    fn end(&mut self) {
+        let Some(mut f) = self.open.pop() else { return };
+        let said = clean(&f.text, usize::MAX);
+        self.name(&mut f);
+        let head = heads(f.name) && !said.is_empty() && matches!(say(&said), Say::Nothing | Say::Both);
         if let Some(caption) = f.caption.filter(|c| !c.is_empty()) {
             for s in &mut self.page.shots[f.from..] {
                 s.names.insert(0, caption.clone());
             }
         }
-        if heads(f.name) && !said.is_empty() && matches!(say(&said), Say::Nothing | Say::Both) {
+        if head {
             self.heading = clean(&said, LABEL);
             self.part += 1;
+            // What is over it is about what was before, and it names all that follows, not a picture.
+            for i in 0..self.open.len() {
+                if !self.open[i].text.is_empty() || self.open[i].pictures {
+                    let mut over = std::mem::take(&mut self.open[i]);
+                    self.name(&mut over);
+                    over.text.clear();
+                    self.open[i] = over;
+                }
+            }
+            if !f.pictures {
+                return;
+            }
         }
         let Some(over) = self.open.last_mut() else { return };
         if f.name.eq_ignore_ascii_case("figcaption") {
@@ -405,28 +463,41 @@ impl<'a> Reader<'a> {
             // Its words are about its own pictures.
             over.text.clear();
         } else if over.text.len() < LABEL * 4 {
-            over.text.push(' ');
+            let block = one_of(f.name, BLOCKS);
+            if block && !over.text.ends_with('\n') {
+                over.text.push('\n');
+            } else {
+                over.text.push(' ');
+            }
             over.text.push_str(start(&f.text, LABEL * 4));
+            if block {
+                over.text.push('\n');
+            }
         }
     }
 
     /// Reports keep their pictures as data. The name each one has there is all that is known of it.
     fn script(&mut self, code: &'a str) {
         const MARK: &str = "data:image/";
-        let mut from = 0;
+        let (mut from, mut last) = (0, 0);
         while let Some(i) = code[from..].find(MARK) {
             let at = from + i;
             let end = code[at..].bytes().position(|b| matches!(b, b'"' | b'\'' | b'`' | b')') || b.is_ascii_whitespace()).map_or(code.len(), |e| at + e);
-            if let (Some(data), _) = inside(&code[at..end])
-                && self.page.shots.len() < PICTURES
-            {
+            // Each object is a part of its own: a "before" of one is not that of another.
+            self.part += (last == 0 || code[last..at].contains(['{', '}'])) as usize;
+            let data = inside(&code[at..end]).0.filter(|_| self.room > 0);
+            self.room -= data.is_some() as usize;
+            self.page.odd += data.is_none() as u32;
+            if self.page.shots.len() < NAMED {
                 let names = key(&code[..at]).into_iter().collect();
-                self.page.shots.push(Shot { data, names, heading: String::new(), part: usize::MAX });
+                self.page.shots.push(Shot { data, names, heading: String::new(), part: self.part, code: true });
             } else {
-                self.page.odd += 1;
+                self.page.cut = true;
             }
             from = end.max(at + MARK.len());
+            last = from;
         }
+        self.part += (last > 0) as usize;
     }
 }
 
@@ -448,7 +519,7 @@ fn key(code: &str) -> Option<String> {
 
 /// Reads an HTML page.
 pub fn html(body: &str) -> Page<'_> {
-    let mut r = Reader { page: Page::default(), open: vec![Frame::default()], heading: String::new(), part: 0 };
+    let mut r = Reader { page: Page::default(), open: vec![Frame::default()], heading: String::new(), part: 0, room: PICTURES };
     for p in (Pieces { rest: body, raw: None }) {
         match p {
             Piece::Text(t) => r.text(t),
@@ -461,6 +532,11 @@ pub fn html(body: &str) -> Page<'_> {
         r.end();
     }
     let mut page = r.page;
+    for s in &mut page.shots {
+        // The lines of a table are not a name.
+        s.names.iter_mut().for_each(|n| *n = n.trim_matches(['|', ' ']).to_owned());
+        s.names.retain(|n| n.chars().any(char::is_alphanumeric));
+    }
     page.words = page.words.lines().map(|l| clean(l, 400)).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n");
     page
 }
@@ -468,10 +544,18 @@ pub fn html(body: &str) -> Page<'_> {
 /// Writes Markdown as the little HTML that matters here: headings, pictures and lines.
 pub fn markdown(body: &str) -> String {
     let safe = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;");
+    // What is written around each line could make far more of a hostile text than there was.
+    let most = body.len() * 2 + (1 << 20);
     let mut out = String::with_capacity(body.len() + body.len() / 8);
     let mut fence = None;
     for line in body.lines() {
         let l = line.trim_start();
+        if l.is_empty() {
+            continue;
+        }
+        if out.len() > most {
+            break;
+        }
         let mark = ["```", "~~~"].into_iter().find(|m| l.starts_with(m));
         if mark.is_some() && (fence.is_none() || fence == mark) {
             fence = if fence.is_some() { None } else { mark };
@@ -479,7 +563,7 @@ pub fn markdown(body: &str) -> String {
         }
         if fence.is_some() {
             out.push_str("<p>");
-            out.push_str(&safe(line));
+            out.push_str(&safe(start(line, WORDS)));
             out.push_str("</p>\n");
             continue;
         }
@@ -501,7 +585,9 @@ pub fn markdown(body: &str) -> String {
             out.push_str(&rest[..i]);
             let link = src[..end].trim().trim_start_matches('<');
             let link = &link[..link.find([' ', '>']).unwrap_or(link.len())];
-            out.push_str(&format!("<img alt=\"{}\" src=\"{}\">", safe(&near[..alt]), safe(link)));
+            // A picture has none of these signs in it, and any other address is never used.
+            let link = if link.contains(['&', '<', '"']) { safe(start(link, WORDS)) } else { link.to_owned() };
+            out.push_str(&format!("<img alt=\"{}\" src=\"{link}\">", safe(&near[..alt])));
             rest = &src[end + 1..];
         }
         out.push_str(rest);

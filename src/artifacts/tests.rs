@@ -126,6 +126,128 @@ fn what_is_not_clear_is_never_compared() {
 }
 
 #[test]
+fn a_picture_that_cant_be_shown_still_has_its_place() {
+    // Without it, the first "before" would look like it goes with the last "after".
+    for gone in ["https://evil.example/a.png", "data:image/gif;base64,R0lGODlhAQABAAAAACw=", "data:image/png;base64,AAAA", ""] {
+        let body = format!("<img alt=Before src='{{0}}'><img alt=After src='{gone}'><img alt=Before src='{gone}'><img alt=After src='{{1}}'>");
+        is(&seen("g-gone", &body), &[("Before", false), ("After", false)]);
+        let body = format!("<img alt=Before src='{{0}}'><img src='{gone}'><img alt=After src='{{1}}'>");
+        is(&seen("g-between", &body), &[("Before", false), ("After", false)]);
+        // Nor is a name that another one has too the only one.
+        let body = format!("<img alt='Before: list' src='{{0}}'><img alt='Before: list' src='{gone}'><img alt='After: list' src='{{1}}'>");
+        is(&seen("g-named", &body), &[("Before: list", false), ("After: list", false)]);
+    }
+    let icon = format!("data:image/png;base64,{}", png(20, 20, 9));
+    is(&seen("g-icon", &format!("<img alt=Before src='{{0}}'><img alt=After src='{icon}'><img alt=Before src='{icon}'><img alt=After src='{{1}}'>")), &[("Before", false), ("After", false)]);
+    // One without a name is decoration.
+    is(&seen("g-decor", &format!("<img alt=Before src='{{0}}'><img src='{icon}'><img alt=After src='{{1}}'>")), &[("", true)]);
+    is(&seen("g-video", "<img alt=Before src='{0}'><video src=x></video><img alt=After src='{1}'>"), &[("Before", false), ("After", false)]);
+    // Past the most that are looked at, nothing is known of the rest.
+    let many = "<img src='https://evil.example/a.png'>".repeat(400);
+    is(&seen("g-many", &format!("<img alt='Before: a' src='{{0}}'><img alt='After: a' src='{{1}}'>{many}<img alt='After: a' src='{{2}}'>")), &[("Before: a", false), ("After: a", false)]);
+}
+
+#[test]
+fn words_under_the_pictures_are_not_read_as_if_they_were_over_the_next() {
+    let none = |name: &str, md: &str| {
+        let f = Fake::new(name);
+        let body = (0..9).fold(md.to_owned(), |b, i| b.replace(&format!("{{{i}}}"), &format!("![]({})", src(i * 20))));
+        publish(&f, &[artifact(1, "generic", "", &body)]);
+        let d = fetched(&f).unwrap().documents.remove(0);
+        assert!(d.pictures.iter().all(|p| p.before.is_none() && !matches!(say(&p.name), Say::Side(..))), "{name}: {:?}", d.pictures);
+    };
+    none("u-heading", "## Home\n\n{0}\n\nBefore\n\n{1}\n\nAfter\n\nTested on Linux.");
+    none("u-intro", "It works now.\n\n{0}\n\nBefore\n\n{1}\n\nAfter\n\nTested on Linux.");
+    none("u-last", "It works now.\n\n{0}\n\nBefore\n\n{1}\n\nTested on Linux.");
+    none("u-long", &format!("{}\n\n{{0}}\n\nBefore\n\n{{1}}\n\nTested on Linux.", "Long words. ".repeat(20)));
+    none("u-two", "## Home\n\n{0}\n\nBefore\n\n{1}\n\nAfter\n\n## Settings\n\n{2}\n\nBefore\n\n{3}\n\nAfter\n\nBye.");
+    // Over them, with words around, it is still clear.
+    is(&seen("u-over", "<h2>Home</h2><p>It works.</p><p>Before</p><img src='{0}'><p>After</p><img src='{1}'><p>Tested on Linux.</p>"), &[("", true)]);
+}
+
+#[test]
+fn a_bare_side_doesnt_go_with_one_that_says_more() {
+    is(&seen("b-bare", "<img alt='Before: login' src='{0}'><img alt=After src='{1}'>"), &[("Before: login", false), ("After", false)]);
+    // Nor do two objects of a script that are about something else.
+    is(&seen("b-objects", r#"<script>D={login:{before:"{0}"},settings:{after:"{1}"}}</script>"#), &[("before", false), ("after", false)]);
+    is(&seen("b-flat", r#"<script>D={before:"{0}",after:"{1}"}</script>"#), &[("before", false), ("after", false)]);
+    let two = r#"<script>D={en:{"before-list":"{0}","after-list":"{1}"},es:{"before-list":"{2}","after-list":"{3}"}}</script>"#;
+    is(&seen("b-two", two), &[("List", true), ("List", true)]);
+}
+
+#[test]
+fn a_table_doesnt_name_a_picture_with_its_lines() {
+    let f = Fake::new("t-table");
+    publish(&f, &[artifact(1, "generic", "", &format!("| ![]({}) | ![]({}) |", src(1), src(2)))]);
+    let d = fetched(&f).unwrap().documents.remove(0);
+    assert!(d.pictures.len() == 2 && d.pictures.iter().all(|p| p.name.is_empty()));
+}
+
+#[test]
+fn a_text_of_nothing_doesnt_grow() {
+    assert!(page::markdown(&"\n".repeat(1 << 20)).is_empty());
+    for bad in ["a\n", "```\n&\n```\n", "![](&)", "#  \n"] {
+        let body = bad.repeat((4 << 20) / bad.len());
+        assert!(page::markdown(&body).len() < 6 * body.len(), "{bad}");
+    }
+    let link = format!("![]({})", "&".repeat(4 << 20));
+    assert!(page::markdown(&link).len() < 1 << 20);
+}
+
+#[test]
+fn one_that_is_too_large_doesnt_hide_the_others() {
+    let f = Fake::new("l-large");
+    f.set("artifacts-1.huge", "");
+    f.set("artifacts-1.json", "[]");
+    let one = |i: u32| Value::from(vec![artifact(i, "embedded_html", "", &format!("<img alt=One src='{}'>", src(i as u8)))]).to_string();
+    f.set("artifact-1.json", &one(1));
+    f.set("artifact-2.json", "[]");
+    f.set("artifact-2.huge", "");
+    f.set("artifact-3.json", &one(3));
+    let all = fetched(&f).unwrap();
+    assert_eq!((all.documents.iter().map(|d| d.number).collect::<Vec<_>>(), all.more), (vec![3, 1], true));
+    assert_eq!(f.calls().iter().filter(|c| c.contains("/artifacts?")).count(), 5, "the page, three, and that there are no more");
+}
+
+#[test]
+fn the_same_one_in_two_answers_is_shown_once() {
+    let f = Fake::new("l-twice");
+    let some = |from: u32, n: u32| Value::from((from..from + n).map(|i| artifact(i, "generic", "", "x")).collect::<Vec<_>>()).to_string();
+    f.set("artifacts-1.json", &some(1, 5));
+    f.set("artifacts-2.json", &some(5, 2));
+    assert_eq!(fetched(&f).unwrap().documents.len(), 6);
+}
+
+#[test]
+fn what_failed_is_not_asked_for_at_each_read_of_the_list() {
+    let f = Fake::new("l-failed");
+    f.set("artifacts-1.json", "[{");
+    let p = f.inbox().pulls.remove(0);
+    let bin = f.0.join("gh");
+    let line = watch(&f.0, move || Some(Gh::at(bin.clone())), std::sync::Arc::new(|| {}));
+    let hear = |ms| line.told.recv_timeout(Duration::from_millis(ms)).ok().map(|t| t.trouble.is_some());
+    line.want.send(Want::Open(p.clone())).unwrap();
+    assert_eq!(hear(8_000), Some(true));
+    line.want.send(Want::Open(p.clone())).unwrap();
+    assert_eq!(hear(1_500), None);
+    // Unless the person asks, or there is something new.
+    line.want.send(Want::Again).unwrap();
+    assert_eq!(hear(8_000), Some(true));
+    line.want.send(Want::Open(Pull { updated: p.updated + 1, ..p.clone() })).unwrap();
+    assert_eq!(hear(8_000), Some(true));
+}
+
+#[test]
+fn the_picture_of_the_row_is_from_the_first_document() {
+    let f = Fake::new("c-cover");
+    let now = "8abb6d5e8866b2bf7c26886b873765e17d4b16c0";
+    let old = format!("<img alt=Before src='{}'><img alt=After src='{}'>", src(1), src(2));
+    publish(&f, &[artifact(1, "embedded_html", now, &format!("<img alt=One src='{}'>", src(3))), artifact(2, "embedded_html", "1111111111", &old)]);
+    let g = Gallery::new(fetched(&f).unwrap(), Path::new("/x"));
+    assert!(matches!(g.cover(), Some(Capture::Shots(s)) if s.before.is_none()));
+}
+
+#[test]
 fn markdown_is_read_too() {
     let f = Fake::new("a-markdown");
     let body = format!(
@@ -191,7 +313,7 @@ fn a_huge_page_has_a_limit() {
     // A file larger than any capture is not even written down.
     let dir = f.0.join("none");
     let mut s = Store { dir: &dir, known: HashSet::new(), sizes: HashMap::new(), left: 10, room: 1 };
-    assert!(matches!(s.keep(&Shot { data: &png(80, 60, 1), ..Shot::default() }), Err(Bad::Picture)) && !dir.exists());
+    assert!(matches!(s.keep(&png(80, 60, 1)), Err(Bad::Picture)) && !dir.exists());
 }
 
 #[test]
