@@ -1,0 +1,35 @@
+---
+import dark1200 from "@/assets/shots/window-dark-1200.webp?url";
+import dark2000 from "@/assets/shots/window-dark-2000.webp?url";
+import dark800 from "@/assets/shots/window-dark-800.webp?url";
+import darkCrop from "@/assets/shots/window-dark-crop.webp?url";
+import light1200 from "@/assets/shots/window-light-1200.webp?url";
+import light2000 from "@/assets/shots/window-light-2000.webp?url";
+import light800 from "@/assets/shots/window-light-800.webp?url";
+import lightCrop from "@/assets/shots/window-light-crop.webp?url";
+import AppShot from "@/components/twoup/app-shot.astro";
+import Fact from "@/components/twoup/fact.astro";
+import Section from "@/components/twoup/section.astro";
+import SectionHeading from "@/components/twoup/section-heading.astro";
+
+const queue = [
+  ["To decide", "Failing checks, conflicts, reviews people are waiting for, and what is ready to go. Each one says why it is there."],
+  ["Waiting", "Drafts, checks still running, and the ones your agent is working on. They stay folded until you want them."],
+];
+const light = { crop: lightCrop, small: light800, mid: light1200, large: light2000 };
+const dark = { crop: darkCrop, small: dark800, mid: dark1200, large: dark2000 };
+---
+
+<Section id="github">
+  <SectionHeading>Your GitHub pull requests, sorted by what needs you</SectionHeading>
+  <dl class="grid max-w-text gap-6">
+    {queue.map(([name, text]) => <Fact name={name} text={text} />)}
+  </dl>
+  <figure class="mt-band md:col-span-2">
+    <AppShot light={light} dark={dark} alt="Twoup with five pull requests to decide, each with the reason it is there" />
+    <figcaption class="mt-3 type-note text-pretty text-soft">
+      The app with sample pull requests.{" "}
+      <span class="max-sm:hidden">The selected one shows its page before and after. The outlines are what Twoup found by comparing the two captures.</span>
+    </figcaption>
+  </figure>
+</Section>

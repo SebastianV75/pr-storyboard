@@ -13,6 +13,8 @@ app="Twoup"
 bundle_id=dev.sebasval.twoup
 min_macos=13.0
 
+# A copy built from source has no download to be replaced with, so only these look for updates.
+export TWOUP_RELEASE=1
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 stage=target/package
 rm -rf "$stage"

@@ -261,8 +261,8 @@ fn decide_again(s: &mut App, tx: &mut Tx) {
 /// Closes the notice that is up. Undo stays on `z`.
 fn dismiss(s: &mut App, tx: &mut Tx) {
     leave_toast(s, tx);
-    if s.problem.take().is_none() && s.news.take().is_none() {
-        s.notice = false;
+    if s.problem.take().is_none() && s.news.take().is_none() && !std::mem::take(&mut s.notice) {
+        s.updates.said = None;
     }
 }
 
@@ -388,7 +388,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
                 .child(sidebar(s, &t)),
         );
     }
-    body.children(crate::keys::panel(s, &t))
+    body.children(crate::keys::panel(s, &t)).children(crate::update_view::panel(s, &t))
 }
 
 /// Lists and tabs jump to the one whose name starts with what is typed. Here letters are the app's
@@ -487,6 +487,7 @@ fn list(s: &App, t: &Theme, w: f32) -> El {
         .child(text(title).role("heading").level(2).font(MEDIUM).color(t.text).single_line().pr(8.0))
         .child(row().grow(1.0).min_w(0.0).children(s.repo.map(|r| repo_chip(t, r, short_name(s, r)))))
         .child(icon_button(t, "keys", "Shortcuts (?)", "M5.800 6.200a2.200 2.200 0 1 1 3.300 1.900c-.700.400-1.100.800-1.100 1.600M8 12v.100").shortcut_hint("?").on_press(crate::keys::show))
+        .child(crate::update_view::button_for(t))
         .child(
             icon_button(t, "theme", if t.dark { "Switch to light theme" } else { "Switch to dark theme" }, "M8 2.500a5.500 5.500 0 1 0 0 11zM8 2.500a5.500 5.500 0 0 1 0 11")
                 .on_press({
@@ -573,6 +574,7 @@ fn list(s: &App, t: &Theme, w: f32) -> El {
             let said = text(said).key("github-note").role("status").live_region(LiveRegion::Polite).font(if stuck { BODY } else { SMALL }).color(if stuck { t.text } else { t.text_2 }).wrap().w_full();
             col().w_full().gap(10.0).px(18.0).pt(10.0).pb(if stuck { 14.0 } else { 10.0 }).border_sides([1.0, 0.0, 0.0, 0.0], t.line).child(said).children(ways_out(s, t))
         }))
+        .children(crate::update_view::notice(s, t))
 }
 
 /// What can be done about GitHub not answering. It says why right over this.
@@ -976,8 +978,8 @@ fn detail(s: &App, t: &Theme, k: &Kit, w: f32, inner: f32) -> El {
 }
 
 fn toast(s: &App, t: &Theme, room: f32) -> Option<El> {
-    let said = s.problem.as_ref().or(s.news.as_ref()).or(s.undo.as_ref().filter(|_| s.notice).map(|u| &u.said))?;
-    let undo = (s.problem.is_none() && s.news.is_none()).then(|| button(t, "undo", "Undo", Some("Z"), false).on_press(undo));
+    let said = s.problem.as_ref().or(s.news.as_ref()).or(s.undo.as_ref().filter(|_| s.notice).map(|u| &u.said)).or(s.updates.said.as_ref())?;
+    let undo = (s.problem.is_none() && s.news.is_none() && s.notice && s.undo.is_some()).then(|| button(t, "undo", "Undo", Some("Z"), false).on_press(undo));
     Some(
         row().key("toast").role("status").live_region(LiveRegion::Polite).on_hover_change(|s: &mut App, over, _| s.held = over).transition(Transition::offset(0.0, 12.0).combined(Transition::opacity())).transition_motion(motion::SETTLE, motion::SNAP_EXIT).child(
             row()

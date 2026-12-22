@@ -15,7 +15,7 @@ import subprocess
 import sys
 
 # Licenses that allow shipping the app under MIT, as long as their text goes along.
-ACCEPTED = {"MIT", "Apache-2.0", "BSD-3-Clause", "Zlib", "Unlicense", "Unicode-3.0", "OFL-1.1"}
+ACCEPTED = {"MIT", "Apache-2.0", "BSD-3-Clause", "Zlib", "Unlicense", "Unicode-3.0", "OFL-1.1", "Apache-2.0 WITH LLVM-exception"}
 NOTICE = re.compile(r"(.*[-_])?(LICEN[CS]E|COPYING|UNLICENSE|NOTICES?|OFL)([-_.].*)?", re.IGNORECASE)
 SKIP = {"src", "tests", "benches", "examples", "target"}
 

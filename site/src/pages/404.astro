@@ -1,28 +1,11 @@
 ---
-import "@/styles/global.css";
+import Page from "@/layouts/page.astro";
 const base = import.meta.env.BASE_URL.replace(/\/?$/, "/");
 ---
 
-<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="robots" content="noindex" />
-    <title>Page not found · Twoup</title>
-    <link rel="icon" href={`${base}favicon.svg`} type="image/svg+xml" />
-    <script is:inline>
-      let kept;
-      try {
-        kept = localStorage.getItem("theme");
-      } catch {}
-      document.documentElement.classList.toggle("dark", kept ? kept === "dark" : matchMedia("(prefers-color-scheme: dark)").matches);
-    </script>
-  </head>
-  <body>
-    <main class="mx-auto max-w-[1248px] px-4 py-24 sm:px-6">
-      <h1 class="text-[40px]/11 font-semibold tracking-[-0.035em]">There is no page here</h1>
-      <p class="mt-4"><a class="underline underline-offset-4" href={base}>Go to Twoup</a></p>
-    </main>
-  </body>
-</html>
+<Page title="Page not found · Twoup">
+  <main class="mx-auto max-w-site px-page py-24">
+    <h1 class="type-notice">There is no page here</h1>
+    <p class="mt-4"><a class="underline underline-offset-4" href={base}>Go to Twoup</a></p>
+  </main>
+</Page>

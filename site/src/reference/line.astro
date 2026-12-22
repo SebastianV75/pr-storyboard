@@ -1,0 +1,120 @@
+---
+// The line at work, with the five rests of docs/LANDING.md and sample content. Like the page of
+// components, it only exists in `npm run dev`.
+import { Capture } from "@/components/demo/capture";
+import Comparison from "@/components/line/comparison.astro";
+import Line from "@/components/line/line.astro";
+import PairedHeading from "@/components/line/paired-heading.astro";
+import { RollingNumber } from "@/components/line/rolling-number";
+import { Stage } from "@/components/line/stage";
+import { TypedLine } from "@/components/line/typed-line";
+import Page from "@/layouts/page.astro";
+import { Wipe } from "./wipe";
+
+const rows = ["CSV export", "Rewrite", "Redis", "Date picker", "Page load"];
+// In their final order, with the place each one comes from.
+const sorted = [
+  { name: "CSV export", was: 0, reason: "Something nobody asked for" },
+  { name: "Date picker", was: 3, reason: "Fixed, look again" },
+  { name: "Rewrite", was: 1, reason: "Two parts changed" },
+  { name: "Redis", was: 2, reason: "No captures" },
+  { name: "Page load", was: 4, reason: "Waiting" },
+];
+---
+
+<Page title="The line · Twoup">
+  <main class="line-page">
+    <Line />
+    <Comparison id="hero" rest={50} class="part">
+      <PairedHeading level={1} before="Your agents ship fast." after="Twoup shows you what they shipped." />
+      <Stage name="invoices page" className="mid"><Capture slot="before" /><Capture slot="after" after={1} /></Stage>
+    </Comparison>
+    <Comparison id="look" rest={62} class="part">
+      <PairedHeading before="Before your agent touched it." after="After." />
+      <Stage name="tall sample" className="tall"><div slot="before" class="fill">Before</div><div slot="after" class="fill raised"><span class="mark" data-mark>Changed</span></div></Stage>
+    </Comparison>
+    <Comparison id="answer" rest={44} class="part">
+      <PairedHeading before="You answer once." after="Your agent comes back with it fixed." />
+      <p class="command"><TypedLine text="twoup reply --repo acme/console --pr 482 --wait 600" time={600} /></p>
+      <Wipe client:visible />
+    </Comparison>
+    <Comparison id="queue" rest={38} narrow={4} class="part">
+      <PairedHeading before="A list of pull requests." after="What needs you, and why." />
+      <Stage name="queue" labels={["Titles", "Sorted"]} className="mid">
+        <ul slot="before" class="fill">{rows.map((r) => <li>{r}</li>)}</ul>
+        <ul slot="after" class="fill raised" data-arrive data-sort>
+          {sorted.map(({ name, was, reason }) => <li data-was={was}>{name} <span data-reason>{reason}</span></li>)}
+        </ul>
+      </Stage>
+    </Comparison>
+    <Comparison id="numbers" rest={73} narrow={58} class="part">
+      <PairedHeading before="Numbers get a before too." after="And an after." />
+      <Stage name="page load" labels={["840 ms", "310 ms"]} className="low">
+        <p slot="before" class="fill type-display">840 ms</p>
+        <p slot="after" class="fill raised right type-display"><span><RollingNumber from={840} to={310} /> ms</span></p>
+      </Stage>
+    </Comparison>
+    <section id="expect">
+      <h2 class="type-heading">What to expect before you install it</h2>
+      {rows.map((r) => <p class="type-lead">{r}</p>)}
+      <a href="#hero">Back to the start</a>
+    </section>
+  </main>
+</Page>
+
+<style is:global>
+  .line-page {
+    padding-top: 3rem;
+  }
+  .line-page .part {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2.5rem;
+    padding-bottom: 9rem;
+  }
+  .line-page .low {
+    height: 15rem;
+  }
+  .line-page .mid {
+    height: 30rem;
+  }
+  .line-page .tall {
+    height: 50rem;
+  }
+  .line-page .fill {
+    display: grid;
+    align-content: center;
+    gap: 1rem;
+    height: 100%;
+    padding: 3rem var(--page);
+    background: var(--panel);
+  }
+  .line-page .raised {
+    background: var(--raised);
+  }
+  /* The right side starts where the line rests. */
+  @media (width > 900px) {
+    .line-page ul.raised {
+      padding-left: calc(var(--rest) + 2rem);
+    }
+  }
+  .line-page .command {
+    padding: 0 var(--page);
+    overflow-x: clip;
+  }
+  .line-page .mark {
+    justify-self: start;
+    margin-left: 75%;
+    padding: 1rem;
+    border: 2px solid #2864d8;
+  }
+  .line-page .right {
+    justify-content: end;
+  }
+  #expect {
+    display: grid;
+    gap: 1.5rem;
+    min-height: 90vh;
+    padding: 0 var(--page) 6rem;
+  }
+</style>
