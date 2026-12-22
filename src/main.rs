@@ -1558,7 +1558,8 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     }
     let was = (s.sel, s.version());
     let arrived = take_arrivals(s, tx) | take_news(s, tx);
-    if arrived && was.0 == s.sel && was != (s.sel, s.version()) {
+    // Also when the open PR left and the next one took its place.
+    if arrived && was != (s.sel, s.version()) {
         s.calm = s.calm.max(clock + LOOK);
     }
     let sent = send_orders(s, clock, tx);

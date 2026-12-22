@@ -571,6 +571,9 @@ fn a_review_is_never_about_commits_that_came_in_meanwhile() {
     push(&mut rt, &f, 7);
     let mut send = KeyEvent::from(Key::Enter);
     (send.mods.cmd, send.mods.ctrl) = (true, true);
+    // Twice, as a double press would.
+    rt.key(send.clone());
+    rt.frame(1.0 / 60.0);
     rt.key(send);
     settled(&mut rt);
     // It says so where it is being written, and the words stay.
@@ -613,6 +616,19 @@ fn a_push_under_the_finger_decides_nothing() {
     rt.key(KeyEvent::from(Key::Text("a".into())));
     settled(&mut rt);
     assert!(!rt.state.confirming && rt.state.outbox.orders.is_empty());
+
+    // The open one leaves the list and the next one opens by itself.
+    let mut i = f.inbox();
+    i.pulls.retain(|p| p.number != 7);
+    let before = rt.state.sel;
+    tell.send(News::Inbox(i)).unwrap();
+    rt.frame(1.0 / 60.0);
+    assert_ne!(rt.state.sel, before);
+    for k in ["m", "a"] {
+        rt.key(KeyEvent::from(Key::Text(k.into())));
+    }
+    settled(&mut rt);
+    assert!(!rt.state.confirming && rt.state.outbox.orders.is_empty());
 }
 
 #[test]
@@ -628,7 +644,12 @@ fn what_may_have_arrived_is_not_called_unsent() {
         rt.update(move |s, _| s.open(at));
         settled(&mut rt);
         press(&mut rt, "m");
-        if undo { press(&mut rt, "z") } else { send_all(&mut rt) }
+        if undo {
+            press(&mut rt, "z");
+            assert!(words(&mut rt).contains("The earlier try for #4 may have arrived"));
+        } else {
+            send_all(&mut rt);
+        }
         assert!(why(&rt, at).starts_with("Not confirmed") && why(&rt, at).contains("may have arrived"), "{}", why(&rt, at));
     }
     assert_eq!(sent(&f).len(), 1);

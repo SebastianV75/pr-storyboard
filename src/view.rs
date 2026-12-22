@@ -83,9 +83,13 @@ pub fn merge(s: &mut App, tx: &mut Tx) {
 }
 
 pub fn send_it(s: &mut App, tx: &mut Tx) {
+    if too_soon(s, tx) || tx.key_repeat() {
+        return;
+    }
     s.send();
+    // Also when it was stopped: what it says has to be read before a second press counts.
+    s.calm = tx.clock() + crate::CALM;
     if !s.composing {
-        s.calm = tx.clock() + crate::CALM;
         hand_focus(tx, open_row(s));
     }
 }

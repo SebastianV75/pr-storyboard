@@ -380,8 +380,12 @@ impl App {
         let Some(i) = self.outbox.orders.iter().position(|o| o.id() == id && o.stage == Stage::Waiting) else { return false };
         let o = self.outbox.orders.remove(i);
         self.come_back(o.at);
+        let n = o.job.pull.number;
+        self.news = Some(match &o.job.before {
+            Some(f) if f.what == UNSURE => format!("Undone. The earlier try for #{n} may have arrived"),
+            _ => format!("Undone. Nothing about #{n} was sent to GitHub"),
+        });
         self.outbox.returned.extend(o.job.before.map(|f| (o.at, f)));
-        self.news = Some(format!("Undone. Nothing about #{} was sent to GitHub", o.job.pull.number));
         true
     }
 
@@ -517,6 +521,10 @@ fn deliver(gh: &Gh, root: &Path, job: &Job, last: &mut Option<Now>) -> Result<St
             // It works it out because it was asked.
             thread::sleep(REST);
             continue;
+        }
+        if now.login != job.login {
+            // Somebody else's answer says nothing about what this person sent before.
+            return Err(not(job, refusal(job, now).unwrap_or_default()));
         }
         // From here on GitHub has answered: what was sent before, if anything, isn't there.
         refusal(job, now).map_or(Ok(()), |why| Err(plain(job, why)))?;
