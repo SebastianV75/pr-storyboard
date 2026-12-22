@@ -199,7 +199,7 @@ struct Dir(PathBuf);
 
 impl Dir {
     fn new(name: &str) -> Dir {
-        let d = std::env::temp_dir().join(format!("pr-storyboard-test-{}-{name}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("twoup-test-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         Dir(d)
     }

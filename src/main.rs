@@ -1,4 +1,4 @@
-//! PR Storyboard: review pull requests written by agents from their evidence.
+//! Twoup: review pull requests written by agents from their evidence.
 
 #![forbid(unsafe_code)]
 
@@ -659,8 +659,10 @@ fn main() {
                 s.merge();
             }),
         ],
-        ..AppSpec::new("PR Storyboard", (1440.0, 900.0), App::new, view::view)
+        ..AppSpec::new("Twoup", (1440.0, 900.0), App::new, view::view)
     };
+    // Same id as the launcher entry, so Linux desktops show its icon for the window.
+    rune::set_app_id("dev.sebasval.twoup");
     RuneApp::new(spec).run();
 }
 

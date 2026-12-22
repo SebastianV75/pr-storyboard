@@ -321,7 +321,7 @@ fn perf_stress_5000_line_diff() {
 #[test]
 #[ignore]
 fn perf_shoot_and_png_decode() {
-    let dir = std::env::temp_dir().join(format!("pr-storyboard-perf-png-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("twoup-perf-png-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
 
     for &(w, h, tag) in &[(2560u32, 1600u32, "2560x1600"), (2880u32, 1800u32, "2880x1800")] {
@@ -420,8 +420,8 @@ fn perf_shoot_and_png_decode() {
 #[test]
 #[ignore]
 fn perf_inbox_200_stories_and_memory() {
-    // Part A: 200 stories in temp PR_STORYBOARD_DIR
-    let dir = std::env::temp_dir().join(format!("pr-storyboard-perf-inbox200-{}", std::process::id()));
+    // Part A: 200 stories in temp TWOUP_DIR
+    let dir = std::env::temp_dir().join(format!("twoup-perf-inbox200-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let now = inbox::now();
     for i in 0..200u32 {
@@ -477,7 +477,7 @@ fn perf_inbox_200_stories_and_memory() {
     let _ = std::fs::remove_dir_all(&dir);
 
     // Part B: Memory walking 20 PRs with real 2880x1800 PNG captures
-    let sdir = std::env::temp_dir().join(format!("pr-storyboard-perf-shots20-{}", std::process::id()));
+    let sdir = std::env::temp_dir().join(format!("twoup-perf-shots20-{}", std::process::id()));
     std::fs::create_dir_all(&sdir).unwrap();
     let (w, h) = (2880u32, 1800u32);
     for i in 0..20u32 {

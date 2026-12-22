@@ -1,4 +1,4 @@
-# PR Storyboard Performance
+# Twoup Performance
 
 Measurements on Linux (Wayland / Hyprland), AMD Ryzen 7 5800X (8C/16T), 32 GiB RAM, NVIDIA GeForce RTX 3060, Rust `1.99.1`, pinned Rune rev `550ca642`.
 
@@ -89,7 +89,7 @@ Decoding a single pair of `2880×1800` PNG captures (even simple UI screenshots 
 ```sh
 # Clean release build
 cargo clean && time cargo build --release
-stat -c '%s %n' target/release/pr-storyboard
+stat -c '%s %n' target/release/twoup
 
 # Incremental release build (repeat 5x)
 for i in 1 2 3 4 5; do
@@ -109,8 +109,8 @@ cargo build --release --features rune/tooling,rune/frame-profile
 First painted pixels (repeat 5x after 1 warmup):
 
 ```sh
-PR_STORYBOARD_DIR=/tmp/empty-inbox \
-  ./target/release/pr-storyboard --first-pixels --frames 1 --size 1440x900
+TWOUP_DIR=/tmp/empty-inbox \
+  ./target/release/twoup --first-pixels --frames 1 --size 1440x900
 ```
 
 Interactive scripts (repeat 5x after 1 warmup):
@@ -118,27 +118,27 @@ Interactive scripts (repeat 5x after 1 warmup):
 ```sh
 # j/k script (/tmp/jk.json):
 # [{"t": 0.05, "type": "type", "text": "jjjjjjkkkkkkjjjjjjkkkkkk", "every": 0.06}]
-PR_STORYBOARD_DIR=/tmp/empty-inbox \
-  ./target/release/pr-storyboard --script /tmp/jk.json --frames 210 --fps 120 --size 1440x900
+TWOUP_DIR=/tmp/empty-inbox \
+  ./target/release/twoup --script /tmp/jk.json --frames 210 --fps 120 --size 1440x900
 
 # Divider drag script (/tmp/drag.json):
 # [{"t": 0.05, "type": "drag", "key": "compare", "dx": -300, "dy": 0, "dur": 0.8},
 #  {"t": 0.90, "type": "drag", "key": "compare", "dx": 300, "dy": 0, "dur": 0.8}]
-PR_STORYBOARD_DIR=/tmp/empty-inbox \
-  ./target/release/pr-storyboard --script /tmp/drag.json --frames 210 --fps 120 --size 1440x900
+TWOUP_DIR=/tmp/empty-inbox \
+  ./target/release/twoup --script /tmp/drag.json --frames 210 --fps 120 --size 1440x900
 
 # Chart hover script (/tmp/hover.json: 120 pointer "move" steps across chart-hit x=608..1284, y=385):
-PR_STORYBOARD_DIR=/tmp/empty-inbox \
-  ./target/release/pr-storyboard --scene speed --script /tmp/hover.json --frames 210 --fps 120 --size 1440x900
+TWOUP_DIR=/tmp/empty-inbox \
+  ./target/release/twoup --scene speed --script /tmp/hover.json --frames 210 --fps 120 --size 1440x900
 ```
 
 Add `RUNE_FRAME_LOG=/tmp/frames.jsonl` to inspect per-frame phase breakdowns, or `--trace /tmp/trace.jsonl` for Rune's motion trace.
 
 ### 3. Live Window Launch, RSS, and Idle CPU (Hyprland / Wayland)
 
-Build the shipping release binary (`cargo build --release`). Launch with `PR_STORYBOARD_DIR` pointing to either an empty directory or a temporary 200-story directory:
+Build the shipping release binary (`cargo build --release`). Launch with `TWOUP_DIR` pointing to either an empty directory or a temporary 200-story directory:
 
-- **Launch to mapped**: listen on `$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket2.sock` for `openwindow>>...PR Storyboard` starting right before `spawn`.
+- **Launch to mapped**: listen on `$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket2.sock` for `openwindow>>...Twoup` starting right before `spawn`.
 - **RSS**: after settling 1 s + 3 s idle, read `VmRSS`, `RssAnon`, `RssFile`, `RssShmem` from `/proc/$PID/status`.
 - **Idle CPU**: sample `utime + stime` from `/proc/$PID/stat` and sum CPU nanoseconds across all threads in `/proc/$PID/task/*/schedstat` at `t = 1 s` and `t = 4 s` (3 s idle window).
 - Send `SIGTERM` after each run to close the window cleanly.

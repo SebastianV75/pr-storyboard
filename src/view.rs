@@ -218,12 +218,12 @@ fn sidebar(s: &App, t: &Theme) -> El {
     e = e
         .child(
             row().h(30.0).px(9.0).mb(10.0).gap(9.0).items_center().child(
-                // Two frames, one over the other: before and after.
+                // The logo: before in outline, after raised and solid. Whole pixels at this size.
                 el().size(16.0, 16.0)
-                    .child(el().absolute(0.0, 0.0).size(11.0, 11.0).radius(3.0).border(1.4, t.text_3))
-                    .child(el().absolute(5.0, 5.0).size(11.0, 11.0).radius(3.0).fill(t.text)),
+                    .child(el().absolute(1.0, 6.0).size(6.0, 9.0).radius(2.0).border(1.4, t.text))
+                    .child(el().absolute(8.0, 1.0).size(6.0, 9.0).radius(2.0).fill(t.text)),
             )
-            .child(text("Storyboard").font(MEDIUM.tracking(-0.1)).color(t.text)),
+            .child(text("Twoup").font(MEDIUM.tracking(-0.1)).color(t.text)),
         )
         .child(
             item("all", icon("M2.500 9 4 3.500h8L13.500 9v3.500h-11zM2.500 9h3l1 1.500h3l1-1.500h3", 16.0, t.text_2), "Inbox", s.count(None), on(Filter::All))
