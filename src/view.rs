@@ -1,7 +1,7 @@
 //! The window: views on the left, the list, and the open pull request.
 
 use crate::capture;
-use crate::data::{Evidence, Met, Pr, Status};
+use crate::data::{Evidence, Met, Status};
 use crate::theme::*;
 use crate::ui::*;
 use crate::{App, Filter, ListEntry, evidence, group_label};
@@ -242,8 +242,8 @@ fn list(s: &App, t: &Theme) -> El {
                             let on = s.sel == i;
                             let st = s.status[i];
                             let age = p.age();
-                            let key = format!("row-{}", p.key());
-                            memo(&key, (dark, on, st as u8, age.as_str(), p as *const Pr as usize), || list_row(s, &t, i))
+                            let key = format!("pr-{}", p.key());
+                            memo(&key, (dark, on, st as u8, age.as_str(), p.uid()), || list_row(s, &t, i))
                         }
                     }
                 },
@@ -328,8 +328,6 @@ fn detail(s: &App, t: &Theme, k: &Kit, w: f32, win_h: f32) -> El {
             .child(text("New pull requests show up here.").font(BODY).color(t.text_2));
     }
     let p = s.pr();
-    // Story updates keep the key and the title, so what is kept is tied to the content itself.
-    let pr = p as *const Pr as usize;
     let st = s.status[s.sel];
     let age = p.age();
     let inner = (w - PAD * 2.0).min(((win_h - 360.0) * 2.0).clamp(1040.0, 1320.0));
@@ -340,16 +338,16 @@ fn detail(s: &App, t: &Theme, k: &Kit, w: f32, win_h: f32) -> El {
         .pt(26.0)
         .pb(if s.composing { 28.0 } else { 72.0 })
         .child(text(p.title).font(TITLE).color(t.text).wrap())
-        .child(memo("detail-meta", (t.dark, pr, age.as_str()), || meta(s, t).mt(8.0)));
+        .child(memo("detail-meta", (t.dark, p.uid(), age.as_str()), || meta(s, t).mt(8.0)));
     if !p.prompt.is_empty() || !s.asked[s.sel].is_empty() {
-        page = page.child(memo("detail-ask", (t.dark, pr, st as u8, &s.asked[s.sel]), || ask(s, t).mt(18.0)));
+        page = page.child(memo("detail-ask", (t.dark, p.uid(), st as u8, &s.asked[s.sel]), || ask(s, t).mt(18.0)));
     }
     if !p.findings.is_empty() {
-        page = page.child(memo("detail-findings", (t.dark, pr, s.focus), || findings(s, t).mt(18.0)));
+        page = page.child(memo("detail-findings", (t.dark, p.uid(), s.focus), || findings(s, t).mt(18.0)));
     }
     page = page.child(evidence_panel(s, t, k, inner).mt(26.0));
     if !p.results.is_empty() {
-        page = page.child(memo("detail-results", (t.dark, pr, inner_bits), || results(t, s, inner).mt(32.0)));
+        page = page.child(memo("detail-results", (t.dark, p.uid(), inner_bits), || results(t, s, inner).mt(32.0)));
     }
 
     let scroll = col()

@@ -70,6 +70,8 @@ Everything stays on this machine, in `~/.local/share/pr-storyboard/inbox` (or `P
 | `src/shoot.rs` | Taking screenshots and finding what changed |
 | `src/theme.rs`, `src/ui.rs` | Colors, type and shared controls |
 
+More detail: [performance](docs/PERFORMANCE.md) with measurements and budgets, an [accessibility audit](docs/ACCESSIBILITY.md) with its open findings, and the planned [review rules and test cases](docs/EVALS.md), which no code runs yet.
+
 `cargo test` drives the window without a display. In a debug build, `cargo run -- --scene sessions --snap out.png --size 1440x900 --theme light` saves a picture, and `--list-scenes` lists the scenes.
 
 Fonts are Inter and IBM Plex Mono, under the SIL Open Font License 1.1 (`assets/fonts/`). `index.html` is the earlier web prototype, kept for reference.
