@@ -72,7 +72,9 @@ const invoicePage: Draw = (width, after, outline) => {
   const csv = end - (after === 1 ? 208 : 100);
   const toast = small ? 250 : 312;
   const columns = [pad, pad + (width - 2 * pad) * 0.172, pad + (width - 2 * pad) * 0.534, pad + (width - 2 * pad) * 0.694];
-  const file = after === 1 ? "1,284 rows, 212 kB" : "4 rows, 1 kB";
+  // A narrow notice says only the rows, so the line at its rest doesn't cut the number in two.
+  const [rows, kB] = after === 1 ? ["1,284 rows", "212 kB"] : ["4 rows", "1 kB"];
+  const file = small ? rows : `${rows}, ${kB}`;
   return (
     <>
       {t(pad, 24, "Invoices", 21, 650, paint.ink)}

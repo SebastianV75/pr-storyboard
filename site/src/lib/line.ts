@@ -253,7 +253,13 @@ class Line {
     const height = innerHeight;
     const boxes = this.sections.map(({ host, stage }) => ({ host: host.getBoundingClientRect(), stage: stage.getBoundingClientRect() }));
     const seen = this.sections.filter((_, i) => boxes[i].stage.bottom > 0 && boxes[i].stage.top < height);
-    const marks = seen.flatMap(({ marks }) => marks.map((mark) => ({ mark, left: mark.getBoundingClientRect().left })));
+    // A mark is uncovered once the line leaves more than half of it on its side.
+    const marks = seen.flatMap(({ marks }) =>
+      marks.map((mark) => {
+        const { left, width } = mark.getBoundingClientRect();
+        return { mark, middle: left + width / 2 };
+      }),
+    );
     const held = this.held && !this.held.from ? this.held : null;
     let moving = this.shared ? this.drawShared(now, by, height, boxes, held?.at) : this.drawOwn(now, by, height, boxes, held);
 
@@ -272,7 +278,7 @@ class Line {
       if (section !== this.sections[0] || !opening) moveTo(section.stage, x);
       if (!this.shared) tell(section.slider, x);
       const { left, width } = boxes[this.sections.indexOf(section)].stage;
-      for (const { mark, left: at } of marks) if (section.stage.contains(mark)) mark.toggleAttribute("data-covered", at < left + (width * x) / 100);
+      for (const { mark, middle } of marks) if (section.stage.contains(mark)) mark.toggleAttribute("data-covered", middle < left + (width * x) / 100);
     }
     if (moving) this.schedule();
   }

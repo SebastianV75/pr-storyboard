@@ -1,0 +1,41 @@
+---
+// Look, from docs/LANDING.md: the page before the agent touched it and after, for one of three samples.
+// All of them are in the page. The buttons only say which one shows, so the line stays where it is.
+import { Capture } from "@/components/demo/capture";
+import { SampleSwitch } from "@/components/demo/sample-switch";
+import Comparison from "@/components/line/comparison.astro";
+import PairedHeading from "@/components/line/paired-heading.astro";
+import { Stage } from "@/components/line/stage";
+import { looks } from "@/lib/sample";
+
+// Written whole, so Tailwind finds them.
+const shown = {
+  charts: "group-data-[shown=charts]/look:visible group-data-[shown=charts]/look:opacity-100",
+  picker: "group-data-[shown=picker]/look:visible group-data-[shown=picker]/look:opacity-100",
+  invoices: "group-data-[shown=invoices]/look:visible group-data-[shown=invoices]/look:opacity-100",
+};
+const layer = "invisible absolute inset-0 pt-11 opacity-0 transition-[opacity,visibility] duration-state ease-out group-data-instant/look:transition-none";
+---
+
+<Comparison rest={62} id="look" class="py-section">
+  <PairedHeading before="Before your agent touched it." after="After." />
+  <div data-shown={looks[0].sample} class="group/look mt-band">
+    <Stage name="a sample page" className="h-stage-tall">
+      <div slot="before" class="size-full bg-capture">
+        {looks.map(({ sample }) => (
+          <div data-sample={sample} class:list={[layer, shown[sample]]}>
+            <Capture sample={sample} />
+          </div>
+        ))}
+      </div>
+      <div slot="after" class="size-full bg-capture">
+        {looks.map(({ sample, alt }) => (
+          <div data-sample={sample} class:list={[layer, shown[sample]]}>
+            <Capture sample={sample} after={1} outline="uncover" alt={alt} />
+          </div>
+        ))}
+      </div>
+    </Stage>
+    <SampleSwitch client:idle />
+  </div>
+</Comparison>
