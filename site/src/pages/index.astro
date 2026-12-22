@@ -30,19 +30,19 @@ const steps = [
     label: "Command that adds the instructions to AGENTS.md",
   },
   {
-    title: "It sends each pull request",
-    text: "Before and after can be a page address, an HTML file or a PNG. Twoup takes the screenshots with the Chromium-based browser you have, compares them and outlines what changed.",
+    title: "It sends what changed",
+    text: "When a pull request changes what people see, the agent sends before and after: a page address, an HTML file or a PNG. Twoup takes the screenshots with the Chromium-based browser you have and outlines what changed.",
     code: `twoup add --repo ${pr.repo} --pr ${pr.id} \\
   --title "${pr.title}" \\
   --ask "${pr.ask}" \\
   --agent "${pr.agent}" \\
   --before http://localhost:3000/invoices \\
   --after http://localhost:3001/invoices`,
-    label: "Command an agent runs to send a pull request",
+    label: "Command an agent runs to send what changed",
   },
   {
     title: "It waits for your answer",
-    text: "It prints “approved”, or “changes” and what you asked for. To answer you, the agent sends a new revision.",
+    text: "It prints “approved”, “changes” with what you asked for, or “waiting” if you haven’t decided. After “changes”, the agent sends a new revision.",
     code: `twoup reply --repo ${pr.repo} --pr ${pr.id} --wait 600`,
     label: "Command an agent runs to read your answer",
   },
@@ -59,7 +59,7 @@ const today = [
   ],
   [
     "Samples only",
-    "Problems found for you, your request checked against the result, behavior timelines, and merging. The app opens with seven sample pull requests that show where it is going.",
+    "Problems found for you, your request checked against the result, behavior timelines, and merging. Until you have pull requests of your own, the app opens with seven samples that show where it is going.",
   ],
   ["Not yet", "Writing to GitHub. Approving or asking for a fix in Twoup tells your agent, and nothing is merged."],
 ];
@@ -69,7 +69,7 @@ const queue = [
 ];
 const local = [
   ["Account", "None. No server and no telemetry either."],
-  ["Your files", "What agents send stays in a folder on your machine. Delete a pull request’s folder to remove it."],
+  ["Your files", "What agents send stays in a folder on your machine, and so does the last copy of what Twoup read from GitHub. Delete the folder to remove it."],
   ["GitHub", "Optional and read-only, through GitHub CLI. Twoup never sees your token."],
   ["Built with", "Rust, without Electron. MIT license."],
 ];
