@@ -4,8 +4,8 @@ use crate::capture;
 use crate::data::{Evidence, Met, Status};
 use crate::theme::*;
 use crate::ui::*;
-use crate::{App, Filter, evidence};
-use rune::{Align, Cx, El, ScrollSpec, Span, Transition, Tx, col, el, rich, row, text};
+use crate::{App, Filter, ListEntry, evidence, group_label};
+use rune::{Align, Cx, El, GrowthSpec, ScrollSpec, Span, Transition, Tx, col, el, memo, rich, row, text};
 use rune_kit::diff::{Annotation, DiffView};
 use rune_kit::{Kit, TextArea};
 
@@ -127,29 +127,51 @@ fn list(s: &App, t: &Theme) -> El {
             icon_button(t, "toggle-side", "Show or hide the sidebar", "M2.500 3.500h11v9h-11zM6.500 3.500v9")
                 .on_press(|s: &mut App| s.toggle_sidebar()),
         );
-    let v = s.visible();
-    let mut rows = col().w_full().px(8.0).pb(12.0).gap(1.0);
-    let mut group = None;
-    for &i in &v {
-        let st = s.status[i];
-        if s.filter == Filter::All && group != Some(st) {
-            let (label, first) = (
-                match st {
-                    Status::New => "To review",
-                    Status::Decision => "Needs your decision",
-                    Status::Ready => "Ready to merge",
-                    _ => "With the agent",
+    let (list_fp, count) = s.ensure_list_cache();
+    let dark = t.dark;
+    let rows = if count == 0 {
+        col().w_full().px(8.0).pb(12.0).gap(1.0).child(text("Nothing here").font(BODY).color(t.text_3).pl(10.0).mt(8.0))
+    } else {
+        col()
+            .key("list-rows")
+            .w_full()
+            .px(8.0)
+            .pb(12.0)
+            .gap(1.0)
+            .growth(GrowthSpec::default())
+            .virtual_rows(
+                count,
+                56.0,
+                |s: &App, idx| s.list_entry_key(idx).into(),
+                move |s: &App, idx| {
+                    let t = theme(dark);
+                    match s.list_entry(idx) {
+                        ListEntry::Group(st, first) => {
+                            let label = group_label(st);
+                            let key = format!("group-{label}");
+                            memo(&key, (dark, first), || {
+                                text(label)
+                                    .key(key.clone())
+                                    .font(SMALL)
+                                    .color(t.text_3)
+                                    .pl(10.0)
+                                    .mt(if first { 2.0 } else { 16.0 })
+                                    .mb(5.0)
+                            })
+                        }
+                        ListEntry::Pr(i) => {
+                            let p = s.prs[i];
+                            let on = s.sel == i;
+                            let st = s.status[i];
+                            let age = p.age();
+                            let key = format!("row-{}", p.key());
+                            memo(&key, (dark, on, st as u8, age.as_str(), p.title), || list_row(s, &t, i))
+                        }
+                    }
                 },
-                group.is_none(),
-            );
-            rows = rows.child(text(label).key(format!("group-{label}")).font(SMALL).color(t.text_3).pl(10.0).mt(if first { 2.0 } else { 16.0 }).mb(5.0));
-            group = Some(st);
-        }
-        rows = rows.child(list_row(s, t, i));
-    }
-    if v.is_empty() {
-        rows = rows.child(text("Nothing here").font(BODY).color(t.text_3).pl(10.0).mt(8.0));
-    }
+            )
+            .virtual_rows_version(list_fp)
+    };
     col()
         .w(LIST)
         .h_full()

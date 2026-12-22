@@ -18,7 +18,7 @@ use rune::tok::motion;
 use rune::{App as RuneApp, AppSpec, Image, ImageCache, Key, KeyEvent, TextEdit, Tx, Waker};
 use rune_kit::Kit;
 use rune_kit::diff::{Annotation, DiffMode, DiffState, FileDiff, LineRef, Side};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
@@ -27,6 +27,19 @@ use std::sync::mpsc::{Receiver, channel};
 pub enum Filter {
     All,
     Only(Status),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ListEntry {
+    Group(Status, bool),
+    Pr(usize),
+}
+
+#[derive(Default)]
+pub struct ListCache {
+    fingerprint: u64,
+    valid: bool,
+    entries: Vec<ListEntry>,
 }
 
 pub struct App {
@@ -67,6 +80,7 @@ pub struct App {
     pub sidebar: Option<bool>,
     /// Whether the last frame drew the sidebar, so a toggle always changes what is on screen.
     pub sidebar_shown: Cell<bool>,
+    pub list_cache: RefCell<ListCache>,
     pub kits: [Kit; 2],
 }
 
@@ -107,6 +121,7 @@ impl App {
             dark: None,
             sidebar: None,
             sidebar_shown: Cell::new(true),
+            list_cache: RefCell::new(ListCache::default()),
             kits: [theme::kit(false), theme::kit(true)],
         };
         s.open(0);
@@ -121,13 +136,88 @@ impl App {
         self.pr().evidence[self.tab]
     }
 
+    /// Fast fingerprint of the list's inputs so cached entries stay exact even if tests mutate `status`.
+    pub fn list_fingerprint(&self) -> u64 {
+        let mut h: u64 = 0xcbf29ce484222325;
+        let mut mix = |v: u64| {
+            h ^= v;
+            h = h.wrapping_mul(0x100000001b3);
+        };
+        let status_tag = |st: Status| match st {
+            Status::New => 1u64,
+            Status::Decision => 2,
+            Status::Ready => 3,
+            Status::Agent => 4,
+            Status::Merged => 5,
+        };
+        mix(match self.filter {
+            Filter::All => 0,
+            Filter::Only(st) => status_tag(st),
+        });
+        if let Some(r) = self.repo {
+            mix(r.len() as u64);
+            for &b in r.as_bytes() {
+                mix(b as u64);
+            }
+        } else {
+            mix(0xff);
+        }
+        mix(self.prs.len() as u64);
+        for (&st, &p) in self.status.iter().zip(&self.prs) {
+            mix((status_tag(st) << 32) ^ p.id as u64);
+        }
+        h
+    }
+
+    pub fn ensure_list_cache(&self) -> (u64, usize) {
+        let fp = self.list_fingerprint();
+        let mut cache = self.list_cache.borrow_mut();
+        if !cache.valid || cache.fingerprint != fp {
+            cache.entries.clear();
+            let mut group = None;
+            for g in [Status::New, Status::Decision, Status::Ready, Status::Agent] {
+                if self.filter != Filter::All && self.filter != Filter::Only(g) {
+                    continue;
+                }
+                for i in 0..self.prs.len() {
+                    if self.status[i] != g || !self.repo.is_none_or(|r| self.prs[i].repo == r) {
+                        continue;
+                    }
+                    if self.filter == Filter::All && group != Some(g) {
+                        cache.entries.push(ListEntry::Group(g, group.is_none()));
+                        group = Some(g);
+                    }
+                    cache.entries.push(ListEntry::Pr(i));
+                }
+            }
+            cache.fingerprint = fp;
+            cache.valid = true;
+        }
+        (fp, cache.entries.len())
+    }
+
+    pub fn list_entry(&self, idx: usize) -> ListEntry {
+        self.list_cache.borrow().entries[idx]
+    }
+
+    pub fn list_entry_key(&self, idx: usize) -> String {
+        match self.list_entry(idx) {
+            ListEntry::Group(st, _) => format!("group-{}", group_label(st)),
+            ListEntry::Pr(i) => format!("pr-{}", self.prs[i].key()),
+        }
+    }
+
     /// The PRs in view, grouped the way the list shows them.
     pub fn visible(&self) -> Vec<usize> {
-        [Status::New, Status::Decision, Status::Ready, Status::Agent]
-            .into_iter()
-            .filter(|g| self.filter == Filter::All || self.filter == Filter::Only(*g))
-            .flat_map(|g| (0..self.prs.len()).filter(move |&i| self.status[i] == g))
-            .filter(|&i| self.repo.is_none_or(|r| self.prs[i].repo == r))
+        self.ensure_list_cache();
+        self.list_cache
+            .borrow()
+            .entries
+            .iter()
+            .filter_map(|&e| match e {
+                ListEntry::Pr(i) => Some(i),
+                ListEntry::Group(_, _) => None,
+            })
             .collect()
     }
 
@@ -392,6 +482,15 @@ fn diff_of(p: &Pr) -> DiffState {
     d
 }
 
+pub fn group_label(st: Status) -> &'static str {
+    match st {
+        Status::New => "To review",
+        Status::Decision => "Needs your decision",
+        Status::Ready => "Ready to merge",
+        _ => "With the agent",
+    }
+}
+
 fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.key == Key::Escape {
         let had = s.composing || s.confirming || s.undo.is_some() || s.problem.is_some();
@@ -409,11 +508,23 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     tx.motion(motion::SNAPPY);
     match &ev.key {
-        Key::Down => s.step(1),
-        Key::Up => s.step(-1),
+        Key::Down => {
+            s.step(1);
+            tx.scroll_into_view(format!("pr-{}", s.pr().key()));
+        }
+        Key::Up => {
+            s.step(-1);
+            tx.scroll_into_view(format!("pr-{}", s.pr().key()));
+        }
         Key::Text(k) => match k.to_lowercase().as_str() {
-            "j" => s.step(1),
-            "k" => s.step(-1),
+            "j" => {
+                s.step(1);
+                tx.scroll_into_view(format!("pr-{}", s.pr().key()));
+            }
+            "k" => {
+                s.step(-1);
+                tx.scroll_into_view(format!("pr-{}", s.pr().key()));
+            }
             "b" => s.flip(),
             "s" => s.side_by_side = !s.side_by_side,
             "a" if s.status[s.sel] == Status::New => s.merge(),
