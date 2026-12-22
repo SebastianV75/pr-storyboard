@@ -262,6 +262,11 @@ impl Outbox {
         self.orders.iter().rev().find(|o| o.stage == Stage::Waiting).map(Order::id)
     }
 
+    /// Something is still on its way.
+    pub fn busy(&self) -> bool {
+        self.orders.iter().any(Order::active)
+    }
+
     /// Nothing that waits is sent anymore.
     pub fn close(&mut self) {
         self.orders.retain(|o| o.stage != Stage::Waiting);
