@@ -25,7 +25,7 @@ if [[ "${1:-}" == --uninstall ]]; then
 fi
 
 if ! "$here/twoup" help > /dev/null; then
-    echo "Twoup does not run on this system, so nothing was installed. It needs x86_64 Linux with glibc 2.39 or newer." >&2
+    echo "Twoup could not run (see the error above), so nothing was installed. It needs x86_64 Linux with glibc 2.39 or newer." >&2
     exit 1
 fi
 

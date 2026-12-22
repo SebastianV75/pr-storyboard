@@ -26,7 +26,7 @@ The first version of Twoup: a native review inbox for pull requests written by c
 **Know before you install**
 
 - Twoup does not write to GitHub. Approving tells your agent; it does not approve or merge the pull request.
-- Findings, request against result, behavior timelines and merging only work in the sample pull requests that the app opens with.
+- Findings, request against result, behavior timelines and merging only work in the sample pull requests, which the app shows while GitHub is not connected.
 - Linux: x86_64 with glibc 2.39 or newer. Unpack the `.tar.gz` and run `./install.sh`.
 - macOS: 13 or newer, Apple silicon and Intel. The app is not notarized, so macOS blocks it the first time: allow it in System Settings › Privacy & Security › Open Anyway. Automated tests pass on macOS, but nobody has tried the window or this first launch by hand on a Mac.
 - Each download has a `.sha256` file to check it with.
