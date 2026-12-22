@@ -31,7 +31,9 @@ fn click(rt: &mut Rt, key: &str) {
 }
 
 fn rect(rt: &Rt, key: &str) -> [f32; 4] {
-    rt.presented(key).unwrap_or_else(|| panic!("{key} is not on screen")).0
+    rt.presented(key)
+        .unwrap_or_else(|| panic!("{key} is not on screen"))
+        .0
 }
 
 fn id(rt: &Rt) -> u32 {
@@ -49,7 +51,10 @@ fn keys_walk_the_list_in_the_order_it_is_drawn() {
         }
     }
     assert_eq!(seen.len(), PRS.len());
-    let ys: Vec<f32> = seen.iter().map(|i| rect(&rt, &format!("pr-{i}"))[1]).collect();
+    let ys: Vec<f32> = seen
+        .iter()
+        .map(|i| rect(&rt, &format!("pr-{i}"))[1])
+        .collect();
     assert!(ys.is_sorted(), "{ys:?}");
     press(&mut rt, "k");
     assert_eq!(id(&rt), seen[seen.len() - 2]);
@@ -64,13 +69,24 @@ fn every_finding_points_somewhere_visible() {
             s.point(f);
             assert_eq!((s.focus, s.tab), (f, finding.evidence));
             if let Evidence::Interface(c) = s.evidence() {
-                let m = capture::marks(c).iter().find(|m| m.spot == Spot::Finding(f)).expect("a mark on the capture");
-                assert!(s.split <= m.rect[0] / capture::W, "#{} finding {f} is behind the before side", p.id);
+                let m = capture::marks(c)
+                    .iter()
+                    .find(|m| m.spot == Spot::Finding(f))
+                    .expect("a mark on the capture");
+                assert!(
+                    s.split <= m.rect[0] / capture::W,
+                    "#{} finding {f} is behind the before side",
+                    p.id
+                );
             }
         }
         for &(file, line, f) in p.notes {
             assert!(f < p.findings.len() && file < p.code.len());
-            assert!((line as usize) <= p.code[file].2.lines().count(), "#{} note is past the end of the file", p.id);
+            assert!(
+                (line as usize) <= p.code[file].2.lines().count(),
+                "#{} note is past the end of the file",
+                p.id
+            );
         }
     }
 }
@@ -132,7 +148,10 @@ fn a_request_carries_only_what_was_ticked() {
     rt.state.note = TextEdit::new("Add a test.");
     click(&mut rt, "send");
     assert_eq!(rt.state.status[0], Status::Agent);
-    assert_eq!(rt.state.asked[0], [PRS[0].findings[0].request, "Add a test."]);
+    assert_eq!(
+        rt.state.asked[0],
+        [PRS[0].findings[0].request, "Add a test."]
+    );
 }
 
 #[test]
@@ -171,9 +190,20 @@ fn everything_fits_the_smallest_window() {
         for tab in 0..p.evidence.len() {
             rt.state.show(tab);
             settle(&mut rt);
-            for key in ["request", "merge", "compare", "sides", "chart", &format!("tab-{tab}")] {
+            for key in [
+                "request",
+                "merge",
+                "compare",
+                "sides",
+                "chart",
+                &format!("tab-{tab}"),
+            ] {
                 if let Some(([x, _, ew, _], _)) = rt.presented(key) {
-                    assert!(x >= 0.0 && x + ew <= w, "{key} leaves the window on #{}", p.id);
+                    assert!(
+                        x >= 0.0 && x + ew <= w,
+                        "{key} leaves the window on #{}",
+                        p.id
+                    );
                 }
             }
         }
@@ -199,13 +229,30 @@ struct Dir(PathBuf);
 
 impl Dir {
     fn new(name: &str) -> Dir {
-        let d = std::env::temp_dir().join(format!("pr-storyboard-test-{}-{name}", std::process::id()));
+        let d =
+            std::env::temp_dir().join(format!("pr-storyboard-test-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         Dir(d)
     }
 
     fn add(&self, more: &[&str]) -> Result<String, String> {
-        cli::add(&strings(&[&["--repo", "acme/shop", "--pr", "7", "--title", "Bigger button"], more].concat()), &self.0)
+        cli::add(
+            &strings(
+                &[
+                    &[
+                        "--repo",
+                        "acme/shop",
+                        "--pr",
+                        "7",
+                        "--title",
+                        "Bigger button",
+                    ],
+                    more,
+                ]
+                .concat(),
+            ),
+            &self.0,
+        )
     }
 
     fn reply(&self) -> (i32, String) {
@@ -240,8 +287,15 @@ fn page(w: u32, h: u32, boxes: &[[u32; 4]]) -> shoot::Pixels {
 fn comparing_finds_each_part_that_changed() {
     let a = page(400, 300, &[[10, 10, 40, 20]]);
     assert!(shoot::changed(&a, &a, 1.0).is_empty());
-    let b = page(400, 300, &[[10, 10, 40, 20], [200, 100, 80, 40], [20, 250, 16, 16]]);
-    assert_eq!(shoot::changed(&a, &b, 1.0), [[200.0, 96.0, 80.0, 48.0], [16.0, 248.0, 24.0, 24.0]]);
+    let b = page(
+        400,
+        300,
+        &[[10, 10, 40, 20], [200, 100, 80, 40], [20, 250, 16, 16]],
+    );
+    assert_eq!(
+        shoot::changed(&a, &b, 1.0),
+        [[200.0, 96.0, 80.0, 48.0], [16.0, 248.0, 24.0, 24.0]]
+    );
     // A page that grew changed where it grew.
     let c = page(400, 400, &[[10, 10, 40, 20], [100, 340, 50, 30]]);
     assert_eq!(shoot::changed(&a, &c, 1.0).len(), 1);
@@ -251,14 +305,19 @@ fn comparing_finds_each_part_that_changed() {
 fn a_repository_name_cannot_leave_the_folder() {
     let root = PathBuf::from("/data");
     for repo in ["../../etc", "/etc", "a/../..", ".."] {
-        assert_eq!(inbox::folder(&root, repo, 1).parent(), Some(root.as_path()), "{repo}");
+        assert_eq!(
+            inbox::folder(&root, repo, 1).parent(),
+            Some(root.as_path()),
+            "{repo}"
+        );
     }
 }
 
 #[test]
 fn an_answer_reaches_the_agent_and_a_new_revision_asks_again() {
     let dir = Dir::new("answer");
-    dir.add(&["--metric", "Load,900,300,ms", "--ask", "Make it faster"]).unwrap();
+    dir.add(&["--metric", "Load,900,300,ms", "--ask", "Make it faster"])
+        .unwrap();
     assert_eq!(dir.reply(), (2, "waiting".into()));
 
     let mut rt = start();
@@ -288,7 +347,10 @@ fn an_answer_reaches_the_agent_and_a_new_revision_asks_again() {
     dir.add(&["--metric", "Load,900,200,ms"]).unwrap();
     assert_eq!(dir.reply().0, 2);
     assert!(rt.state.receive(inbox::load_all(&dir.0)));
-    assert_eq!((rt.state.stories.len(), rt.state.status.last()), (1, Some(&Status::New)));
+    assert_eq!(
+        (rt.state.stories.len(), rt.state.status.last()),
+        (1, Some(&Status::New))
+    );
 }
 
 /// Everything the window says, for checking that nothing stale stays on screen.
@@ -301,7 +363,22 @@ fn words(rt: &mut Rt) -> String {
 fn a_story_never_shows_what_another_one_said() {
     let dir = Dir::new("stale");
     let send = |pr: &str, name: &str| {
-        cli::add(&strings(&["--repo", "acme/shop", "--pr", pr, "--title", "Faster", "--agent", name, "--metric", &format!("{name} load,900,300,ms")]), &dir.0).unwrap();
+        cli::add(
+            &strings(&[
+                "--repo",
+                "acme/shop",
+                "--pr",
+                pr,
+                "--title",
+                "Faster",
+                "--agent",
+                name,
+                "--metric",
+                &format!("{name} load,900,300,ms"),
+            ]),
+            &dir.0,
+        )
+        .unwrap();
     };
     send("7", "Ada");
     send("8", "Bob");
@@ -321,7 +398,10 @@ fn a_story_never_shows_what_another_one_said() {
     rt.poll = Some(poll);
     tx.send(inbox::load_all(&dir.0)).unwrap();
     let said = words(&mut rt);
-    assert!(said.contains("Cleo load") && !said.contains("Bob"), "{said}");
+    assert!(
+        said.contains("Cleo load") && !said.contains("Bob"),
+        "{said}"
+    );
 }
 
 #[test]
@@ -361,7 +441,10 @@ fn wrong_input_is_refused_with_a_reason() {
     for (args, says) in [
         (&["--before", "a.png"][..], "--after is missing"),
         (&["--metric", "Load,fast"], "--metric takes"),
-        (&["--after", "x.png", "--mark", "1,2,3,label"], "--mark takes"),
+        (
+            &["--after", "x.png", "--mark", "1,2,3,label"],
+            "--mark takes",
+        ),
         (&["--after", "/no/such.png"], "can't read"),
         (&["--after", "x.html", "--size", "9x9"], "--size takes"),
         (&["--nope", "1"], "unknown option"),
@@ -380,7 +463,10 @@ fn key(rt: &mut Rt, k: Key) {
 /// The key of the element with the focus, as a screen reader is told.
 fn focused(rt: &Rt) -> String {
     fn find(v: &serde_json::Value) -> Option<String> {
-        if v["states"].as_array().is_some_and(|s| s.iter().any(|s| s == "focused")) {
+        if v["states"]
+            .as_array()
+            .is_some_and(|s| s.iter().any(|s| s == "focused"))
+        {
             return Some(v["key"].as_str().unwrap_or_default().to_owned());
         }
         v["children"].as_array()?.iter().find_map(find)
@@ -445,7 +531,12 @@ fn the_divider_moves_with_the_arrows() {
     tab_to(&mut rt, "compare");
     let at = rt.state.split;
     key(&mut rt, Key::Left);
-    assert!((at - rt.state.split - 0.05).abs() < 0.001, "{} {}", at, rt.state.split);
+    assert!(
+        (at - rt.state.split - 0.05).abs() < 0.001,
+        "{} {}",
+        at,
+        rt.state.split
+    );
     key(&mut rt, Key::Home);
     assert_eq!(rt.state.split, 0.0);
 }
@@ -495,7 +586,13 @@ fn a_new_pr_does_not_move_a_list_scrolled_down() {
     rt.poll = Some(poll);
     tx.send(inbox::load_all(&dir.0)).unwrap();
     settle(&mut rt);
-    let last = format!("pr-{}", PRS.iter().find(|p| p.title.starts_with("Upgrade")).unwrap().id);
+    let last = format!(
+        "pr-{}",
+        PRS.iter()
+            .find(|p| p.title.starts_with("Upgrade"))
+            .unwrap()
+            .id
+    );
     rt.update(|_, tx| tx.scroll_to_bottom("list"));
     settle(&mut rt);
     let was = rect(&rt, &last)[1];
@@ -504,7 +601,11 @@ fn a_new_pr_does_not_move_a_list_scrolled_down() {
     tx.send(inbox::load_all(&dir.0)).unwrap();
     for _ in 0..40 {
         rt.frame(1.0 / 60.0);
-        assert!((rect(&rt, &last)[1] - was).abs() < 1.0, "{was} {:?}", rect(&rt, &last));
+        assert!(
+            (rect(&rt, &last)[1] - was).abs() < 1.0,
+            "{was} {:?}",
+            rect(&rt, &last)
+        );
     }
 }
 
@@ -517,7 +618,14 @@ fn every_text_can_be_read_in_both_themes() {
     };
     for t in [theme::theme(true), theme::theme(false)] {
         for under in [t.ground, t.panel, t.raised, t.popover, t.hover, t.active] {
-            for (name, c, least) in [("text", t.text, 4.5), ("text_2", t.text_2, 4.5), ("text_3", t.text_3, 4.5), ("red", t.red, 4.5), ("green", t.green, 4.5), ("ring", t.ring, 3.0)] {
+            for (name, c, least) in [
+                ("text", t.text, 4.5),
+                ("text_2", t.text_2, 4.5),
+                ("text_3", t.text_3, 4.5),
+                ("red", t.red, 4.5),
+                ("green", t.green, 4.5),
+                ("ring", t.ring, 3.0),
+            ] {
                 let r = ratio(c, under);
                 assert!(r >= least, "dark {}: {name} is {r:.2} on {under:?}", t.dark);
             }
@@ -558,7 +666,10 @@ fn a_request_being_written_survives_leaving_and_coming_back() {
     key(&mut rt, Key::Escape);
     click(&mut rt, "pr-482");
     press(&mut rt, "r");
-    assert_eq!((&*rt.state.note.text, &rt.state.include[..]), ("Add a test.", &[true, false][..]));
+    assert_eq!(
+        (&*rt.state.note.text, &rt.state.include[..]),
+        ("Add a test.", &[true, false][..])
+    );
     // Taking back a request that was sent gives it back too.
     click(&mut rt, "send");
     press(&mut rt, "z");
@@ -569,7 +680,8 @@ fn a_request_being_written_survives_leaving_and_coming_back() {
 #[test]
 fn stray_letters_do_not_decide_while_a_request_is_written() {
     let dir = Dir::new("stray");
-    dir.add(&["--metric", "Load,900,300,ms", "--metric", "Size,9,3,kB"]).unwrap();
+    dir.add(&["--metric", "Load,900,300,ms", "--metric", "Size,9,3,kB"])
+        .unwrap();
     let mut rt = start_with(&dir);
     press(&mut rt, "r");
     // Looking at the evidence takes the focus off the note.
@@ -647,7 +759,13 @@ fn a_repository_filter_shows_and_clears_without_the_sidebar() {
     press(&mut rt, "[");
     click(&mut rt, "nav-harbor-api");
     let n = PRS.iter().filter(|p| p.repo == "harbor-api").count();
-    assert_eq!((rt.state.visible().len(), rt.state.count_in(None, rt.state.repo)), (n, n));
+    assert_eq!(
+        (
+            rt.state.visible().len(),
+            rt.state.count_in(None, rt.state.repo)
+        ),
+        (n, n)
+    );
     click(&mut rt, "clear-repo");
     assert_eq!(rt.state.visible().len(), PRS.len());
 }
@@ -657,7 +775,12 @@ fn a_revision_keeps_the_evidence_being_read_and_says_it_changed() {
     let dir = Dir::new("live");
     let png = dir.0.join("x.png");
     std::fs::write(&png, white_png(1, 1)).unwrap();
-    let args = ["--after", png.to_str().unwrap(), "--metric", "Load,900,300,ms"];
+    let args = [
+        "--after",
+        png.to_str().unwrap(),
+        "--metric",
+        "Load,900,300,ms",
+    ];
     dir.add(&args).unwrap();
     let mut rt = start_with(&dir);
     click(&mut rt, "tab-1");
@@ -670,7 +793,11 @@ fn a_revision_keeps_the_evidence_being_read_and_says_it_changed() {
     assert!(matches!(rt.state.evidence(), Evidence::Performance(_)));
     assert!(words(&mut rt).contains("revision 2"));
     // Damaged since it was sent: it says so instead of showing a blank page.
-    std::fs::write(inbox::folder(&dir.0, "acme/shop", 7).join("after-2.png"), "junk").unwrap();
+    std::fs::write(
+        inbox::folder(&dir.0, "acme/shop", 7).join("after-2.png"),
+        "junk",
+    )
+    .unwrap();
     rt.update(|s, _| {
         s.open(0);
         s.open(PRS.len());
@@ -682,10 +809,19 @@ fn a_revision_keeps_the_evidence_being_read_and_says_it_changed() {
 
 #[test]
 fn a_long_page_keeps_a_readable_width() {
-    let shots = |w, h| Capture::Shots(Box::leak(Box::new(data::Shots { before: None, after: (PathBuf::new(), [w, h]), marks: Vec::new() })));
+    let shots = |w, h| {
+        Capture::Shots(Box::leak(Box::new(data::Shots {
+            before: None,
+            after: (PathBuf::new(), [w, h]),
+            marks: Vec::new(),
+        })))
+    };
     for (w, h, width) in [(1280, 800, 1024.0), (1280, 5000, 480.0), (390, 1600, 390.0)] {
         let c = shots(w, h);
-        assert!((capture::tallest(c) / h as f32 * w as f32 - width).abs() < 1.0, "{w}x{h}");
+        assert!(
+            (capture::tallest(c) / h as f32 * w as f32 - width).abs() < 1.0,
+            "{w}x{h}"
+        );
     }
     assert!(capture::tallest(shots(1280, 90_000)) <= 4000.0);
 }
@@ -697,8 +833,23 @@ fn a_mistyped_command_is_refused_and_a_long_wait_is_fine() {
     let dir = Dir::new("wait");
     dir.add(&["--metric", "Load,900,300,ms"]).unwrap();
     let s = inbox::load_all(&dir.0).remove(0);
-    s.decide(&dir.0, Some((Verdict::Changes, vec!["One\ntwo".into(), "Three".into()]))).unwrap();
-    let said = cli::reply(&strings(&["--repo", "acme/shop", "--pr", "7", "--wait", &u64::MAX.to_string()]), &dir.0).unwrap();
+    s.decide(
+        &dir.0,
+        Some((Verdict::Changes, vec!["One\ntwo".into(), "Three".into()])),
+    )
+    .unwrap();
+    let said = cli::reply(
+        &strings(&[
+            "--repo",
+            "acme/shop",
+            "--pr",
+            "7",
+            "--wait",
+            &u64::MAX.to_string(),
+        ]),
+        &dir.0,
+    )
+    .unwrap();
     assert_eq!(said.1, "changes\nOne\n  two\nThree");
 }
 
@@ -707,11 +858,20 @@ fn a_capture_taller_than_the_decoder_takes_by_default_opens() {
     let dir = Dir::new("tall");
     let png = dir.0.join("tall.png");
     std::fs::write(&png, white_png(64, 9000)).unwrap();
-    dir.add(&["--after", png.to_str().unwrap(), "--mark", "0,8800,60,60,Footer"]).unwrap();
+    dir.add(&[
+        "--after",
+        png.to_str().unwrap(),
+        "--mark",
+        "0,8800,60,60,Footer",
+    ])
+    .unwrap();
     let mut rt = start_with(&dir);
     assert!(rt.state.shots[1].as_ref().unwrap().wait().is_ok());
     settle(&mut rt);
-    assert!(rt.presented("mark-spot-0").is_none_or(|r| r.0[1] > 900.0), "it is far below");
+    assert!(
+        rt.presented("mark-spot-0").is_none_or(|r| r.0[1] > 900.0),
+        "it is far below"
+    );
     press(&mut rt, "n");
     let [_, y, _, h] = rect(&rt, "mark-spot-0");
     assert!(y > 48.0 && y + h < 900.0, "{y}");
@@ -736,7 +896,9 @@ fn looking_closer_keeps_the_place_in_every_mode() {
     press(&mut rt, "s");
     assert_eq!(rt.state.at, at);
     let from = |rt: &Rt, side: &str, mark: &str| rect(rt, mark)[0] - rect(rt, side)[0];
-    assert!((from(&rt, "frame-before", "ghost") - from(&rt, "frame-after", "mark-0") - 3.0).abs() < 0.6);
+    assert!(
+        (from(&rt, "frame-before", "ghost") - from(&rt, "frame-after", "mark-0") - 3.0).abs() < 0.6
+    );
     press(&mut rt, "0");
     assert_eq!(rt.state.zoom, 1.0);
     assert!(rt.presented("pan").is_none());
@@ -765,7 +927,10 @@ fn a_close_capture_moves_with_the_hand_the_wheel_and_the_keys() {
     rt.pointer_up(cx + 90.0, cy + 40.0);
     settle(&mut rt);
     let dragged = rt.state.at;
-    assert!(dragged[0] < at[0] && dragged[1] < at[1], "{at:?} {dragged:?}");
+    assert!(
+        dragged[0] < at[0] && dragged[1] < at[1],
+        "{at:?} {dragged:?}"
+    );
     assert_eq!(rt.state.split, split, "the divider stays");
 
     let page = rect(&rt, "compare");
@@ -774,7 +939,10 @@ fn a_close_capture_moves_with_the_hand_the_wheel_and_the_keys() {
     let up = rt.state.at[1];
     rt.wheel(cx, cy, 60.0);
     settle(&mut rt);
-    assert!((rt.state.at[1] - up).abs() > 0.01, "the wheel moves the capture");
+    assert!(
+        (rt.state.at[1] - up).abs() > 0.01,
+        "the wheel moves the capture"
+    );
     assert_eq!(rect(&rt, "compare"), page, "not the page");
 
     let before = rt.state.at[0];
@@ -830,7 +998,15 @@ fn a_long_page_comes_back_to_where_it_was() {
     let png = dir.0.join("long.png");
     std::fs::write(&png, white_png(320, 2400)).unwrap();
     let png = png.to_str().unwrap();
-    dir.add(&["--before", png, "--after", png, "--mark", "20,2000,60,60,Footer"]).unwrap();
+    dir.add(&[
+        "--before",
+        png,
+        "--after",
+        png,
+        "--mark",
+        "20,2000,60,60,Footer",
+    ])
+    .unwrap();
     let mut rt = start_with(&dir);
     press(&mut rt, "n");
     let was = rect(&rt, "mark-spot-0");
@@ -869,7 +1045,10 @@ fn the_chosen_theme_is_kept_and_the_system_decides_until_then() {
 
 #[test]
 fn ages_move_on_by_themselves_and_rest_in_between() {
-    assert_eq!([0, 59, 60, 3599, 3600, 86399, 86400].map(data::next_age), [60, 1, 60, 1, 3600, 1, 86400]);
+    assert_eq!(
+        [0, 59, 60, 3599, 3600, 86399, 86400].map(data::next_age),
+        [60, 1, 60, 1, 3600, 1, 86400]
+    );
     let dir = Dir::new("ages");
     let png = dir.0.join("a.png");
     std::fs::write(&png, white_png(64, 64)).unwrap();
@@ -937,19 +1116,39 @@ fn a_label_without_room_says_its_words_when_pointed_at() {
     let png = dir.0.join("a.png");
     std::fs::write(&png, white_png(1000, 500)).unwrap();
     let png = png.to_str().unwrap();
-    let (one, two) = ("60,200,120,30,The total now includes the tax", "60,240,120,30,Shipping is worked out before paying");
-    let (three, four) = ("60,280,120,30,Coupons moved here", "60,320,120,30,The button says what it does");
-    dir.add(&["--before", png, "--after", png, "--mark", one, "--mark", two, "--mark", three, "--mark", four]).unwrap();
+    let (one, two) = (
+        "60,200,120,30,The total now includes the tax",
+        "60,240,120,30,Shipping is worked out before paying",
+    );
+    let (three, four) = (
+        "60,280,120,30,Coupons moved here",
+        "60,320,120,30,The button says what it does",
+    );
+    dir.add(&[
+        "--before", png, "--after", png, "--mark", one, "--mark", two, "--mark", three, "--mark",
+        four,
+    ])
+    .unwrap();
     let mut rt = start_with(&dir);
-    let chips: Vec<_> = (0..4).map(|i| rect(&rt, &format!("chip-spot-{i}"))).collect();
+    let chips: Vec<_> = (0..4)
+        .map(|i| rect(&rt, &format!("chip-spot-{i}")))
+        .collect();
     for i in 0..4 {
         for j in 0..4 {
-            assert!(i == j || !overlaps(chips[i], chips[j]), "labels {i} and {j}: {chips:?}");
+            assert!(
+                i == j || !overlaps(chips[i], chips[j]),
+                "labels {i} and {j}: {chips:?}"
+            );
             let mark = rect(&rt, &format!("mark-spot-{j}"));
-            assert!(i == j || chips[i][2] < 30.0 || !overlaps(chips[i], mark), "label {i} on mark {j}: {chips:?}");
+            assert!(
+                i == j || chips[i][2] < 30.0 || !overlaps(chips[i], mark),
+                "label {i} on mark {j}: {chips:?}"
+            );
         }
     }
-    let small = (0..4).find(|&i| chips[i][2] < 30.0).expect("one without room");
+    let small = (0..4)
+        .find(|&i| chips[i][2] < 30.0)
+        .expect("one without room");
     let [x, y, w, h] = chips[small];
     rt.pointer_move(x + w / 2.0, y + h / 2.0);
     settle(&mut rt);

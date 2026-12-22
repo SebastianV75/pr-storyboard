@@ -23,7 +23,11 @@ fn summarize(mut vals: Vec<f64>) -> Stats {
         let idx = ((n as f64 - 1.0) * p).round() as usize;
         vals[idx.min(n - 1)]
     };
-    let median = if n % 2 == 1 { vals[n / 2] } else { (vals[n / 2 - 1] + vals[n / 2]) * 0.5 };
+    let median = if n % 2 == 1 {
+        vals[n / 2]
+    } else {
+        (vals[n / 2 - 1] + vals[n / 2]) * 0.5
+    };
     Stats {
         median,
         p95: pct(0.95),
@@ -60,7 +64,8 @@ fn make_500_pr_app() -> App {
             2 => Status::Ready,
             _ => Status::Agent,
         };
-        let title: &'static str = format!("PR #{}: improve pipeline stage {}", 1000 + i, i % 17).leak();
+        let title: &'static str =
+            format!("PR #{}: improve pipeline stage {}", 1000 + i, i % 17).leak();
         let pr: &'static Pr = Box::leak(Box::new(Pr {
             id: 1000 + i as u32,
             repo,
@@ -85,7 +90,10 @@ fn make_500_pr_app() -> App {
             evidence: if i % 2 == 0 {
                 &[Evidence::Interface(Capture::Invoices), Evidence::Code]
             } else {
-                &[Evidence::Performance(&crate::data::INVOICES), Evidence::Code]
+                &[
+                    Evidence::Performance(&crate::data::INVOICES),
+                    Evidence::Code,
+                ]
             },
             code: &[("src/worker.rs", "fn run() {}\n", "fn run() { work(); }\n")],
             notes: &[],
@@ -106,7 +114,9 @@ fn make_large_diff(lines: usize) -> (String, String) {
     let mut old = String::with_capacity(lines * 64);
     let mut new = String::with_capacity(lines * 64);
     for i in 0..lines {
-        let base = format!("pub fn handler_step_{i:05}(req: &Request, ctx: &mut Context) -> Result<usize, Error> {{ Ok({i}) }}\n");
+        let base = format!(
+            "pub fn handler_step_{i:05}(req: &Request, ctx: &mut Context) -> Result<usize, Error> {{ Ok({i}) }}\n"
+        );
         old.push_str(&base);
         if i % 50 == 7 {
             new.push_str(&format!(
@@ -154,9 +164,19 @@ fn read_self_rss_mib() -> (f64, f64) {
     let mut anon = 0.0;
     for line in text.lines() {
         if let Some(rest) = line.strip_prefix("VmRSS:") {
-            rss = rest.split_whitespace().next().and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0) / 1024.0;
+            rss = rest
+                .split_whitespace()
+                .next()
+                .and_then(|s| s.parse::<f64>().ok())
+                .unwrap_or(0.0)
+                / 1024.0;
         } else if let Some(rest) = line.strip_prefix("RssAnon:") {
-            anon = rest.split_whitespace().next().and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0) / 1024.0;
+            anon = rest
+                .split_whitespace()
+                .next()
+                .and_then(|s| s.parse::<f64>().ok())
+                .unwrap_or(0.0)
+                / 1024.0;
         }
     }
     (rss, anon)
@@ -174,7 +194,12 @@ fn perf_stress_500_prs() {
     let mut hover_p95s = Vec::new();
 
     for run in 0..=runs {
-        let mut rt = Runtime::new(make_500_pr_app(), view::view, (1440.0, 900.0), Env::new(true, 1.0));
+        let mut rt = Runtime::new(
+            make_500_pr_app(),
+            view::view,
+            (1440.0, 900.0),
+            Env::new(true, 1.0),
+        );
         rt.on_key = Some(on_key);
         settle(&mut rt);
 
@@ -324,9 +349,21 @@ fn perf_shoot_and_png_decode() {
     let dir = std::env::temp_dir().join(format!("pr-storyboard-perf-png-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
 
-    for &(w, h, tag) in &[(2560u32, 1600u32, "2560x1600"), (2880u32, 1800u32, "2880x1800")] {
+    for &(w, h, tag) in &[
+        (2560u32, 1600u32, "2560x1600"),
+        (2880u32, 1800u32, "2880x1800"),
+    ] {
         let rgba_a = make_rgba_image(w, h, 1, &[[120, 80, 300, 120]]);
-        let rgba_b_small = make_rgba_image(w, h, 1, &[[120, 80, 300, 120], [1400, 600, 380, 160], [200, 1200, 260, 140]]);
+        let rgba_b_small = make_rgba_image(
+            w,
+            h,
+            1,
+            &[
+                [120, 80, 300, 120],
+                [1400, 600, 380, 160],
+                [200, 1200, 260, 140],
+            ],
+        );
         let rgba_b_large = make_rgba_image(w, h, 2, &[[100, 100, w - 200, h - 200]]);
 
         let png_a = rune::encode_png_rgba8(w, h, &rgba_a).unwrap();
@@ -335,7 +372,11 @@ fn perf_shoot_and_png_decode() {
         let path_b = dir.join(format!("after-{tag}.png"));
         std::fs::write(&path_a, &png_a).unwrap();
         std::fs::write(&path_b, &png_b).unwrap();
-        println!("INFO png_{tag}: before={}KB after={}KB", png_a.len() / 1024, png_b.len() / 1024);
+        println!(
+            "INFO png_{tag}: before={}KB after={}KB",
+            png_a.len() / 1024,
+            png_b.len() / 1024
+        );
 
         // 1. shoot::open (single PNG decode)
         let mut open_ms = Vec::new();
@@ -353,7 +394,10 @@ fn perf_shoot_and_png_decode() {
         // 2. shoot::changed (small changes & large changes)
         let px_a = shoot::open(&path_a).unwrap();
         let px_b_small = shoot::open(&path_b).unwrap();
-        let px_b_large = shoot::Pixels { size: [w, h], rgba: rgba_b_large };
+        let px_b_large = shoot::Pixels {
+            size: [w, h],
+            rgba: rgba_b_large,
+        };
         let mut ch_small_ms = Vec::new();
         let mut ch_large_ms = Vec::new();
         for run in 0..=5 {
@@ -408,10 +452,21 @@ fn perf_shoot_and_png_decode() {
                 async_ready_ms.push(ready_dt);
             }
         }
-        println!("INFO decoded_pair_cpu_bytes_{tag}: {:.2} MiB", pair_bytes as f64 / (1024.0 * 1024.0));
+        println!(
+            "INFO decoded_pair_cpu_bytes_{tag}: {:.2} MiB",
+            pair_bytes as f64 / (1024.0 * 1024.0)
+        );
         print_stats(&format!("png_pair_sync_blocking_{tag}"), sync_pair_ms, "ms");
-        print_stats(&format!("png_pair_async_ui_dispatch_{tag}"), async_dispatch_ms, "ms");
-        print_stats(&format!("png_pair_async_worker_ready_{tag}"), async_ready_ms, "ms");
+        print_stats(
+            &format!("png_pair_async_ui_dispatch_{tag}"),
+            async_dispatch_ms,
+            "ms",
+        );
+        print_stats(
+            &format!("png_pair_async_worker_ready_{tag}"),
+            async_ready_ms,
+            "ms",
+        );
     }
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -421,7 +476,10 @@ fn perf_shoot_and_png_decode() {
 #[ignore]
 fn perf_inbox_200_stories_and_memory() {
     // Part A: 200 stories in temp PR_STORYBOARD_DIR
-    let dir = std::env::temp_dir().join(format!("pr-storyboard-perf-inbox200-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "pr-storyboard-perf-inbox200-{}",
+        std::process::id()
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     let now = inbox::now();
     for i in 0..200u32 {
@@ -438,7 +496,13 @@ fn perf_inbox_200_stories_and_memory() {
             after: None,
             regions: Vec::new(),
             named: false,
-            metrics: vec![Number { name: "p95".into(), before: 120.0, after: 42.0, unit: "ms".into(), up: false }],
+            metrics: vec![Number {
+                name: "p95".into(),
+                before: 120.0,
+                after: 42.0,
+                unit: "ms".into(),
+                up: false,
+            }],
         };
         std::fs::create_dir_all(inbox::folder(&dir, &s.repo, s.pr)).unwrap();
         s.save(&dir).unwrap();
@@ -477,7 +541,8 @@ fn perf_inbox_200_stories_and_memory() {
     let _ = std::fs::remove_dir_all(&dir);
 
     // Part B: Memory walking 20 PRs with real 2880x1800 PNG captures
-    let sdir = std::env::temp_dir().join(format!("pr-storyboard-perf-shots20-{}", std::process::id()));
+    let sdir =
+        std::env::temp_dir().join(format!("pr-storyboard-perf-shots20-{}", std::process::id()));
     std::fs::create_dir_all(&sdir).unwrap();
     let (w, h) = (2880u32, 1800u32);
     for i in 0..20u32 {
@@ -485,8 +550,16 @@ fn perf_inbox_200_stories_and_memory() {
         std::fs::create_dir_all(&folder).unwrap();
         let b_rgba = make_rgba_image(w, h, i * 2 + 1, &[[100 + i * 20, 100, 300, 150]]);
         let a_rgba = make_rgba_image(w, h, i * 2 + 2, &[[500 + i * 20, 400, 360, 180]]);
-        std::fs::write(folder.join("before-1.png"), rune::encode_png_rgba8(w, h, &b_rgba).unwrap()).unwrap();
-        std::fs::write(folder.join("after-1.png"), rune::encode_png_rgba8(w, h, &a_rgba).unwrap()).unwrap();
+        std::fs::write(
+            folder.join("before-1.png"),
+            rune::encode_png_rgba8(w, h, &b_rgba).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            folder.join("after-1.png"),
+            rune::encode_png_rgba8(w, h, &a_rgba).unwrap(),
+        )
+        .unwrap();
         let s = Story {
             repo: "harbor-web".into(),
             pr: 4000 + i,
@@ -495,9 +568,18 @@ fn perf_inbox_200_stories_and_memory() {
             agent: "Claude Code".into(),
             revision: 1,
             added: now - (20 - i) as u64 * 60,
-            before: Some(Shot { file: "before-1.png".into(), size: [w, h] }),
-            after: Some(Shot { file: "after-1.png".into(), size: [w, h] }),
-            regions: vec![Region { rect: [500.0, 400.0, 360.0, 180.0], label: "Changed".into() }],
+            before: Some(Shot {
+                file: "before-1.png".into(),
+                size: [w, h],
+            }),
+            after: Some(Shot {
+                file: "after-1.png".into(),
+                size: [w, h],
+            }),
+            regions: vec![Region {
+                rect: [500.0, 400.0, 360.0, 180.0],
+                label: "Changed".into(),
+            }],
             named: false,
             metrics: Vec::new(),
         };
@@ -521,12 +603,21 @@ fn perf_inbox_200_stories_and_memory() {
         }
         rt.frame(1.0 / 60.0);
         rt.frame(1.0 / 60.0);
-        let img_mb: f64 = rt.state.shots.iter().flatten().map(|im| im.decoded_bytes()).sum::<usize>() as f64 / (1024.0 * 1024.0);
+        let img_mb: f64 = rt
+            .state
+            .shots
+            .iter()
+            .flatten()
+            .map(|im| im.decoded_bytes())
+            .sum::<usize>() as f64
+            / (1024.0 * 1024.0);
         let (rss, anon) = read_self_rss_mib();
         peak_rss = peak_rss.max(rss);
         peak_anon = peak_anon.max(anon);
         if matches!(i, 0 | 4 | 9 | 14 | 19) {
-            println!("MEM shots_walk pr={i}: rss={rss:.2}MiB anon={anon:.2}MiB active_shots={img_mb:.2}MiB");
+            println!(
+                "MEM shots_walk pr={i}: rss={rss:.2}MiB anon={anon:.2}MiB active_shots={img_mb:.2}MiB"
+            );
         }
     }
     // Switch back to a sample PR (no real image shots) to see if memory releases

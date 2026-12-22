@@ -73,7 +73,9 @@ pub fn run(args: &[String]) -> Option<i32> {
             Ok(0)
         }
         // A mistyped command must not open a window and leave an agent waiting on it.
-        word if !word.starts_with('-') => Err(format!("unknown command {word}; see pr-storyboard help")),
+        word if !word.starts_with('-') => {
+            Err(format!("unknown command {word}; see pr-storyboard help"))
+        }
         _ => return None,
     };
     Some(done.unwrap_or_else(|e| {
@@ -86,14 +88,26 @@ pub fn run(args: &[String]) -> Option<i32> {
 fn pairs<'a>(args: &'a [String], known: &[&str]) -> Result<Vec<(&'a str, &'a str)>, String> {
     let mut out = Vec::new();
     for pair in args.chunks(2) {
-        let name = pair[0].strip_prefix("--").filter(|n| known.contains(n)).ok_or_else(|| format!("unknown option {}; see pr-storyboard help", pair[0]))?;
-        out.push((name, pair.get(1).ok_or_else(|| format!("--{name} needs a value"))?.as_str()));
+        let name = pair[0]
+            .strip_prefix("--")
+            .filter(|n| known.contains(n))
+            .ok_or_else(|| format!("unknown option {}; see pr-storyboard help", pair[0]))?;
+        out.push((
+            name,
+            pair.get(1)
+                .ok_or_else(|| format!("--{name} needs a value"))?
+                .as_str(),
+        ));
     }
     Ok(out)
 }
 
 fn one<'a>(p: &[(&str, &'a str)], name: &str) -> Option<&'a str> {
-    p.iter().rev().find(|(n, _)| *n == name).map(|(_, v)| v.trim()).filter(|v| !v.is_empty())
+    p.iter()
+        .rev()
+        .find(|(n, _)| *n == name)
+        .map(|(_, v)| v.trim())
+        .filter(|v| !v.is_empty())
 }
 
 fn need<'a>(p: &[(&str, &'a str)], name: &str) -> Result<&'a str, String> {
@@ -101,11 +115,29 @@ fn need<'a>(p: &[(&str, &'a str)], name: &str) -> Result<&'a str, String> {
 }
 
 fn pr_number(p: &[(&str, &str)]) -> Result<u32, String> {
-    need(p, "pr")?.trim_start_matches('#').parse().map_err(|_| "--pr takes a number".into())
+    need(p, "pr")?
+        .trim_start_matches('#')
+        .parse()
+        .map_err(|_| "--pr takes a number".into())
 }
 
 pub fn add(args: &[String], root: &Path) -> Result<String, String> {
-    let p = pairs(args, &["repo", "pr", "title", "ask", "agent", "after", "before", "size", "mark", "metric", "metric-up"])?;
+    let p = pairs(
+        args,
+        &[
+            "repo",
+            "pr",
+            "title",
+            "ask",
+            "agent",
+            "after",
+            "before",
+            "size",
+            "mark",
+            "metric",
+            "metric-up",
+        ],
+    )?;
     let (repo, pr, title) = (need(&p, "repo")?, pr_number(&p)?, need(&p, "title")?);
     let size = match one(&p, "size") {
         None => [1280, 800],
@@ -122,7 +154,10 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
     let mut metrics = Vec::new();
     for (n, v) in p.iter().filter(|(n, _)| n.starts_with("metric")) {
         let m = metric(v).ok_or_else(|| format!("--{n} takes NAME,BEFORE,AFTER,UNIT, not {v}"))?;
-        metrics.push(Number { up: *n == "metric-up", ..m });
+        metrics.push(Number {
+            up: *n == "metric-up",
+            ..m
+        });
     }
     let (before, after) = (one(&p, "before"), one(&p, "after"));
     if after.is_none() && (before.is_some() || metrics.is_empty()) {
@@ -134,22 +169,34 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
     let old = Story::load(root, repo, pr);
     let revision = old.as_ref().map_or(1, |s| s.revision + 1);
     // New names each time, so the window never shows a file while it is being replaced.
-    let take = |from: Option<&str>, side: &str| -> Result<Option<(Shot, shoot::Pixels, f32)>, String> {
-        let Some(from) = from else { return Ok(None) };
-        let file = format!("{side}-{revision}.png");
-        let to = dir.join(&file);
-        match shoot::capture(from, &to, size).and_then(|scale| Ok((shoot::open(&to)?, scale))) {
-            Ok((px, scale)) => Ok(Some((Shot { file, size: px.size }, px, scale))),
-            Err(e) => {
-                let _ = fs::remove_file(&to);
-                Err(e)
+    let take =
+        |from: Option<&str>, side: &str| -> Result<Option<(Shot, shoot::Pixels, f32)>, String> {
+            let Some(from) = from else { return Ok(None) };
+            let file = format!("{side}-{revision}.png");
+            let to = dir.join(&file);
+            match shoot::capture(from, &to, size).and_then(|scale| Ok((shoot::open(&to)?, scale))) {
+                Ok((px, scale)) => Ok(Some((
+                    Shot {
+                        file,
+                        size: px.size,
+                    },
+                    px,
+                    scale,
+                ))),
+                Err(e) => {
+                    let _ = fs::remove_file(&to);
+                    Err(e)
+                }
             }
-        }
-    };
+        };
     let (b, a) = thread::scope(|s| {
         let b = s.spawn(|| take(before, "before"));
         let a = take(after, "after");
-        (b.join().unwrap_or_else(|_| Err("the capture failed".into())), a)
+        (
+            b.join()
+                .unwrap_or_else(|_| Err("the capture failed".into())),
+            a,
+        )
     });
     let (b, a) = (b?, a?);
 
@@ -161,11 +208,22 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
                 r.rect = r.rect.map(|v| v * scale);
                 let [x, y, rw, rh] = r.rect;
                 if x + rw > w || y + rh > h {
-                    return Err(format!("the mark \"{}\" is outside the {}x{} capture", r.label, w / scale, h / scale));
+                    return Err(format!(
+                        "the mark \"{}\" is outside the {}x{} capture",
+                        r.label,
+                        w / scale,
+                        h / scale
+                    ));
                 }
             }
         } else if let Some((_, old, _)) = &b {
-            regions = shoot::changed(old, px, *scale).into_iter().map(|rect| Region { rect, label: "Changed".into() }).collect();
+            regions = shoot::changed(old, px, *scale)
+                .into_iter()
+                .map(|rect| Region {
+                    rect,
+                    label: "Changed".into(),
+                })
+                .collect();
         }
     }
     let found = regions.len();
@@ -184,7 +242,9 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
         named,
         metrics,
     };
-    story.save(root).map_err(|e| format!("can't save the story: {e}"))?;
+    story
+        .save(root)
+        .map_err(|e| format!("can't save the story: {e}"))?;
     // The window may still be showing the last revision, but not the one before it.
     for side in ["before", "after"] {
         let _ = fs::remove_file(dir.join(format!("{side}-{}.png", revision.saturating_sub(2))));
@@ -192,7 +252,8 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
     let mut said = format!("Added {repo} #{pr}, revision {revision}.");
     if compared {
         said += &match found {
-            0 => " Before and after look the same: check that both captures show the change.".to_owned(),
+            0 => " Before and after look the same: check that both captures show the change."
+                .to_owned(),
             1 => " 1 part changed.".to_owned(),
             n => format!(" {n} parts changed."),
         };
@@ -202,19 +263,40 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
 
 fn mark(v: &str) -> Option<Region> {
     let mut it = v.splitn(5, ',');
-    let mut n = || it.next()?.trim().parse::<f32>().ok().filter(|v| v.is_finite() && *v >= 0.0);
+    let mut n = || {
+        it.next()?
+            .trim()
+            .parse::<f32>()
+            .ok()
+            .filter(|v| v.is_finite() && *v >= 0.0)
+    };
     let rect = [n()?, n()?, n()?, n()?];
     let label = it.next()?.trim();
-    (rect[2] > 0.0 && rect[3] > 0.0 && !label.is_empty()).then(|| Region { rect, label: label.into() })
+    (rect[2] > 0.0 && rect[3] > 0.0 && !label.is_empty()).then(|| Region {
+        rect,
+        label: label.into(),
+    })
 }
 
 fn metric(v: &str) -> Option<Number> {
     let mut it = v.rsplitn(4, ',');
     let unit = it.next()?.trim().to_owned();
-    let mut n = || it.next()?.trim().parse::<f32>().ok().filter(|v| v.is_finite() && *v >= 0.0);
+    let mut n = || {
+        it.next()?
+            .trim()
+            .parse::<f32>()
+            .ok()
+            .filter(|v| v.is_finite() && *v >= 0.0)
+    };
     let (after, before) = (n()?, n()?);
     let name = it.next()?.trim();
-    (!name.is_empty()).then(|| Number { name: name.into(), before, after, unit, up: false })
+    (!name.is_empty()).then(|| Number {
+        name: name.into(),
+        before,
+        after,
+        unit,
+        up: false,
+    })
 }
 
 pub fn reply(args: &[String], root: &Path) -> Result<(i32, String), String> {
@@ -224,13 +306,21 @@ pub fn reply(args: &[String], root: &Path) -> Result<(i32, String), String> {
     // Nobody waits longer than a year, and a larger number would overflow the clock.
     let end = Instant::now() + Duration::from_secs(u64::min(wait, 31_536_000));
     loop {
-        let s = Story::load(root, repo, pr).ok_or_else(|| format!("{repo} #{pr} is not in the inbox"))?;
+        let s = Story::load(root, repo, pr)
+            .ok_or_else(|| format!("{repo} #{pr} is not in the inbox"))?;
         if let Some(d) = s.decision(root) {
             return Ok((
                 0,
                 match d.verdict {
                     Verdict::Approved => "approved".into(),
-                    Verdict::Changes => format!("changes\n{}", d.requests.iter().map(|r| r.replace('\n', "\n  ")).collect::<Vec<_>>().join("\n")),
+                    Verdict::Changes => format!(
+                        "changes\n{}",
+                        d.requests
+                            .iter()
+                            .map(|r| r.replace('\n', "\n  "))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    ),
                 },
             ));
         }
