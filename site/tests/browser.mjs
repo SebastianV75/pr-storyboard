@@ -12,8 +12,10 @@ const chrome = [
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
 ].find((p) => p && existsSync(p));
 
+// With --ignore-lock the server is this process and no other. Astro would send it to the background when
+// an agent runs the tests, and nothing would stop it.
 export async function serve(command = "preview") {
-  const server = spawn(process.execPath, ["node_modules/astro/bin/astro.mjs", command, "--port", "0"], {
+  const server = spawn(process.execPath, ["node_modules/astro/bin/astro.mjs", command, "--port", "0", "--ignore-lock"], {
     cwd: fileURLToPath(new URL("..", import.meta.url)),
     env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0" },
   });
@@ -21,7 +23,7 @@ export async function serve(command = "preview") {
     let said = "";
     const hear = (d) => {
       said += d;
-      const at = said.match(/http:\/\/localhost:\d+\S*/);
+      const at = said.match(/http:\/\/localhost:\d+[\w/.-]*/);
       if (at) ok(at[0]);
     };
     server.stdout.on("data", hear);

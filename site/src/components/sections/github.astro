@@ -25,7 +25,7 @@ const dark = { crop: darkCrop, small: dark800, mid: dark1200, large: dark2000 };
   <dl class="grid max-w-text gap-6">
     {queue.map(([name, text]) => <Fact name={name} text={text} />)}
   </dl>
-  <figure class="mt-block md:col-span-2">
+  <figure class="mt-band md:col-span-2">
     <AppShot light={light} dark={dark} alt="Twoup with five pull requests to decide, each with the reason it is there" />
     <figcaption class="mt-3 type-note text-pretty text-soft">
       The app with sample pull requests.{" "}

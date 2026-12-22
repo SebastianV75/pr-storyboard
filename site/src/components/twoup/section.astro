@@ -5,6 +5,8 @@ interface Props {
 ---
 
 {/* A section is two columns. Give `md:col-span-2` to what takes both. */}
-<section id={Astro.props.id} class="grid grid-cols-1 gap-x-gutter gap-y-stack border-t border-line py-section md:grid-cols-2">
-  <slot />
-</section>
+<div class="mx-auto max-w-site px-page">
+  <section id={Astro.props.id} class="grid grid-cols-1 gap-x-gutter gap-y-stack border-t border-line py-section md:grid-cols-2">
+    <slot />
+  </section>
+</div>

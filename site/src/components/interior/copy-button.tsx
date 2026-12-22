@@ -91,7 +91,7 @@ export function CopyFace({ status, label, onClick, className }: FaceProps) {
         <span
           key={face}
           className={cn(
-            "col-start-1 row-start-1 flex items-center gap-1 transition-[opacity,translate,filter] duration-swap ease-swap motion-reduce:transition-none",
+            "col-start-1 row-start-1 flex items-center gap-1 transition-[opacity,translate,filter] duration-state ease-out motion-reduce:transition-none",
             face !== status && "translate-y-0.75 opacity-0 blur-xs",
           )}
         >
@@ -102,7 +102,7 @@ export function CopyFace({ status, label, onClick, className }: FaceProps) {
                 pathLength="1"
                 strokeDasharray="1"
                 strokeDashoffset={status === "copied" ? 0 : 1}
-                className="transition-[stroke-dashoffset] duration-swap ease-swap motion-reduce:transition-none"
+                className="transition-[stroke-dashoffset] duration-state ease-out motion-reduce:transition-none"
               />
             </svg>
           )}

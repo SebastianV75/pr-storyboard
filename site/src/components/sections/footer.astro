@@ -2,9 +2,11 @@
 import { repo } from "@/config";
 ---
 
-<footer class="flex flex-wrap items-center gap-x-6 gap-y-3 border-t border-line py-8 type-note text-soft">
-  <p class="mr-auto">Twoup is open source under the MIT license.</p>
-  <a class="py-1 hover:text-foreground" href={`${repo}#readme`}>Documentation</a>
-  <a class="py-1 hover:text-foreground" href={`${repo}/issues`}>Issues</a>
-  <a class="py-1 hover:text-foreground" href={`${repo}/blob/main/SECURITY.md`}>Security</a>
-</footer>
+<div class="mx-auto max-w-site px-page">
+  <footer class="flex flex-wrap items-center gap-x-6 gap-y-3 border-t border-line py-8 type-note text-soft">
+    <p class="mr-auto">Twoup is open source under the MIT license.</p>
+    <a class="py-1 hover:text-foreground" href={`${repo}#readme`}>Documentation</a>
+    <a class="py-1 hover:text-foreground" href={`${repo}/issues`}>Issues</a>
+    <a class="py-1 hover:text-foreground" href={`${repo}/blob/main/SECURITY.md`}>Security</a>
+  </footer>
+</div>

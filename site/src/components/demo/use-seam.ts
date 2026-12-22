@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "preact/hooks";
 import type { RefObject } from "preact";
+import { told } from "@/lib/told";
 
 /** Where the seam starts, in percent. */
 export const START = 50;
@@ -52,8 +53,3 @@ export function useSeam(root: RefObject<HTMLElement | null>) {
 }
 
 export type SeamControl = ReturnType<typeof useSeam>;
-
-export function told(v: number) {
-  const n = Math.round(v);
-  return n === 0 ? "All after" : n === 100 ? "All before" : `${n}% before, ${100 - n}% after`;
-}

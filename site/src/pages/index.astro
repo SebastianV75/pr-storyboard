@@ -13,16 +13,14 @@ import Page from "@/layouts/page.astro";
 
 <Page title={title} description={description} structured={structured}>
   <a href="#main" class="sr-only z-skip rounded-control bg-foreground px-3 py-2 text-background focus:not-sr-only focus:absolute focus:top-3 focus:left-3">Skip to content</a>
-  <div class="mx-auto max-w-site px-page">
-    <Header />
-    <main id="main">
-      <Hero />
-      <Agents />
-      <Github />
-      <Today />
-      <Local />
-      <Install />
-    </main>
-    <Footer />
-  </div>
+  <Header />
+  <main id="main">
+    <Hero />
+    <Agents />
+    <Github />
+    <Today />
+    <Local />
+    <Install />
+  </main>
+  <Footer />
 </Page>

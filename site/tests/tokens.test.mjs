@@ -46,3 +46,10 @@ test("every class exists", async () => {
   }
   assert.deepEqual(found, []);
 });
+
+// Tailwind has an `inline-*` for sizes too. A token named like one of these gives the class both meanings.
+test("no token changes the size of what is inline", async () => {
+  const tailwind = await load(readFileSync("src/styles/global.css", "utf8"), { base: resolve("src/styles") });
+  for (const css of tailwind.candidatesToCss(["inline-block", "inline-flex", "inline-grid", "inline-table"]))
+    assert.doesNotMatch(css, /inline-size/);
+});

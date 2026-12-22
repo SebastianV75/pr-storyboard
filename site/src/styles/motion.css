@@ -1,0 +1,101 @@
+/* What moves by itself, from docs/LANDING.md. lib/arrive.ts sets `data-motion`: "waiting" is the start
+   of a piece and "playing" takes it to its end. Without the attribute a piece is complete, so that is
+   how it is without scripts and with reduced motion. */
+
+/* The line comes from the right when the page opens. It needs the first section to be next to the line. */
+@media (prefers-reduced-motion: no-preference) and (scripting: enabled) {
+  [data-line-root],
+  [data-line-root] + [data-rest] [data-stage] {
+    animation: var(--animate-open);
+  }
+}
+
+/* Digits. `--place` counts from the right. An island can also ask for "waiting", with any setting. */
+[data-digit] {
+  --at: var(--to);
+  opacity: var(--to-shown);
+  [data-motion="waiting"] & {
+    --at: var(--from);
+    opacity: var(--from-shown);
+  }
+}
+[data-piece="typed"][data-motion="waiting"] {
+  clip-path: inset(0 100% 0 0);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /* The two halves of a heading come out of the line. The room around keeps the letters whole. */
+  [data-piece="heading"] {
+    &[data-motion="waiting"] > * {
+      clip-path: inset(-0.2em 100% -0.2em 0);
+    }
+    @variant wide {
+      &[data-motion="waiting"] > :first-child {
+        clip-path: inset(-0.2em 0 -0.2em 100%);
+        transform: translateX(24px);
+      }
+      &[data-motion="waiting"] > :last-child {
+        transform: translateX(-24px);
+      }
+    }
+    &[data-motion="playing"] > * {
+      clip-path: inset(-0.2em 0);
+      transition: var(--time-enter) var(--ease-out);
+      transition-property: clip-path, transform;
+    }
+    &[data-motion="playing"] > :last-child {
+      transition-delay: 60ms;
+    }
+  }
+
+  [data-piece="number"][data-motion="playing"] :is([data-digit], [data-digit] > *) {
+    transition: var(--time-roll) var(--ease-out) calc((var(--place) - 1) * 60ms);
+    transition-property: opacity, transform;
+  }
+
+  /* A command being typed. */
+  [data-piece="typed"][data-motion="playing"] {
+    clip-path: inset(0);
+    transition: clip-path var(--typing) steps(var(--characters));
+  }
+
+  /* A list that sorts itself, and then says why. */
+  [data-sort] {
+    &[data-motion="waiting"] {
+      > [data-was] {
+        transform: translateY(var(--from-row));
+      }
+      [data-reason] {
+        opacity: 0;
+      }
+    }
+    &[data-motion="playing"] {
+      > [data-was] {
+        transition: transform var(--time-sort) var(--ease-in-out) calc(var(--row) * 40ms);
+      }
+      [data-reason] {
+        transition: opacity var(--time-state) var(--ease-out) calc(var(--time-sort) + var(--row) * 40ms);
+      }
+    }
+  }
+
+  /* What the line uncovers inside a stage. */
+  [data-mark] {
+    transition: var(--time-state) var(--ease-out);
+    transition-property: opacity, transform;
+    &[data-covered] {
+      opacity: 0;
+      transform: scale(0.97);
+    }
+  }
+}
+
+/* The column of a digit: 0 to 9, and an empty row for a place the number doesn't use. */
+@utility digits {
+  transform: translateY(calc(var(--at) * 100% / -11));
+  &::before {
+    display: block;
+    white-space: pre;
+    content: "0\A 1\A 2\A 3\A 4\A 5\A 6\A 7\A 8\A 9\A \00a0";
+  }
+}

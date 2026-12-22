@@ -3,9 +3,10 @@ import { useRef } from "preact/hooks";
 import { Capture } from "@/components/demo/capture";
 import { ChangedPart } from "@/components/demo/changed-part";
 import { SideTag } from "@/components/demo/side-tag";
-import { type SeamControl, START, told } from "@/components/demo/use-seam";
+import { type SeamControl, START } from "@/components/demo/use-seam";
 import { Seam } from "@/components/twoup/seam";
 import { parts, type Revision } from "@/lib/sample";
+import { told } from "@/lib/told";
 
 interface Props {
   seam: SeamControl;
