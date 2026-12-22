@@ -25,7 +25,7 @@ use rune::{App as RuneApp, AppSpec, Image, ImageCache, ImageLimits, Key, KeyEven
 use rune_kit::Kit;
 use rune_kit::diff::{Annotation, DiffMode, DiffState, FileDiff, LineRef, Side};
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -127,6 +127,8 @@ pub struct App {
     /// The folder has been read once.
     loaded: bool,
     images: ImageCache,
+    /// What keeps the pictures of the list decoded.
+    thumbs: RefCell<VecDeque<[Option<Image>; 2]>>,
     /// The open PR's captures, before and after. Letting go of one frees it.
     pub shots: [Option<Image>; 2],
     /// The same captures with all their pixels, once they are looked at up close.
@@ -242,6 +244,7 @@ impl App {
             root: inbox::root(),
             arrivals: None,
             loaded: false,
+            thumbs: RefCell::default(),
             images: ImageCache::new(Arc::new(|| {})).with_default_limits(image_limits()),
             shots: [None, None],
             sharp: [None, None],
@@ -994,6 +997,33 @@ impl App {
         let tall = shots.map_or(0.0, |s| capture::tallest(Capture::Shots(s)));
         let load = |(path, _): &(PathBuf, [u32; 2])| self.images.file_resized(path, [1320.0, tall], scale, SurfaceFit::Fit);
         self.shots = shots.map_or([None, None], |s| [s.before.as_ref().map(load), Some(load(&s.after))]);
+    }
+
+    /// Small versions of a capture, before and after, for its row in the list. They are read in the
+    /// background, and only the last ones on screen are kept.
+    pub fn thumbs(&self, c: Capture) -> [Option<Image>; 2] {
+        const KEPT: usize = 32;
+        let scale = self.scale.get();
+        let Capture::Shots(s) = c else { return [None, None] };
+        if scale == 0.0 {
+            return [None, None];
+        }
+        let w = evidence::thumb_width(c);
+        let load = |(path, [iw, ih]): &(PathBuf, [u32; 2])| self.images.file_resized(path, [w, w * *ih as f32 / (*iw).max(1) as f32], scale.clamp(1.0, 4.0), SurfaceFit::Fit);
+        let both = [s.before.as_ref().map(load), Some(load(&s.after))];
+        let mut kept = self.thumbs.borrow_mut();
+        kept.retain(|k| k[1].as_ref().map(Image::id) != both[1].as_ref().map(Image::id));
+        if kept.len() == KEPT {
+            kept.pop_front();
+        }
+        kept.push_back(both.clone());
+        both
+    }
+
+    /// The lines a PR adds and takes away.
+    pub fn lines(&self, at: usize) -> (usize, usize) {
+        // The code may still be on its way, or not be all of it.
+        self.prs[at].github.map_or_else(|| self.diffs[at].files().iter().fold((0, 0), |(a, r), f| (a + f.additions(), r + f.deletions())), |g| (g.additions as usize, g.deletions as usize))
     }
 
     fn captures(&self) -> Option<&'static data::Shots> {

@@ -1235,3 +1235,38 @@ fn captures_waiting_at_launch_are_decoded_at_the_size_of_the_window() {
         assert_eq!(i.with_mip(0, |w, h, _| (w, h)), Some((1024, 640)));
     }
 }
+
+#[test]
+fn every_row_shows_its_before_and_after_and_lets_go_of_what_left() {
+    let dir = Dir::new("thumbs");
+    let png = |name: &str, x: u32| {
+        let at = dir.0.join(name);
+        std::fs::write(&at, rune::encode_png_rgba8(320, 200, &page(320, 200, &[[x, 40, 60, 40]]).rgba).unwrap()).unwrap();
+        at.to_string_lossy().into_owned()
+    };
+    let (a, b) = (png("a.png", 20), png("b.png", 200));
+    for n in 0..60 {
+        cli::add(&strings(&["--repo", "acme/shop", "--pr", &format!("{}", 100 + n), "--title", "Move the button", "--before", &a, "--after", &b]), &dir.0).unwrap();
+    }
+    let mut s = App::new();
+    s.root = dir.0.clone();
+    s.scale.set(1.0);
+    s.receive(inbox::load_all(&dir.0));
+    s.open(s.visible()[0]);
+    let mut rt = Runtime::new(s, view::view, (1440.0, 900.0), Env::new(true, 1.0));
+    rt.on_key = Some(on_key);
+    settle(&mut rt);
+    let first = format!("thumb-{}", rt.state.pr().key());
+    let [x, _, w, h] = rect(&rt, &first);
+    assert_eq!(([w, h], x < 340.0), (evidence::THUMB, true));
+    for _ in 0..59 {
+        rt.key(KeyEvent::from(Key::Text("j".into())));
+        rt.frame(1.0 / 60.0);
+    }
+    // Going through the whole list keeps only what a window shows.
+    assert!((1..=32).contains(&rt.state.thumbs.borrow().len()), "{}", rt.state.thumbs.borrow().len());
+
+    // The smallest window needs the room for the words.
+    let rt = start_at((960.0, 600.0));
+    assert!(rt.presented(&format!("thumb-{}", rt.state.pr().key())).is_none());
+}
