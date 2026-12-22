@@ -5,7 +5,7 @@
 //! It runs where the agents are, next to the folder. What is told is written down before it is sent, in
 //! `wake.json` next to the answer, so each answer goes out once at most, whatever is closed or fails.
 
-use crate::inbox::{self, Decision, Story, Verdict, keep, now, read};
+use crate::inbox::{Decision, Story, Verdict, keep, now, read};
 use crate::{cli, github};
 use rune::Waker;
 use serde::{Deserialize, Serialize};

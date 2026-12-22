@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::github::tests::{Fake, press, settled, window, words};
-use crate::inbox::LATER;
+use crate::inbox::{self, LATER};
 use rune::{Key, KeyEvent};
 use std::sync::Arc;
 
