@@ -194,6 +194,11 @@ fn what_else_is_said_of_the_two_has_to_agree() {
     none("d-fig", &cards("Login", "Settings", fig));
     none("d-loose", &format!("<p>Login</p>{}<p>Settings</p>{}", fig("Before", "{0}"), fig("After", "{1}")));
     none("d-alt", "<img alt=Before src='{0}'><p>Settings</p><img alt=After src='{1}'>");
+    // Not even with a logo in between, which has a place or not.
+    for (i, logo) in ["https://evil.example/a.png".to_owned(), format!("data:image/png;base64,{}", png(20, 20, 9))].iter().enumerate() {
+        let logo = format!("<section><p>Login</p><div><p>Before: phone</p><img src='{{0}}'></div></section><section><p>Settings</p><img src='{logo}'><div><p>After: phone</p><img src='{{1}}'></div></section>");
+        none(&format!("d-logo-{i}"), &logo);
+    }
     is(&seen("d-div-same", &cards("Login", "Login", div)), &[("", true)]);
     is(&seen("d-over-both", &format!("<section><p>Login</p><div>{}{}</div></section>", div("Before", "{0}"), fig("After", "{1}"))), &[("", true)]);
     is(&seen("d-styled", "<img alt=Before style='background:url(x)' src='{0}'><img alt=After style='background:url(x)' src='{1}'>"), &[("", true)]);

@@ -279,7 +279,11 @@ impl Store<'_> {
         let Page { shots, elsewhere, mut odd, words, cut } = page::html(if web { &body } else { &text });
         let mut kept = Vec::new();
         let mut seen = HashSet::new();
-        for s in shots {
+        let mut over = String::new();
+        for mut s in shots {
+            if !over.is_empty() {
+                s.over = format!("{} {}", std::mem::take(&mut over), s.over).trim_end().to_owned();
+            }
             let Some(data) = s.data else {
                 kept.push((s, None));
                 continue;
@@ -294,6 +298,9 @@ impl Store<'_> {
                 Ok(None) => {
                     if s.side().is_some() {
                         kept.push((s, None));
+                    } else {
+                        // What was over it is still over the next.
+                        over = s.over;
                     }
                 }
                 Err(Bad::Picture) => {
@@ -391,9 +398,9 @@ fn pair(kept: Vec<(Shot, Option<Kept>)>, cut: bool) -> Vec<Picture> {
         let agree = |all: &[One], before: usize, after: usize| {
             let rests = |i: usize| all[i].rests.iter().filter(|r| !r.is_empty()).collect::<HashSet<_>>();
             let others = |i: usize| -> HashSet<String> { kept[i].0.names.iter().filter(|n| matches!(say(n), Say::Nothing)).map(|n| plain(n).to_lowercase()).collect() };
-            let (a, b) = (&kept[before].0.over, &kept[after].0.over);
-            // What is over the first can be about both. Over the second, it starts something else.
-            let over = a == b || if before < after { b.is_empty() } else { a.is_empty() };
+            // What is over the first can be about both. Over a later one, it starts something else.
+            let (one, two) = (before.min(after), before.max(after));
+            let over = kept[one + 1..=two].iter().all(|(s, _)| s.over.is_empty() || s.over == kept[one].0.over);
             let (x, y) = (others(before), others(after));
             over && rests(before) == rests(after) && (x.is_empty() || y.is_empty() || x == y)
         };
