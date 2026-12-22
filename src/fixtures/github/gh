@@ -1,0 +1,49 @@
+#!/bin/sh
+# Stands in for GitHub CLI in tests. It answers with the JSON next to it, recorded from GitHub on
+# 2026-12-22 and trimmed, or with a file of the same name next to the link it was started from.
+# That folder also says how it behaves (`mode`) and gets a line for each call (`calls`).
+dir=$(dirname "$0")
+recorded=$(dirname "$(readlink "$0")")
+printf '%s\n' "$(printf '%s ' "$@" | tr '\n' ' ')" >>"$dir/calls"
+
+case $(cat "$dir/mode" 2>/dev/null) in
+signed-out)
+  echo "To get started with GitHub CLI, please run:  gh auth login" >&2
+  exit 4
+  ;;
+offline)
+  echo 'Get "https://api.github.com/user": dial tcp: lookup api.github.com: no such host' >&2
+  exit 1
+  ;;
+esac
+
+case "$*" in
+*graphql*) name=inbox ;;
+*/files\?*) name=files ;;
+*/check-runs\?*) name=check-runs ;;
+*/status\?*) name=status ;;
+*/reviews\?*) name=reviews ;;
+*/pulls/*/comments\?*) name=comments ;;
+*/issues/*/comments\?*) name=issue-comments ;;
+*)
+  printf 'HTTP/2.0 404 Not Found\r\n\r\n{"message":"Not Found"}'
+  echo "gh: Not Found (HTTP 404)" >&2
+  exit 1
+  ;;
+esac
+
+file=$recorded/$name.json
+[ -f "$dir/$name.json" ] && file=$dir/$name.json
+etag="W/\"$(cksum <"$file" | tr ' ' -)\""
+left=4900
+[ -f "$dir/left" ] && left=$(cat "$dir/left")
+limits=$(printf 'X-Ratelimit-Limit: 5000\r\nX-Ratelimit-Remaining: %s\r\nX-Ratelimit-Reset: 4102444800' "$left")
+case "$*" in
+*"If-None-Match: $etag"*)
+  printf 'HTTP/2.0 304 Not Modified\r\nEtag: %s\r\n%s\r\n\r\n' "$etag" "$limits"
+  echo "gh: HTTP 304" >&2
+  exit 1
+  ;;
+esac
+printf 'HTTP/2.0 200 OK\r\nEtag: %s\r\n%s\r\n\r\n' "$etag" "$limits"
+cat "$file"

@@ -92,6 +92,7 @@ fn make_500_pr_app() -> App {
             nitpicks: (i % 12) as u32,
             working_on: None,
             note: None,
+            github: None,
         }));
         app.prs.push(pr);
         app.status.push(st);
@@ -262,6 +263,7 @@ fn perf_stress_5000_line_diff() {
         nitpicks: 0,
         working_on: None,
         note: None,
+        github: None,
     }));
 
     // 1. Measure diff construction (FileDiff::from_texts + DiffState::new)

@@ -1,7 +1,8 @@
 //! The window: views on the left, the list, and the open pull request.
 
 use crate::capture;
-use crate::data::{Capture, Evidence, Met, PRS, Status};
+use crate::data::{Capture, Evidence, Met, Status};
+use crate::github::Ci;
 use crate::theme::*;
 use crate::ui::*;
 use crate::{App, Filter, ListEntry, evidence, group_label};
@@ -132,6 +133,19 @@ pub fn ask_captures(s: &mut App, tx: &mut Tx) {
     }
 }
 
+/// Opens the PR on GitHub, in the browser.
+pub fn open_there(s: &mut App, tx: &mut Tx) {
+    let Some(url) = s.pr().github.map(|g| g.url.as_str()).filter(|u| u.starts_with("https://github.com/")) else { return };
+    let failed = move |s: &mut App, e: String| s.problem = Some(format!("Can't open {url}: {e}"));
+    if let Err(e) = tx.open_url_then(url, move |s: &mut App, done, _| {
+        if let Err(e) = done {
+            failed(s, e.to_string());
+        }
+    }) {
+        failed(s, e.to_string());
+    }
+}
+
 pub fn undo(s: &mut App, tx: &mut Tx) {
     let some = s.undo.is_some();
     s.undo();
@@ -241,10 +255,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .child(list(s, &t))
         .child(detail(s, &t, k, detail_w, inner));
     let framed = row().grow(1.0).min_w(0.0).h_full().radius(10.0).border(1.0, t.line).child(panel);
-    let mut body = row().w_full().h_full().fill(t.ground);
+    let mut body = row().w_full().h_full().fill(t.ground).on_window_focus(|s: &mut App, on, tx| s.look(tx.window_visible(), !on));
     if side {
         let side_fp = s.list_fingerprint();
-        let stories = s.stories.len();
+        let stories = (s.stories.len(), s.samples, s.github.version);
         body = body.child(el().key("sidebar-place").h_full().child(memo("sidebar", (dark, side_fp, stories), || sidebar(s, &t))));
     }
     body = body.child(row().key("panel").grow(1.0).min_w(0.0).h_full().py(8.0).pr(8.0).pl(if side { 0.0 } else { 8.0 }).child(framed));
@@ -355,7 +369,7 @@ fn sidebar(s: &App, t: &Theme) -> El {
     for r in s.repos() {
         let n = s.count_in(only, Some(r));
         let lead = icon("M4 2.500v11M4 10.500c0-3 8-1.500 8-5.500M12 5V2.500", 16.0, t.text_3);
-        repos = repos.child(item(r, lead, r, n, s.repo == Some(r)).checked(s.repo == Some(r)).on_press(move |s: &mut App, tx: &mut Tx| {
+        repos = repos.child(item(r, lead, short_name(s, r), n, s.repo == Some(r)).help(r).checked(s.repo == Some(r)).on_press(move |s: &mut App, tx: &mut Tx| {
             swap(tx);
             s.repo = if s.repo == Some(r) { None } else { Some(r) };
             s.settle_selection();
@@ -364,8 +378,17 @@ fn sidebar(s: &App, t: &Theme) -> El {
     }
     let hidden: u32 = (0..s.prs.len()).filter(|&i| s.status[i] != Status::Merged).map(|i| s.prs[i].nitpicks).sum();
     e.child(el().grow(1.0).min_h(0.0).w_full().child(repos))
-        .child(text(format!("{hidden} nitpicks hidden")).key("hidden").font(SMALL).color(t.text_3).pl(9.0).help("Naming, formatting and style comments from bots. They never change a decision."))
-        .child(text(if s.stories.is_empty() { "Sample data" } else { "Includes sample data" }).key("sample").font(SMALL).color(t.text_3).pl(9.0))
+        .children((hidden > 0).then(|| text(format!("{hidden} nitpicks hidden")).key("hidden").font(SMALL).color(t.text_3).pl(9.0).help("Naming, formatting and style comments from bots. They never change a decision.")))
+        .children(source(s).map(|said| text(said).key("sample").font(SMALL).color(t.text_3).pl(9.0).truncate()))
+}
+
+/// Where the PRs in the list come from.
+fn source(s: &App) -> Option<String> {
+    match &s.github.inbox {
+        _ if s.samples => Some(if s.stories.is_empty() { "Sample data" } else { "Includes sample data" }.into()),
+        Some(i) => Some(format!("GitHub: {}", i.login)),
+        None => s.github.connecting.then(|| "Reading GitHub".into()),
+    }
 }
 
 fn list(s: &App, t: &Theme) -> El {
@@ -384,7 +407,7 @@ fn list(s: &App, t: &Theme) -> El {
         .items_center()
         .gap(2.0)
         .child(text(title).font(MEDIUM).color(t.text).single_line().pr(8.0))
-        .child(row().grow(1.0).min_w(0.0).children(s.repo.map(|r| repo_chip(t, r))))
+        .child(row().grow(1.0).min_w(0.0).children(s.repo.map(|r| repo_chip(t, r, short_name(s, r)))))
         .child(
             icon_button(t, "theme", if t.dark { "Switch to light theme" } else { "Switch to dark theme" }, "M8 2.500a5.500 5.500 0 1 0 0 11zM8 2.500a5.500 5.500 0 0 1 0 11")
                 .on_press({
@@ -475,10 +498,19 @@ fn list(s: &App, t: &Theme) -> El {
         .border_sides([0.0, 1.0, 0.0, 0.0], t.line)
         .child(head)
         .child(el().grow(1.0).min_h(0.0).w_full().child(col().key("list").w_full().h_full().scroll(ScrollSpec::default()).child(rows)))
+        .children(s.github_note().map(|said| {
+            text(said).key("github-note").role("status").live_region(LiveRegion::Polite).font(SMALL).color(t.text_2).wrap().w_full().px(18.0).py(10.0).border_sides([1.0, 0.0, 0.0, 0.0], t.line)
+        }))
+}
+
+/// Without the owner, unless another repository in the list has the same name.
+fn short_name(s: &App, repo: &'static str) -> &'static str {
+    let name = |r: &'static str| r.rsplit('/').next().unwrap_or(r);
+    if s.prs.iter().any(|p| p.repo != repo && name(p.repo) == name(repo)) { repo } else { name(repo) }
 }
 
 /// Says the list is held to one repository, also while the sidebar is away, and lifts it.
-fn repo_chip(t: &Theme, repo: &'static str) -> El {
+fn repo_chip(t: &Theme, repo: &'static str, short: &'static str) -> El {
     pressable(row())
         .key("clear-repo")
         .role("button")
@@ -499,11 +531,11 @@ fn repo_chip(t: &Theme, repo: &'static str) -> El {
             s.repo = None;
             s.settle_selection();
         })
-        .child(text(repo).font(SMALL).color(t.text_2).truncate().min_w(0.0).shrink())
+        .child(text(short).font(SMALL).color(t.text_2).truncate().min_w(0.0).shrink())
         .child(icon(CROSS, 14.0, t.text_3))
 }
 
-fn ago(age: &str) -> String {
+pub fn ago(age: &str) -> String {
     if age == "now" { "just now".into() } else { format!("{age} ago") }
 }
 
@@ -513,7 +545,7 @@ fn summary(s: &App, i: usize) -> String {
     match s.status[i] {
         Status::Agent if p.added.is_some() => format!("Waiting for {}", p.agent),
         Status::Agent => format!("{} is working on it", p.agent),
-        _ => p.findings.first().map_or(p.note.unwrap_or("Does what you asked").into(), |f| f.title.into()),
+        _ => p.findings.first().map_or_else(|| p.facts(), |f| f.title.into()),
     }
 }
 
@@ -596,6 +628,15 @@ fn detail(s: &App, t: &Theme, k: &Kit, w: f32, inner: f32) -> El {
                 hand_focus(tx, open_row(s));
             }));
     }
+    if !s.listed() && s.github.connecting {
+        return col()
+            .role("main")
+            .label("Reading GitHub")
+            .grow(1.0)
+            .h_full()
+            .center()
+            .child(text("Reading your pull requests from GitHub").role("heading").level(1).font(BODY).color(t.text_2));
+    }
     if !s.listed() {
         return col()
             .role("main")
@@ -617,7 +658,11 @@ fn detail(s: &App, t: &Theme, k: &Kit, w: f32, inner: f32) -> El {
         .pt(26.0)
         .pb(if s.composing { 28.0 } else { 72.0 })
         .child(text(p.title).role("heading").level(1).font(TITLE).color(t.text).wrap())
-        .child(memo("detail-meta", (t.dark, p.uid(), age.as_str()), || meta(s, t).mt(8.0)));
+        .child(memo("detail-meta", (t.dark, p.uid(), age.as_str(), s.github.version), || meta(s, t).mt(8.0)));
+    if let Some(g) = p.github.filter(|g| p.prompt.is_empty() && !g.body.is_empty()) {
+        // Whoever opened it wrote this, so it doesn't pass for the person's request.
+        page = page.child(text("Description").role("heading").level(2).font(SMALL).color(t.text_3).mt(18.0)).child(text(g.body.as_str()).font(BODY).color(t.text_2).wrap().max_w(760.0).mt(4.0));
+    }
     if !p.prompt.is_empty() || !s.asked[s.sel].is_empty() {
         page = page.child(memo("detail-ask", (t.dark, p.uid(), st as u8, &s.asked[s.sel]), || ask(s, t).mt(18.0)));
     }
@@ -625,6 +670,9 @@ fn detail(s: &App, t: &Theme, k: &Kit, w: f32, inner: f32) -> El {
         page = page.child(memo("detail-findings", (t.dark, p.uid(), s.focus), || findings(s, t).mt(18.0)));
     }
     page = page.child(evidence_panel(s, t, k, inner).mt(26.0));
+    if s.github.details.get(&s.sel).is_some_and(|d| !d.notes.is_empty()) {
+        page = page.child(memo("detail-notes", (t.dark, p.uid(), s.github.version), || notes(s, t).mt(32.0)));
+    }
     if !p.results.is_empty() {
         page = page.child(memo("detail-results", (t.dark, p.uid(), inner_bits), || results(t, s, inner).mt(32.0)));
     }
@@ -693,6 +741,9 @@ fn actions(s: &App, t: &Theme, inner: f32) -> El {
     if s.status[s.sel] == Status::Agent {
         return e.child(status(t, Status::Agent, 15.0)).child(text(if p.added.is_some() { format!("Your answer is ready for {}", p.agent) } else { format!("{} is working on your request", p.agent) }).font(BODY).color(t.text_2).truncate().max_w(inner * 0.6));
     }
+    if s.read_only() {
+        return e.child(text("Read only").font(BODY).color(t.text_3).single_line()).child(button(t, "open-there", "Open on GitHub", Some("O"), false).on_press(open_there).transition_motion(motion::SNAP, Anim::INSTANT));
+    }
     let n = p.findings.len();
     if s.confirming {
         let what = if n == 1 { "this finding".to_owned() } else { format!("{n} findings") };
@@ -720,11 +771,30 @@ fn meta(s: &App, t: &Theme) -> El {
     let (a, r) = d.iter().fold((0, 0), |(a, r), f| (a + f.additions(), r + f.deletions()));
     let small = |x: String| text(x).font(SMALL).color(t.text_2).single_line();
     let mut e = row().w_full().flex_wrap().gap(16.0).items_center().child(small(format!("{}, {}", p.agent, ago(&p.age()))));
-    if let Some(r) = s.sel.checked_sub(PRS.len()).and_then(|i| s.stories.get(i)).map(|p| p.revision).filter(|r| *r > 1) {
+    if let Some(r) = s.story(s.sel).map(|p| p.revision).filter(|r| *r > 1) {
         e = e.child(small(format!("Revision {r}")));
     }
-    if !d.is_empty() {
+    // The code may still be on its way, or not be all of it.
+    let (a, r) = p.github.map_or((a, r), |g| (g.additions as usize, g.deletions as usize));
+    if !d.is_empty() || p.github.is_some() {
         e = e.child(row().gap(6.0).child(small(format!("+{a}"))).child(small(format!("−{r}"))));
+    }
+    if let Some(g) = p.github {
+        let checks = s.github.details.get(&s.sel).filter(|d| d.checked == g.head_sha).map_or(&[][..], |d| &d.checks);
+        let (mark, c, said) = match g.ci {
+            Ci::None => (None, t.text_2, "No checks".into()),
+            Ci::Running => (None, t.text_2, "Checks are running".into()),
+            Ci::Pass => (Some(CHECK), t.green, "Checks pass".into()),
+            Ci::Fail => {
+                let names: Vec<_> = checks.iter().filter(|c| c.passed == Some(false)).map(|c| c.name.as_str()).collect();
+                (Some("M5 5l6 6M11 5l-6 6"), t.red, if names.is_empty() { "Checks fail".into() } else { format!("Failed: {}", names.join(", ")) })
+            }
+        };
+        let words = text(said).key("ci").font(SMALL).color(if g.ci == Ci::Fail { t.red } else { t.text_2 }).truncate().min_w(0.0).shrink();
+        e = e.child(row().min_w(0.0).max_w(420.0).gap(5.0).items_center().children(mark.map(|d| icon(d, 14.0, c))).child(words));
+        for said in g.facts().into_iter().filter(|f| !f.contains("hecks")) {
+            e = e.child(small(said.into()));
+        }
     }
     for (name, result, ok) in p.checks {
         let c = if *ok { t.green } else { t.red };
@@ -849,7 +919,7 @@ fn evidence_panel(s: &App, t: &Theme, k: &Kit, w: f32) -> El {
         Evidence::NoCapture(f) => evidence::no_capture(t, f),
         Evidence::Performance(d) => evidence::performance(s, t, d, w),
         Evidence::Behavior => evidence::behavior(s, t, w),
-        Evidence::Code => code(s, t, k, w),
+        Evidence::Code => code_there(s, t, k, w).unwrap_or_else(|| code(s, t, k, w)),
     };
     col().w_full().gap(12.0).child(tabs).children(below).child(
         col().key("evidence-body").role("tabpanel").labelled_by(format!("tab-{}", s.tab)).w_full().child(swaps(col().key(format!("evidence-{}", s.tab)).w_full().child(body))),
@@ -888,9 +958,56 @@ fn zoom_control(s: &App, t: &Theme) -> El {
         .child(step("zoom-in", "Zoom in (+)", "M8 4v8M4 8h8", 1))
 }
 
+/// What people and bots wrote about it on GitHub, newest first.
+fn notes(s: &App, t: &Theme) -> El {
+    const MOST: usize = 8;
+    let all = s.github.details.get(&s.sel).map_or(&[][..], |d| &d.notes);
+    let mut e = col().w_full().child(text("Said on GitHub").role("heading").level(2).font(MEDIUM).color(t.text).mb(8.0));
+    for n in all.iter().take(MOST) {
+        e = e.child(
+            row()
+                .w_full()
+                .min_h(38.0)
+                .py(9.0)
+                .gap(10.0)
+                .border_sides([1.0, 0.0, 0.0, 0.0], t.line)
+                .child(text(n.who.clone()).font(BODY).color(t.text_2).truncate().w(150.0))
+                .child(text(n.said.clone()).font(BODY).color(t.text).wrap().grow(1.0).min_w(0.0))
+                .children((!n.place.is_empty()).then(|| text(n.place.clone()).font(MONO.lh(19.0)).color(t.text_3).truncate().max_w(240.0))),
+        );
+    }
+    let more = all.len().saturating_sub(MOST);
+    e.children((more > 0).then(|| text(format!("{more} more on GitHub")).font(SMALL).color(t.text_3).pt(10.0)))
+}
+
+/// The code of a PR on GitHub, or why it isn't here.
+fn code_there(s: &App, t: &Theme, k: &Kit, w: f32) -> Option<El> {
+    let g = s.pr().github?;
+    let d = s.github.details.get(&s.sel);
+    let trouble = d.and_then(|d| d.trouble.as_ref());
+    let files = s.diffs[s.sel].files().len();
+    let head = d.and_then(|d| d.head.as_deref());
+    let said = match (head, trouble) {
+        (None, None) => Some("Reading the code from GitHub".to_owned()),
+        (None, Some(why)) => Some(format!("The code isn't here. {}", why.say())),
+        (Some(h), why) if h != g.head_sha => Some(format!("This is the code before the last push. {}", why.map_or("Reading the new one".into(), |w| w.say()))),
+        (Some(_), Some(why)) => Some(format!("This may be out of date. {}", why.say())),
+        _ if g.files as usize > files => Some(format!("{files} of {} files. The rest are on GitHub", g.files)),
+        _ if files == 0 => Some("No files changed".into()),
+        _ => None,
+    };
+    let said = said.map(|w| text(w).key("code-note").role("status").live_region(LiveRegion::Polite).font(BODY).color(t.text_2).wrap());
+    Some(if files == 0 {
+        col().key("code").w_full().h(150.0).px(16.0).center().radius(9.0).fill(t.raised).border(1.0, t.line).children(said)
+    } else {
+        col().w_full().gap(10.0).children(said).child(code(s, t, k, w))
+    })
+}
+
 fn code(s: &App, t: &Theme, k: &Kit, w: f32) -> El {
     let t2 = *t;
-    let lines: usize = s.pr().code.iter().map(|(_, a, b)| a.lines().count().max(b.lines().count()) + 5).sum();
+    let there = || s.diffs[s.sel].files().iter().map(|f| f.hunks.iter().map(|h| h.lines.len() + 1).sum::<usize>() + 3).sum();
+    let lines: usize = if s.pr().github.is_some() { there() } else { s.pr().code.iter().map(|(_, a, b)| a.lines().count().max(b.lines().count()) + 5).sum() };
     let h = (lines as f32 * 21.0 + s.pr().notes.len() as f32 * 44.0).clamp(150.0, 460.0);
     let diff = DiffView::new(|s: &App| &s.diffs[s.sel], |s: &mut App| {
         let i = s.sel;

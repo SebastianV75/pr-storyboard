@@ -1,0 +1,93 @@
+{
+ "total_count": 4,
+ "check_runs": [
+  {
+   "id": 157342867826,
+   "name": "package",
+   "node_id": "CR_kwDOWcrQzc8AAAAkol2hcg",
+   "head_sha": "8abb6d5e8866b2bf7c26886b873765e17d4b16c0",
+   "external_id": "24c65f24-71ca-5c8d-84d2-99148d5263bf",
+   "url": "https://api.github.com/repos/SebastianV75/twoup/check-runs/157342867826",
+   "html_url": "https://github.com/SebastianV75/twoup/actions/runs/50966965602/job/157342867826",
+   "details_url": "https://github.com/SebastianV75/twoup/actions/runs/50966965602/job/157342867826",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-12-22T03:52:44Z",
+   "completed_at": "2026-12-22T03:52:44Z",
+   "output": {
+    "title": null,
+    "summary": null
+   },
+   "check_suite": {
+    "id": 137698827290
+   },
+   "pull_requests": []
+  },
+  {
+   "id": 157342866105,
+   "name": "Test (Linux)",
+   "node_id": "CR_kwDOWcrQzc8AAAAkol2auQ",
+   "head_sha": "8abb6d5e8866b2bf7c26886b873765e17d4b16c0",
+   "external_id": "980b7667-3138-5fc0-a2e7-1f88c7cb0309",
+   "url": "https://api.github.com/repos/SebastianV75/twoup/check-runs/157342866105",
+   "html_url": "https://github.com/SebastianV75/twoup/actions/runs/50966965602/job/157342866105",
+   "details_url": "https://github.com/SebastianV75/twoup/actions/runs/50966965602/job/157342866105",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-22T03:52:46Z",
+   "completed_at": "2026-12-22T03:54:00Z",
+   "output": {
+    "title": null,
+    "summary": null
+   },
+   "check_suite": {
+    "id": 137698827290
+   },
+   "pull_requests": []
+  },
+  {
+   "id": 157342865771,
+   "name": "Test (macOS)",
+   "node_id": "CR_kwDOWcrQzc8AAAAkol2Zaw",
+   "head_sha": "8abb6d5e8866b2bf7c26886b873765e17d4b16c0",
+   "external_id": "4a2289ce-702a-5558-a7e8-d11cf200f2b0",
+   "url": "https://api.github.com/repos/SebastianV75/twoup/check-runs/157342865771",
+   "html_url": "https://github.com/SebastianV75/twoup/actions/runs/50966965602/job/157342865771",
+   "details_url": "https://github.com/SebastianV75/twoup/actions/runs/50966965602/job/157342865771",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-22T04:02:47Z",
+   "completed_at": "2026-12-22T04:03:52Z",
+   "output": {
+    "title": null,
+    "summary": null
+   },
+   "check_suite": {
+    "id": 137698827290
+   },
+   "pull_requests": []
+  },
+  {
+   "id": 157342849232,
+   "name": "CodeRabbit",
+   "node_id": "CR_kwDOWcrQzc8AAAAkol1Y0A",
+   "head_sha": "8abb6d5e8866b2bf7c26886b873765e17d4b16c0",
+   "external_id": "coderabbit-review-progress-v1:a768a8caf5127a5f7c04b6af0b0faf690586a01c3460ae479d2a8cab26ec6e58",
+   "url": "https://api.github.com/repos/SebastianV75/twoup/check-runs/157342849232",
+   "html_url": "https://github.com/SebastianV75/twoup/runs/157342849232",
+   "details_url": "https://app.coderabbit.ai/change-stack/SebastianV75/twoup/pull/4",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-12-22T03:52:42Z",
+   "completed_at": "2026-12-22T03:52:42Z",
+   "output": {
+    "title": null,
+    "summary": null
+   },
+   "check_suite": {
+    "id": 137698800634
+   },
+   "pull_requests": []
+  }
+ ]
+}
