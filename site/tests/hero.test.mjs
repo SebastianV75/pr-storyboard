@@ -103,6 +103,15 @@ describe("hero", { concurrency: 4 }, () => {
       assert.ok((await at(page)) <= taken + 0.1, "it doesn't open again");
     }));
 
+  test("a drag during the opening takes the line, and it stays there", () =>
+    visit({}, async (page) => {
+      await page.reload({ waitUntil: "load" });
+      const box = await page.locator("#hero [data-stage]").boundingBox();
+      await page.mouse.click(box.width * 0.2, box.y + 100);
+      await opened(page);
+      near(await at(page), 20);
+    }));
+
   test("the mouse takes it, and the scroll brings it back to its rest", () =>
     visit({}, async (page) => {
       await opened(page);
