@@ -11,6 +11,12 @@
    "pullRequest": {
     "state": "OPEN",
     "mergeStateStatus": "CLEAN",
+    "said": {
+     "nodes": []
+    },
+    "comments": {
+     "nodes": []
+    },
     "reviews": {
      "nodes": [
       REVIEWS

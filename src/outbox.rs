@@ -2,11 +2,11 @@
 //! and is sent once. It lives in the window's memory only: closing the window sends nothing, and
 //! nothing is sent later by opening it again.
 
-use crate::github::{Ci, Fits, Gh, Now, Pull, Review, State, Trouble};
+use crate::github::{Ci, Fits, Gh, Now, Pull, Review, State, Trouble, Warning};
 use crate::inbox::{self, Decision, Verdict};
 use crate::{App, flow};
 use rune::Waker;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -138,6 +138,8 @@ pub struct Job {
     act: Act,
     /// What the person was told before confirming.
     accepted: Vec<Doubt>,
+    /// The security warnings that were known when it was accepted with them.
+    warned: Vec<Warning>,
     /// Why the last one came back. That one may have arrived after all.
     before: Option<Failure>,
     /// Where the answer is written once GitHub has it, and what it says.
@@ -211,7 +213,7 @@ pub struct Done {
     end: Result<String, Failure>,
     /// The pull request as it was last read, and whether it is still open.
     now: Option<(Pull, State)>,
-    alarm: bool,
+    warnings: Vec<Warning>,
 }
 
 /// The window's side of [`watch`].
@@ -226,8 +228,8 @@ pub struct Outbox {
     pub orders: Vec<Order>,
     /// Why the last decision on a pull request came back, until there is another one.
     pub returned: HashMap<usize, Failure>,
-    /// Where a security warning was found right before merging. It may not be among the comments here.
-    alarms: HashSet<usize>,
+    /// Security warnings found right before sending. They may not be among the comments here.
+    warnings: HashMap<usize, Vec<Warning>>,
     pub line: Option<Line>,
     /// The pointer is on one of them: none of them is sent meanwhile.
     pub held: bool,
@@ -240,7 +242,7 @@ pub struct Outbox {
 
 impl Default for Outbox {
     fn default() -> Outbox {
-        Outbox { rules: Rules::NOW, orders: Vec::new(), returned: HashMap::new(), alarms: HashSet::new(), line: None, held: false, paused: false, left: None, next: 0 }
+        Outbox { rules: Rules::NOW, orders: Vec::new(), returned: HashMap::new(), warnings: HashMap::new(), line: None, held: false, paused: false, left: None, next: 0 }
     }
 }
 
@@ -330,12 +332,20 @@ impl App {
         if told && self.story(at).is_some() { Ok(Yes::Here) } else { Err(why.into()) }
     }
 
+    /// The security warnings on a row that are known here.
+    fn warnings(&self, at: usize) -> Vec<Warning> {
+        let notes = self.github.details.get(&at).into_iter().flat_map(|d| &d.notes).filter(|n| n.alarm);
+        let mut all: Vec<Warning> = notes.map(|n| Warning { who: n.who.clone(), at: n.at, said: n.said.clone() }).collect();
+        all.extend(self.outbox.warnings.get(&at).cloned().unwrap_or_default());
+        all
+    }
+
     /// Reasons to think twice before merging a row, all of them.
     pub fn doubts(&self, at: usize) -> Vec<Doubt> {
         let Some(g) = self.on_github(at) else { return Vec::new() };
         let d = self.github.details.get(&at);
         let mut v = doubts(g);
-        v.extend((self.outbox.alarms.contains(&at) || d.is_some_and(|d| d.notes.iter().any(|n| n.alarm))).then_some(Doubt::Alarm));
+        v.extend((!self.warnings(at).is_empty()).then_some(Doubt::Alarm));
         let read = d.is_some_and(|d| d.trouble.is_none() && (g.files == 0 || d.head.as_ref() == Some(&g.head_sha)));
         v.extend((!read).then_some(Doubt::Unread));
         v
@@ -365,7 +375,7 @@ impl App {
         };
         let dir = story.map_or_else(|| inbox::folder(&self.root, &g.repo, g.number), |s| inbox::folder(&self.root, &s.repo, s.pr));
         self.outbox.next += 1;
-        let job = Job { id: self.outbox.next, pull: g.clone(), login, act, accepted, before: self.outbox.returned.get(&at).cloned(), dir, answer };
+        let job = Job { id: self.outbox.next, pull: g.clone(), login, act, warned: if accepted.contains(&Doubt::Alarm) { self.warnings(at) } else { Vec::new() }, accepted, before: self.outbox.returned.get(&at).cloned(), dir, answer };
         self.resume(at);
         self.leave(|s| {
             // `z` is for this one now, not for something decided before it.
@@ -416,7 +426,7 @@ impl App {
                 Some(g) if !g.same(&o.job.pull) => "It's no longer in your GitHub list. Another repository has one with its number.",
                 Some(g) if g.head_sha != o.job.pull.head_sha => PUSHED,
                 Some(_) if revision != o.job.answer.revision => "The agent sent new evidence. Look at it first.",
-                Some(_) if o.job.act == Act::Merge && !o.job.accepted.contains(&Doubt::Alarm) && self.doubts(o.at).contains(&Doubt::Alarm) => "There is a security warning now. Look at it first.",
+                Some(_) if o.job.act == Act::Merge && self.warnings(o.at).iter().any(|w| !o.job.warned.iter().any(|k| k.is(w))) => "There is a new security warning. Look at it first.",
                 _ => continue,
             };
             self.outbox.fail(i, why.into());
@@ -433,8 +443,8 @@ impl App {
             let sent = d.end.is_ok();
             // An agent that left the owner out may have its evidence with another repository by now.
             let same = self.on_github(at).is_none_or(|g| g.same(&job.pull));
-            if d.alarm {
-                self.outbox.alarms.insert(at);
+            if same && !d.warnings.is_empty() {
+                self.outbox.warnings.insert(at, d.warnings);
             }
             match d.end {
                 Ok(said) => {
@@ -494,8 +504,8 @@ pub fn watch(root: &Path, gh: impl Fn() -> Option<Gh> + Send + 'static, wake: Wa
                 Some(gh) => deliver(&gh, &root, &job, &mut now),
                 None => Err(not(&job, Trouble::Missing.say() + ".")),
             };
-            let alarm = now.as_ref().is_some_and(|n| n.alarm);
-            if tell.send(Done { id: job.id, end, alarm, now: now.map(|n: Now| (n.pull, n.state)) }).is_err() {
+            let warnings = now.as_ref().and_then(|n| n.warnings.clone()).unwrap_or_default();
+            if tell.send(Done { id: job.id, end, warnings, now: now.map(|n: Now| (n.pull, n.state)) }).is_err() {
                 return;
             }
             wake();
@@ -616,8 +626,14 @@ fn refusal(job: &Job, now: &Now) -> Option<String> {
     if job.act != Act::Merge {
         return None;
     }
-    if now.alarm && !job.accepted.contains(&Doubt::Alarm) {
-        return Some("There is a security warning now. Look at it first.".into());
+    match &now.warnings {
+        Some(all) => {
+            if let Some(w) = all.iter().find(|w| !job.warned.iter().any(|k| k.is(w))) {
+                return Some(format!("There is a new security warning from {}: {}. Look at it first.", w.who, w.said.trim_end_matches('.')));
+            }
+        }
+        None if job.accepted.contains(&Doubt::Unread) => {}
+        None => return Some("Twoup could not read its latest comments. Try again in a moment.".into()),
     }
     if is.draft {
         return Some("It's a draft now.".into());

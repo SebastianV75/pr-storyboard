@@ -80,9 +80,8 @@ query($owner: String!, $name: String!, $number: Int!, $me: String!) {
     fields!(),
     "
       reviews(last: 30, author: $me) { nodes { state body commit { oid } } }
-      said: reviews(last: 100) { nodes { author { login } body } }
-      comments(last: 100) { nodes { author { login } body } }
-      reviewThreads(last: 50) { nodes { comments(last: 20) { nodes { author { login } body } } } }
+      said: reviews(last: 100) { nodes { author { login } body submittedAt comments(last: 100) { nodes { author { login } body createdAt } } } }
+      comments(last: 100) { nodes { author { login } body createdAt } }
     }
   }
 }"
@@ -278,7 +277,7 @@ pub struct Note {
     pub place: String,
     /// A warning about security. Those are never left behind a tab.
     pub alarm: bool,
-    at: u64,
+    pub at: u64,
 }
 
 /// What only the open PR needs.
@@ -320,8 +319,23 @@ pub struct Now {
     pub method: &'static str,
     /// Your last review that says something, by its state, its words and its commit.
     pub review: Option<(String, String, String)>,
-    /// Somebody warns about security in the latest comments.
-    pub alarm: bool,
+    /// The security warnings among the latest comments. Nothing if not all of those could be read.
+    pub warnings: Option<Vec<Warning>>,
+}
+
+/// Who warned about security, when, and in which words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Warning {
+    pub who: String,
+    pub at: u64,
+    pub said: String,
+}
+
+impl Warning {
+    /// Whether it is this one. A [`Note`] may say more: that it came with an approval.
+    pub fn is(&self, o: &Warning) -> bool {
+        (&self.who, self.at) == (&o.who, o.at) && (self.said.ends_with(&o.said) || o.said.ends_with(&self.said))
+    }
 }
 
 /// An answer to one request.
@@ -576,14 +590,8 @@ fn one(body: &str) -> Result<Now, Trouble> {
     let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
     let said = |r: &&Value| r["state"] != "PENDING" && (r["state"] != "COMMENTED" || !text(&r["body"]).is_empty());
     let last = p["reviews"]["nodes"].as_array().and_then(|r| r.iter().rev().find(said));
-    let list = |v: &Value| v["nodes"].as_array().cloned().unwrap_or_default();
-    let threads = list(&p["reviewThreads"]).iter().flat_map(|t| list(&t["comments"])).collect();
-    let alarm = [list(&p["said"]), list(&p["comments"]), threads].iter().flatten().any(|n| {
-        let who = n["author"]["login"].as_str().unwrap_or("ghost");
-        alarm(who.trim_end_matches("[bot]"), &first_line(n["body"].as_str().unwrap_or_default()))
-    });
     Ok(Now {
-        alarm,
+        warnings: warnings(p),
         login: login.into(),
         pull,
         state,
@@ -591,6 +599,24 @@ fn one(body: &str) -> Result<Now, Trouble> {
         method,
         review: last.map(|r| (text(&r["state"]), text(&r["body"]), text(&r["commit"]["oid"]))),
     })
+}
+
+fn warnings(p: &Value) -> Option<Vec<Warning>> {
+    let reviews = p["said"]["nodes"].as_array()?;
+    let mut all: Vec<&Value> = p["comments"]["nodes"].as_array()?.iter().chain(reviews).collect();
+    for r in reviews {
+        all.extend(r["comments"]["nodes"].as_array()?);
+    }
+    let mut found = Vec::new();
+    for n in all {
+        let who = n["author"]["login"].as_str().unwrap_or("ghost").trim_end_matches("[bot]");
+        let said = first_line(n["body"].as_str()?);
+        if alarm(who, &said) {
+            let at = n["submittedAt"].as_str().or(n["createdAt"].as_str()).and_then(seconds).unwrap_or(0);
+            found.push(Warning { who: who.into(), at, said });
+        }
+    }
+    Some(found)
 }
 
 fn pull(v: &Value, login: &str) -> Option<Pull> {

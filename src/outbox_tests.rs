@@ -553,27 +553,45 @@ fn every_state_passes_the_audit_and_fits() {
 
 #[test]
 fn a_warning_posted_during_the_wait_stops_the_merge() {
-    for said in [
-        r#""comments": {"nodes": [{"author": {"login": "octocat"}, "body": "Security: it logs the token"}]},"#,
-        r#""said": {"nodes": [{"author": {"login": "octocat"}, "body": "Security: it logs the token"}]},"#,
-        r#""reviewThreads": {"nodes": [{"comments": {"nodes": [{"author": null, "body": "CVE-2026-1"}]}}]},"#,
+    let warns = |said: &str, at: u32| format!(r#"{{"author": {{"login": "octocat"}}, "body": "{said}", "createdAt": "2026-12-22T05:00:{at:02}Z", "comments": {{"nodes": []}}}}"#);
+    let (said, comments) = ("\"said\": {\n     \"nodes\": []", "\"comments\": {\n     \"nodes\": []");
+    let first = warns("Security: it logs the token", 1);
+    for (was, is) in [
+        (comments, format!("\"comments\": {{\"nodes\": [{first}]")),
+        (said, format!("\"said\": {{\"nodes\": [{first}]")),
+        (said, format!(r#""said": {{"nodes": [{{"author": null, "body": "", "comments": {{"nodes": [{first}]}}}}]"#)),
     ] {
         let f = Fake::new("o-warning");
         let mut rt = open(&f, 4);
         let at = rt.state.sel;
+        let again = |rt: &mut Rt| {
+            rt.update(move |s, _| s.open(at));
+            settled(rt);
+            press(rt, "m");
+            assert!(rt.state.confirming && rt.state.doubts.contains(&Doubt::Alarm));
+            press(rt, "m");
+        };
         press(&mut rt, "m");
-        there(&f, 4, r#""state": "OPEN","#, &format!(r#""state": "OPEN", {said}"#));
+        there(&f, 4, was, &is);
         send_all(&mut rt);
-        assert!(sent(&f).is_empty() && why(&rt, at).contains("security warning"), "{said}");
-        // Knowing it, it can be merged.
-        rt.update(move |s, _| s.open(at));
-        settled(&mut rt);
-        press(&mut rt, "m");
-        assert!(rt.state.confirming && rt.state.doubts.contains(&Doubt::Alarm));
-        press(&mut rt, "m");
+        assert!(sent(&f).is_empty() && why(&rt, at).contains("from octocat: Security: it logs the token"), "{is}");
+        // Knowing that one is not knowing the next.
+        again(&mut rt);
+        there(&f, 4, &first, &format!("{first}, {}", warns("Security: it logs the token", 2)));
+        send_all(&mut rt);
+        assert!(sent(&f).is_empty() && why(&rt, at).contains("new security warning"), "{is}");
+        again(&mut rt);
         send_all(&mut rt);
         assert_eq!(sent(&f).len(), 1);
     }
+    // Not knowing whether there is one is not the same as there being none.
+    let f = Fake::new("o-warning-unread");
+    let mut rt = open(&f, 4);
+    let at = rt.state.sel;
+    press(&mut rt, "m");
+    there(&f, 4, comments, "\"comments\": {\"nodes\": null");
+    send_all(&mut rt);
+    assert!(sent(&f).is_empty() && why(&rt, at).contains("could not read its latest comments"));
 }
 
 #[test]
