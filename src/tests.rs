@@ -371,3 +371,157 @@ fn wrong_input_is_refused_with_a_reason() {
     }
     assert!(inbox::load_all(&dir.0).is_empty());
 }
+
+fn key(rt: &mut Rt, k: Key) {
+    rt.key(KeyEvent::from(k));
+    settle(rt);
+}
+
+/// The key of the element with the focus, as a screen reader is told.
+fn focused(rt: &Rt) -> String {
+    fn find(v: &serde_json::Value) -> Option<String> {
+        if v["states"].as_array().is_some_and(|s| s.iter().any(|s| s == "focused")) {
+            return Some(v["key"].as_str().unwrap_or_default().to_owned());
+        }
+        v["children"].as_array()?.iter().find_map(find)
+    }
+    find(&serde_json::from_str(&rt.accessibility_json().to_string()).unwrap()).unwrap_or_default()
+}
+
+/// Tab until `want` has the focus.
+fn tab_to(rt: &mut Rt, want: &str) {
+    let mut seen = Vec::new();
+    for _ in 0..60 {
+        key(rt, Key::Tab);
+        let at = focused(rt);
+        if at == want {
+            return;
+        }
+        seen.push(at);
+    }
+    panic!("Tab never reached {want}: {seen:?}");
+}
+
+#[test]
+fn return_presses_what_has_the_focus() {
+    let mut rt = start();
+    tab_to(&mut rt, "request");
+    key(&mut rt, Key::Enter);
+    assert!(rt.state.composing);
+    // One Escape is enough, even from the note, and it goes back where it came from.
+    key(&mut rt, Key::Escape);
+    assert!(!rt.state.composing);
+    assert_eq!(focused(&rt), "request");
+}
+
+#[test]
+fn a_second_return_does_not_merge_over_the_findings() {
+    let mut rt = start();
+    tab_to(&mut rt, "merge");
+    key(&mut rt, Key::Enter);
+    assert!(rt.state.confirming);
+    key(&mut rt, Key::Enter);
+    assert!(!rt.state.confirming);
+    assert_eq!(rt.state.count(None), PRS.len());
+}
+
+#[test]
+fn the_list_and_the_findings_are_one_stop_each_with_arrows_inside() {
+    let mut rt = start();
+    tab_to(&mut rt, "pr-482");
+    key(&mut rt, Key::Down);
+    let second = id(&rt);
+    assert_ne!(second, 482);
+    assert_eq!(focused(&rt), format!("pr-{second}"));
+    key(&mut rt, Key::Up);
+    tab_to(&mut rt, "finding-0");
+    key(&mut rt, Key::Down);
+    assert_eq!((rt.state.focus, focused(&rt).as_str()), (1, "finding-1"));
+}
+
+#[test]
+fn the_divider_moves_with_the_arrows() {
+    let mut rt = start();
+    tab_to(&mut rt, "compare");
+    let at = rt.state.split;
+    key(&mut rt, Key::Left);
+    assert!((at - rt.state.split - 0.05).abs() < 0.001, "{} {}", at, rt.state.split);
+    key(&mut rt, Key::Home);
+    assert_eq!(rt.state.split, 0.0);
+}
+
+#[test]
+fn picking_a_view_closes_the_sidebar_that_covers_the_page() {
+    let mut rt = start_at((960.0, 600.0));
+    press(&mut rt, "[");
+    click(&mut rt, "nav-Ready to merge");
+    assert!(rt.presented("nav-all").is_none());
+    assert!(rt.state.filter == Filter::Only(Status::Ready));
+}
+
+#[test]
+fn a_new_pr_moves_into_the_list_unless_motion_is_reduced() {
+    for reduced in [false, true] {
+        let dir = Dir::new(if reduced { "still" } else { "moves" });
+        let (tx, rx) = channel();
+        let mut rt = start();
+        rt.set_system_reduced_motion(reduced);
+        rt.state.root = dir.0.clone();
+        rt.state.arrivals = Some(rx);
+        rt.poll = Some(poll);
+        tx.send(inbox::load_all(&dir.0)).unwrap();
+        settle(&mut rt);
+        let was = rect(&rt, "pr-482")[1];
+        dir.add(&["--metric", "Load,900,300,ms"]).unwrap();
+        tx.send(inbox::load_all(&dir.0)).unwrap();
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+        }
+        let mid = rect(&rt, "pr-482")[1];
+        settle(&mut rt);
+        let end = rect(&rt, "pr-482")[1];
+        assert!(end > was);
+        assert_eq!(mid < end - 1.0, !reduced, "{was} {mid} {end}");
+    }
+}
+
+#[test]
+fn a_new_pr_does_not_move_a_list_scrolled_down() {
+    let dir = Dir::new("below");
+    let (tx, rx) = channel();
+    let mut rt = start_at((960.0, 400.0));
+    rt.state.root = dir.0.clone();
+    rt.state.arrivals = Some(rx);
+    rt.poll = Some(poll);
+    tx.send(inbox::load_all(&dir.0)).unwrap();
+    settle(&mut rt);
+    let last = format!("pr-{}", PRS.iter().find(|p| p.title.starts_with("Upgrade")).unwrap().id);
+    rt.update(|_, tx| tx.scroll_to_bottom("list"));
+    settle(&mut rt);
+    let was = rect(&rt, &last)[1];
+    assert!(!rt.state.list_top.get());
+    dir.add(&["--metric", "Load,900,300,ms"]).unwrap();
+    tx.send(inbox::load_all(&dir.0)).unwrap();
+    for _ in 0..40 {
+        rt.frame(1.0 / 60.0);
+        assert!((rect(&rt, &last)[1] - was).abs() < 1.0, "{was} {:?}", rect(&rt, &last));
+    }
+}
+
+#[test]
+fn every_text_can_be_read_in_both_themes() {
+    let light = |c: rune::Color| 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+    let ratio = |a, b| {
+        let (a, b) = (light(a), light(b));
+        (f32::max(a, b) + 0.05) / (f32::min(a, b) + 0.05)
+    };
+    for t in [theme::theme(true), theme::theme(false)] {
+        for under in [t.ground, t.panel, t.raised, t.popover, t.hover, t.active] {
+            for (name, c, least) in [("text", t.text, 4.5), ("text_2", t.text_2, 4.5), ("text_3", t.text_3, 4.5), ("red", t.red, 4.5), ("green", t.green, 4.5), ("ring", t.ring, 3.0)] {
+                let r = ratio(c, under);
+                assert!(r >= least, "dark {}: {name} is {r:.2} on {under:?}", t.dark);
+            }
+        }
+        assert!(ratio(t.on_button, t.button) >= 4.5);
+    }
+}
