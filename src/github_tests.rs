@@ -533,7 +533,7 @@ fn evidence_joins_the_pr_it_is_about_whichever_comes_first() {
         s.open(at);
         s.merge();
         assert_eq!(s.status[at], Status::Ready);
-        assert_eq!(s.undo.as_ref().unwrap().2, "Approved #4 here, not on GitHub");
+        assert_eq!(s.undo.as_ref().unwrap().said, "Approved #4 here, not on GitHub");
         s.undo();
         assert_eq!(s.status[at], Status::New);
 
@@ -791,7 +791,7 @@ fn a_fix_is_asked_for_here_and_a_push_answers_it() {
     rt.key(send);
     settled(&mut rt);
     assert_eq!((rt.state.status[at], rt.state.group(at)), (Status::Agent, Some(Group::Waiting)));
-    assert!(rt.state.sel != at && rt.state.undo.as_ref().unwrap().2.ends_with("not on GitHub"));
+    assert!(rt.state.sel != at && rt.state.undo.as_ref().unwrap().said.ends_with("not on GitHub"));
     let said = "changes\nResolve the conflicts with the base branch. Fix the failing checks: lint.";
     for repo in ["twoup", "SebastianV75/twoup"] {
         assert_eq!(reply(repo).unwrap(), (0, said.into()));
@@ -887,6 +887,12 @@ fn a_warning_about_security_is_never_behind_a_tab() {
         ("snyk-bot", "No issues found", false),
         ("coderabbitai", "No security problems found", false),
         ("octocat", "Looks good", false),
+        ("snyk-bot", "Found 10 vulnerabilities", true),
+        ("octocat", "20 security issues found", true),
+        ("octocat", "0 vulnerabilities, 0 security issues", false),
+        ("snyk-bot", "No new security vulnerabilities", false),
+        ("snyk-bot", "No issues with style, but a critical CVE-2026-1 here", true),
+        ("octocat", "No security review yet. This leaks a token: CVE-2026-1", true),
     ] {
         assert_eq!(alarm(who, line), yes, "{who}: {line}");
     }
@@ -901,4 +907,108 @@ fn a_warning_about_security_is_never_behind_a_tab() {
     assert!(words(&mut rt).contains("Nice"));
     let found = rt.a11y_audit_with(&rune::A11yAuditOptions::default().enable(rune::A11yAuditRule::DanglingControls));
     assert!(found.is_empty(), "{:?}", found.iter().map(|i| (&i.rule, &i.key, &i.detail)).collect::<Vec<_>>());
+}
+
+/// Your PR 4, with evidence from an agent that was approved.
+fn approved_here(fake: &Fake) -> (App, Inbox, usize) {
+    crate::cli::add(&["--repo", "twoup", "--pr", "4", "--title", "T", "--ask", "A", "--agent", "G", "--metric", "Load,2,1,ms"].map(String::from), &fake.0).unwrap();
+    let mut s = fake.app();
+    let i = fake.inbox();
+    s.receive(inbox::load_all(&fake.0));
+    s.hear(News::Inbox(i.clone()));
+    let at = row(&s, 4);
+    s.open(at);
+    s.merge();
+    s.open(at);
+    assert_eq!(s.status[at], Status::Ready);
+    (s, i, at)
+}
+
+#[test]
+fn undo_gives_back_the_answer_there_was() {
+    let fake = Fake::new("was");
+    let (mut s, mut i, at) = approved_here(&fake);
+    let reply = || crate::cli::reply(&["--repo", "twoup", "--pr", "4"].map(String::from), &fake.0).unwrap().1;
+    s.start_request();
+    s.note = rune::TextEdit::new("Again".to_owned());
+    s.send();
+    assert_eq!(reply(), "changes\nAgain");
+    s.undo();
+    assert_eq!((reply().as_str(), s.status[at], s.asked[at].len()), ("approved", Status::Ready, 0));
+
+    // A push ends what was put off, and there is nothing left to undo.
+    s.postpone();
+    assert!(s.undo.is_some());
+    (i.pulls[0].head_sha, i.pulls[0].ci) = ("abc1".into(), Ci::Running);
+    s.hear(News::Inbox(i));
+    assert!(s.undo.is_none() && s.later.is_empty());
+    s.undo();
+    assert_eq!((reply().as_str(), s.status[at]), ("approved", Status::Decision));
+}
+
+#[test]
+fn undo_never_brings_back_one_that_was_closed() {
+    for put_off in [false, true] {
+        let fake = Fake::new(if put_off { "closed-later" } else { "closed" });
+        let (mut s, mut i) = with(&fake, 4, |p| p.fits = Fits::Conflicts);
+        let at = s.sel;
+        if put_off {
+            s.postpone();
+        } else {
+            s.start_request();
+            s.send();
+        }
+        assert!(s.undo.is_some());
+        i.pulls.retain(|p| p.number != 4);
+        s.hear(News::Inbox(i));
+        s.undo();
+        assert!(s.undo.is_none() && s.status[at] == Status::Merged && !s.visible().contains(&at) && s.listed());
+    }
+}
+
+#[test]
+fn a_request_can_be_waited_for_and_ends_with_a_push() {
+    let fake = Fake::new("ends");
+    let (mut s, mut i) = with(&fake, 4, |p| p.fits = Fits::Conflicts);
+    let list = |i: &Inbox| {
+        std::fs::create_dir_all(fake.0.join("github")).unwrap();
+        inbox::keep(&fake.0.join("github"), "inbox.json", i).unwrap();
+    };
+    let reply = |pr: &str| crate::cli::reply(&["--repo", "twoup", "--pr", pr].map(String::from), &fake.0);
+    list(&i);
+    assert_eq!(reply("4").unwrap().0, 2, "nobody asked yet");
+    assert!(reply("999").is_err());
+    let at = s.sel;
+    s.start_request();
+    s.note = rune::TextEdit::new("My words".to_owned());
+    s.send();
+    assert_eq!(reply("4").unwrap().1, "changes\nMy words");
+    s.open(at);
+    s.decide_again();
+    s.start_request();
+    assert_eq!(s.note.text.to_string(), "My words");
+    s.send();
+    i.pulls[0].head_sha = "abc1".into();
+    list(&i);
+    assert_eq!(reply("4").unwrap(), (2, "waiting".into()));
+    i.pulls.retain(|p| p.number != 4);
+    list(&i);
+    assert!(reply("4").unwrap().0 == 2);
+}
+
+#[test]
+fn two_windows_keep_what_each_other_saw() {
+    let fake = Fake::new("two");
+    let window = || {
+        let (mut s, _) = with(&fake, 4, |_| ());
+        s.prefs = Some(fake.0.clone());
+        s
+    };
+    let (mut a, mut b) = (window(), window());
+    a.postpone();
+    let other = row(&b, 7);
+    b.open(other);
+    b.postpone();
+    let kept = inbox::seen(&fake.0);
+    assert_eq!(kept.values().filter(|s| s.later.is_some()).count(), 2);
 }

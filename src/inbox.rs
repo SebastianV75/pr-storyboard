@@ -169,8 +169,14 @@ pub fn seen(root: &Path) -> HashMap<String, Seen> {
     read(&root.join("seen.json")).unwrap_or_default()
 }
 
+/// Writes down what `key` was like. Another window may have written the others since they were read.
 /// Forgets what nobody has looked at in two months.
-pub fn keep_seen(root: &Path, seen: &mut HashMap<String, Seen>) -> io::Result<()> {
+pub fn keep_seen(root: &Path, key: &str, seen: &mut HashMap<String, Seen>) -> io::Result<()> {
+    for (k, there) in self::seen(root) {
+        if k != key {
+            seen.insert(k, there);
+        }
+    }
     let old = now().saturating_sub(60 * 86_400);
     seen.retain(|_, s| s.at >= old);
     fs::create_dir_all(root)?;

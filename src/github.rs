@@ -716,9 +716,24 @@ fn alarm(who: &str, line: &str) -> bool {
     const BOTS: &[&str] = &["github-advanced-security", "gitguardian", "snyk-bot", "socket-security", "semgrep-app", "semgrep-code"];
     const WORDS: &[&str] = &["security", "vulnerab", "cve-", "leaked secret", "exposed secret"];
     const FINE: &[&str] = &["no security", "no new security", "no vulnerab", "no known vulnerab", "0 vulnerab", "0 security", "no new alerts", "no secrets", "no issues"];
-    let line = line.to_lowercase();
     let who = who.to_lowercase();
-    !line.is_empty() && !FINE.iter().any(|w| line.contains(w)) && (BOTS.iter().any(|b| who.starts_with(b)) || WORDS.iter().any(|w| line.contains(w)))
+    let mut rest = line.to_lowercase();
+    let mut fine = false;
+    // Only the part of the sentence that says all is well is left out: "No issues here, but CVE-1" isn't fine.
+    for w in FINE {
+        let mut from = 0;
+        while let Some(at) = rest[from..].find(w).map(|i| i + from) {
+            // The 0 of "10 vulnerabilities" is not a 0.
+            if rest[..at].ends_with(|c: char| c.is_alphanumeric() || ".,".contains(c)) {
+                from = at + w.len();
+                continue;
+            }
+            let end = [", ", ". ", "; ", ": ", "! ", " but ", " except ", " however "].iter().filter_map(|e| rest[at..].find(e)).min().map_or(rest.len(), |i| at + i);
+            rest.replace_range(at..end, "");
+            (fine, from) = (true, at);
+        }
+    }
+    !rest.is_empty() && !fine && BOTS.iter().any(|b| who.starts_with(b)) || WORDS.iter().any(|w| rest.contains(w))
 }
 
 /// The first line with words in it. Bots start with comments nobody sees and with callouts and boxes to tick.
@@ -815,6 +830,17 @@ pub fn kept(root: &Path, n: usize) -> Vec<News> {
     let Some(i) = read::<Inbox>(&dir.join("inbox.json")) else { return Vec::new() };
     let pull = i.pulls.get(n).and_then(|p| Some(News::Pull { pull: Box::new(p.clone()), detail: Some(Kept::load(&dir, p)?.detail()), trouble: None }));
     [News::Inbox(i)].into_iter().chain(pull).collect()
+}
+
+/// What the list said last about a pull request: the commit it is at, or nothing if it isn't there.
+/// An error if it can't be told, because there is no list or it isn't whole.
+pub fn head(root: &Path, repo: &str, number: u32) -> Result<Option<String>, ()> {
+    let i: Inbox = read(&root.join("github/inbox.json")).ok_or(())?;
+    match i.pulls.into_iter().find(|p| p.named(repo, number)) {
+        Some(p) => Ok(Some(p.head_sha)),
+        None if i.more == 0 && i.refused.is_none() => Ok(None),
+        None => Err(()),
+    }
 }
 
 const NEVER: Duration = Duration::from_secs(86_400);

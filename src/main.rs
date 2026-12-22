@@ -24,7 +24,7 @@ use rune_kit::Kit;
 use rune_kit::diff::{Annotation, DiffMode, DiffState, FileDiff, LineRef, Side};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
@@ -90,6 +90,17 @@ pub struct Details {
     pub checked: String,
     pub notes: Vec<github::Note>,
     pub trouble: Option<Trouble>,
+}
+
+/// What the last answer or postponement was, to take it back.
+pub struct Undo {
+    at: usize,
+    /// Only for the samples: the rest is known from what is on disk and on GitHub.
+    status: Status,
+    pub said: String,
+    /// The answer it replaced.
+    was: Option<Decision>,
+    later: bool,
 }
 
 pub struct App {
@@ -167,7 +178,7 @@ pub struct App {
     drafts: HashMap<usize, (Vec<bool>, String)>,
     /// Merge was pressed on a PR that still has findings.
     pub confirming: bool,
-    pub undo: Option<(usize, Status, String)>,
+    pub undo: Option<Undo>,
     /// The notice that offers it is up. `z` works after it goes.
     pub notice: bool,
     /// When the notice goes. Unset until `poll` sees it.
@@ -433,9 +444,12 @@ impl App {
                 self.stories[i].revision = 0;
                 match self.on_github(at) {
                     Some(g) => self.place(at, Some(g)),
-                    None => self.status[at] = Status::Merged,
+                    None => {
+                        self.status[at] = Status::Merged;
+                        self.later.remove(&at);
+                    }
                 }
-                self.undo.take_if(|u| u.0 == at);
+                self.undo.take_if(|u| u.at == at);
                 changed = true;
             }
         }
@@ -469,7 +483,7 @@ impl App {
                 self.status[at] = status;
                 self.asked[at] = asked;
                 self.put_off(at);
-                self.undo.take_if(|u| u.0 == at);
+                self.undo.take_if(|u| u.at == at);
                 if self.sel != at {
                     self.arrived.insert(at);
                 }
@@ -591,9 +605,9 @@ impl App {
         if self.known.get(&key).is_some_and(|was| (&was.facts, was.revision, was.later) == (&now.facts, now.revision, now.later) && now.at < was.at + 86_400) {
             return Ok(());
         }
-        self.known.insert(key, now);
+        self.known.insert(key.clone(), now);
         match &self.prefs {
-            Some(root) => inbox::keep_seen(root, &mut self.known),
+            Some(root) => inbox::keep_seen(root, &key, &mut self.known),
             None => Ok(()),
         }
     }
@@ -628,7 +642,7 @@ impl App {
         if self.later.remove(&at).is_some() {
             let _ = self.mark(at);
             // Taking it back is the undo.
-            self.undo.take_if(|u| u.0 == at);
+            self.undo.take_if(|u| u.at == at);
         }
     }
 
@@ -638,8 +652,11 @@ impl App {
         if self.status[at] != Status::Agent || self.snapshot(at).is_none() || !self.record(at, None) {
             return;
         }
-        self.undo.take_if(|u| u.0 == at);
+        self.undo.take_if(|u| u.at == at);
+        let draft = self.drafts.remove(&at);
         self.place(at, self.on_github(at));
+        // It is still there to start from.
+        self.drafts.extend(draft.map(|d| (at, d)));
     }
 
     /// The row on GitHub an agent's story belongs to. Nothing if two could be meant.
@@ -659,6 +676,8 @@ impl App {
             (None, None) => {
                 self.status[at] = Status::Merged;
                 self.github.closed.insert(at);
+                self.later.remove(&at);
+                self.undo.take_if(|u| u.at == at);
                 return;
             }
         };
@@ -674,6 +693,10 @@ impl App {
         self.prs[at] = Box::leak(Box::new(pr));
         self.github.closed.remove(&at);
         self.put_off(at);
+        if was.1 != g.map(|g| &g.head_sha) {
+            // What could be taken back was about something else.
+            self.undo.take_if(|u| u.at == at);
+        }
         if self.repo == Some(was.0) && was.0 != self.prs[at].repo && !self.prs.iter().any(|p| p.repo == was.0) {
             // The same repository, now by its whole name.
             self.repo = Some(self.prs[at].repo);
@@ -760,7 +783,7 @@ impl App {
         for (i, p) in PRS.iter().enumerate() {
             self.status[i] = if on { sample_status(p) } else { Status::Merged };
         }
-        self.undo.take_if(|u| u.0 < PRS.len());
+        self.undo.take_if(|u| u.at < PRS.len());
     }
 
     /// Takes in what came from GitHub. Returns whether anything on screen changed.
@@ -859,7 +882,11 @@ impl App {
             (None, None) => return true,
         };
         let d = answer.map(|(verdict, requests)| Decision { revision, verdict, requests, head: g.map(|g| g.head_sha.clone()), repo });
-        let done = inbox::answer(&dir, d.as_ref());
+        self.write(&dir, d)
+    }
+
+    fn write(&mut self, dir: &Path, d: Option<Decision>) -> bool {
+        let done = inbox::answer(dir, d.as_ref());
         self.problem = done.as_ref().err().map(|e| format!("Your answer was not saved: {e}"));
         done.is_ok()
     }
@@ -1084,7 +1111,7 @@ impl App {
     fn leave_with(&mut self, to: Status, later: Option<u64>, said: String) {
         let decide = |s: &App| -> Vec<usize> { s.visible().into_iter().filter(|&i| s.group(i) == Some(Group::Decide)).collect() };
         let at = decide(self).iter().position(|&i| i == self.sel).unwrap_or(0);
-        self.undo = Some((self.sel, self.status[self.sel], said));
+        self.undo = Some(Undo { at: self.sel, status: self.status[self.sel], said, was: None, later: later.is_some() });
         (self.notice, self.notice_due, self.held) = (true, None, false);
         self.status[self.sel] = to;
         if let Some(until) = later {
@@ -1116,6 +1143,7 @@ impl App {
         if !self.listed() || !matches!(self.status[self.sel], Status::New | Status::Decision | Status::Ready) || self.refuse() {
             return;
         }
+        let was = self.answer_to(self.sel);
         if self.status[self.sel] == Status::Decision && !self.confirming {
             self.confirming = true;
             self.put_away();
@@ -1127,6 +1155,7 @@ impl App {
             let g = self.on_github(self.sel);
             let only = if g.is_some() { " here, not on GitHub" } else { "" };
             self.leave_with(approved(g), None, format!("{did} #{}{only}", self.pr().id));
+            self.undo.iter_mut().for_each(|u| u.was = was.clone());
         }
     }
 
@@ -1171,6 +1200,7 @@ impl App {
         if !note.is_empty() {
             said.push(note);
         }
+        let was = self.answer_to(self.sel);
         if !self.record(self.sel, Some((Verdict::Changes, said.clone()))) {
             return;
         }
@@ -1179,25 +1209,42 @@ impl App {
         let to = if pr.added.is_some() { "Ready for" } else { "Sent to" };
         let only = if self.on_github(self.sel).is_some() { ", not on GitHub" } else { "" };
         self.leave_with(Status::Agent, None, format!("{to} {}{only}", self.worker(self.sel)));
+        self.undo.iter_mut().for_each(|u| u.was = was.clone());
     }
 
     pub fn undo(&mut self) {
-        if let Some((i, st, said)) = self.undo.take() {
-            if self.later.contains_key(&i) {
-                self.resume(i);
-                self.come_back(i);
-                return;
-            }
-            if !self.record(i, None) {
-                self.undo = Some((i, st, said));
-                return;
-            }
-            if self.status[i] == Status::Agent {
-                self.asked[i].clear();
-            }
-            self.status[i] = st;
+        let Some(u) = self.undo.take() else { return };
+        let i = u.at;
+        if u.later {
+            self.resume(i);
             self.come_back(i);
+            return;
         }
+        // An answer given before this one counts again.
+        let kept = match (&u.was, self.home(i)) {
+            (Some(was), Some(dir)) => self.write(&dir, Some(was.clone())),
+            _ => self.record(i, None),
+        };
+        if !kept {
+            self.undo = Some(u);
+            return;
+        }
+        // GitHub may say something else by now than when it was answered.
+        self.status[i] = if self.snapshot(i).is_some() { standing(self.story(i).is_some(), u.was.as_ref(), self.on_github(i)) } else { u.status };
+        self.asked[i] = u.was.map(|d| d.requests).unwrap_or_default();
+        self.come_back(i);
+    }
+
+    /// Where the answer to a PR is kept. Samples have nowhere.
+    fn home(&self, at: usize) -> Option<PathBuf> {
+        match (self.story(at), self.on_github(at)) {
+            (Some(s), _) => Some(inbox::folder(&self.root, &s.repo, s.pr)),
+            (None, g) => g.map(|g| inbox::folder(&self.root, &g.repo, g.number)),
+        }
+    }
+
+    fn answer_to(&self, at: usize) -> Option<Decision> {
+        self.answered(self.story(at), self.on_github(at))
     }
 
     /// Opens a PR that is in the list again.
@@ -1467,6 +1514,8 @@ fn refresh_ages(s: &mut App, tx: &mut Tx) -> bool {
     }
     let first = s.age_due == 0;
     s.later.retain(|_, until| *until > now);
+    let later = &s.later;
+    s.undo.take_if(|u| u.later && !later.contains_key(&u.at));
     let stories = s.stories.iter().filter(|p| p.revision > 0).map(|p| p.added);
     let open = (0..s.prs.len()).filter(|&at| s.status[at] != Status::Merged).filter_map(|at| s.on_github(at)).map(|g| g.opened);
     let next = stories.chain(open).map(|added| data::next_age(now.saturating_sub(added)));

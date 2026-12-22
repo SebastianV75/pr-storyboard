@@ -1,5 +1,6 @@
 //! What agents run: `add` puts a PR in the inbox with its captures, `reply` reads the answer.
 
+use crate::github;
 use crate::inbox::{self, Number, Region, Shot, Story, Verdict};
 use crate::shoot;
 use std::fs;
@@ -53,7 +54,8 @@ When you open or update a pull request that changes what people see, or that cha
 4. Read the answer with: twoup reply --repo REPO --pr NUMBER --wait 600
    \"approved\" records the person's opinion; it does not merge anything. After \"changes\", make them and
    run add again, which sends a new revision. While it says \"waiting\", nobody has decided.
-   This also works for a pull request on GitHub you sent nothing for: push the fix to answer it.";
+   This also works for a pull request on GitHub you sent nothing for: the request lasts until you
+   push new commits.";
 
 /// Runs a command if the arguments name one. `None` means the window should open.
 pub fn run(args: &[String]) -> Option<i32> {
@@ -229,7 +231,14 @@ pub fn reply(args: &[String], root: &Path) -> Result<(i32, String), String> {
         // A person can also ask for a fix on a pull request nobody sent evidence for.
         let d = match Story::load(root, repo, pr) {
             Some(s) => s.decision(root),
-            None => Some(inbox::asked(root, repo, pr).ok_or_else(|| format!("{repo} #{pr} is not in the inbox"))?),
+            None => {
+                let (asked, now) = (inbox::asked(root, repo, pr), github::head(root, repo, pr));
+                if asked.is_none() && !matches!(now, Ok(Some(_))) {
+                    return Err(format!("{repo} #{pr} is not in the inbox"));
+                }
+                // A push answers a request, and one that is closed asks for nothing.
+                asked.filter(|d| now.as_ref().map_or(true, |head| *head == d.head))
+            }
         };
         if let Some(d) = d {
             return Ok((

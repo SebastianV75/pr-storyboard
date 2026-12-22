@@ -134,7 +134,7 @@ Install [GitHub CLI](https://cli.github.com) and sign in once with `gh auth logi
 - **To decide.** PRs you can act on now. Each one opens with a sentence of facts, such as "Checks fail: lint. Has conflicts. No captures.", and one main button. Code, checks and comments open when you ask for them; failing checks and security warnings are always in sight.
 - **Waiting.** Drafts, PRs whose checks are running, the ones your agent is working on and the ones you postponed. It is folded; `w` opens it.
 - **Ask for a fix.** For your own PR with conflicts, failing checks or requested changes, the request is already written. It stays on this machine, where your agent reads it with `twoup reply`, and the PR waits until there are new commits.
-- **What changed.** A PR you already looked at says what is new since then. One you are reading never moves away.
+- **What changed.** A PR you already looked at says what is new since then. One you are reading stays open while others come and go; it only leaves if it is closed on GitHub.
 - **Postpone.** `h` puts a PR off for a day, or until it has new commits. Press it again on that PR, under Waiting, to bring it back.
 - **Evidence.** What an agent sends with `twoup add` joins the PR with the same repository and number. `--repo` takes `owner/name`, or just `name` if only one listed repository is called that: when two are, it joins neither.
 - **Offline.** What was read last is kept in the `github` folder of the inbox, readable only by you, so the window opens with it. It includes code from private repositories. Delete the folder to remove it.

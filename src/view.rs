@@ -776,7 +776,7 @@ fn detail(s: &App, t: &Theme, k: &Kit, w: f32, inner: f32) -> El {
 }
 
 fn toast(s: &App, t: &Theme, right: f32, room: f32) -> Option<El> {
-    let said = s.problem.as_ref().or(s.news.as_ref()).or(s.undo.as_ref().filter(|_| s.notice).map(|u| &u.2))?;
+    let said = s.problem.as_ref().or(s.news.as_ref()).or(s.undo.as_ref().filter(|_| s.notice).map(|u| &u.said))?;
     let undo = (s.problem.is_none() && s.news.is_none()).then(|| button(t, "undo", "Undo", Some("Z"), false).on_press(undo));
     Some(
         row().key("toast").role("status").live_region(LiveRegion::Polite).on_hover_change(|s: &mut App, over, _| s.held = over).pin(None, None, Some(right), Some(28.0)).transition(Transition::offset(0.0, 12.0).combined(Transition::opacity())).transition_motion(motion::SETTLE, motion::SNAP_EXIT).child(
@@ -1070,7 +1070,10 @@ fn notes(s: &App, t: &Theme) -> El {
     const MOST: usize = 8;
     let all = s.github.details.get(&s.sel).map_or(&[][..], |d| &d.notes);
     let mut e = col().w_full();
-    for n in all.iter().take(MOST) {
+    // The page sends people here for the warnings it has no room for.
+    let shown: Vec<_> = all.iter().enumerate().filter(|(i, n)| *i < MOST || n.alarm).map(|(_, n)| n).collect();
+    let more = all.len() - shown.len();
+    for n in shown {
         e = e.child(
             row()
                 .w_full()
@@ -1083,7 +1086,6 @@ fn notes(s: &App, t: &Theme) -> El {
                 .children((!n.place.is_empty()).then(|| text(n.place.clone()).font(MONO.lh(19.0)).color(t.text_3).truncate().max_w(240.0))),
         );
     }
-    let more = all.len().saturating_sub(MOST);
     e.children((more > 0).then(|| text(format!("{more} more on GitHub")).font(SMALL).color(t.text_3).pt(10.0)))
 }
 
