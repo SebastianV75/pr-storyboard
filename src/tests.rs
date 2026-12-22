@@ -41,6 +41,7 @@ fn id(rt: &Rt) -> u32 {
 #[test]
 fn keys_walk_the_list_in_the_order_it_is_drawn() {
     let mut rt = start();
+    press(&mut rt, "w");
     let mut seen = vec![id(&rt)];
     for _ in 0..PRS.len() {
         press(&mut rt, "j");
@@ -186,11 +187,12 @@ fn everything_fits_the_smallest_window() {
 
 #[test]
 fn the_sidebar_toggle_always_does_something() {
-    for (size, shown) in [((1440.0, 900.0), true), ((960.0, 600.0), false)] {
+    for size in [(1440.0, 900.0), (960.0, 600.0)] {
         let mut rt = start_at(size);
-        assert_eq!(rt.presented("nav-all").is_some(), shown);
-        press(&mut rt, "[");
-        assert_eq!(rt.presented("nav-all").is_some(), !shown);
+        for shown in [true, false] {
+            press(&mut rt, "[");
+            assert_eq!(rt.presented("nav-all").is_some(), shown);
+        }
     }
 }
 
@@ -451,12 +453,12 @@ fn the_divider_moves_with_the_arrows() {
 }
 
 #[test]
-fn picking_a_view_closes_the_sidebar_that_covers_the_page() {
+fn picking_a_repository_closes_the_sidebar_that_covers_the_page() {
     let mut rt = start_at((960.0, 600.0));
     press(&mut rt, "[");
-    click(&mut rt, "nav-Ready to merge");
+    click(&mut rt, "nav-harbor-api");
     assert!(rt.presented("nav-all").is_none());
-    assert!(rt.state.filter == Filter::Only(Status::Ready));
+    assert_eq!(rt.state.repo, Some("harbor-api"));
 }
 
 #[test]
@@ -495,7 +497,7 @@ fn a_new_pr_does_not_move_a_list_scrolled_down() {
     rt.poll = Some(poll);
     tx.send(inbox::load_all(&dir.0)).unwrap();
     settle(&mut rt);
-    let last = format!("pr-{}", PRS.iter().find(|p| p.title.starts_with("Upgrade")).unwrap().id);
+    let last = format!("pr-{}", rt.state.prs[*rt.state.visible().last().unwrap()].id);
     rt.update(|_, tx| tx.scroll_to_bottom("list"));
     settle(&mut rt);
     let was = rect(&rt, &last)[1];
@@ -629,18 +631,40 @@ fn a_request_that_could_not_be_saved_says_so() {
 }
 
 #[test]
-fn an_empty_view_offers_the_inbox_and_nothing_to_decide() {
+fn an_empty_list_says_what_is_left_and_where() {
     let mut rt = start();
-    click(&mut rt, "nav-Ready to merge");
-    press(&mut rt, "m");
-    press(&mut rt, "m");
-    assert!(rt.presented("merge").is_none() && rt.presented("show-all").is_some());
-    for k in ["m", "r", "n"] {
+    let n = rt.state.count(Some(Group::Decide));
+    rt.update(|s, _| {
+        for (i, p) in PRS.iter().enumerate() {
+            if p.repo == "harbor-web" {
+                s.status[i] = Status::Merged;
+            }
+        }
+        s.repo = Some("harbor-web");
+        s.settle_selection();
+    });
+    settle(&mut rt);
+    let left = rt.state.count_in(Some(Group::Decide), None);
+    assert!(left > 0 && left < n);
+    assert!(words(&mut rt).contains("Nothing to decide in harbor-web"));
+    for k in ["m", "r", "n", "1", "h"] {
         press(&mut rt, k);
     }
-    assert!(!rt.state.composing && rt.state.count(None) == PRS.len() - 2);
+    assert!(!rt.state.composing && rt.state.count_in(Some(Group::Decide), None) == left);
     click(&mut rt, "show-all");
     assert!(rt.presented("merge").is_some());
+
+    // All of it waits: one press shows it.
+    rt.update(|s, _| {
+        for st in s.status.iter_mut().filter(|st| **st != Status::Merged) {
+            *st = Status::Agent;
+        }
+        s.toggle_waiting();
+        s.toggle_waiting();
+    });
+    assert!(words(&mut rt).contains("Nothing to decide") && rt.presented("merge").is_none());
+    click(&mut rt, "show-waiting");
+    assert!(rt.state.waiting_open && rt.state.listed());
 }
 
 #[test]
@@ -649,10 +673,10 @@ fn a_repository_filter_shows_and_clears_without_the_sidebar() {
     assert!(rt.presented("clear-repo").is_none());
     press(&mut rt, "[");
     click(&mut rt, "nav-harbor-api");
-    let n = PRS.iter().filter(|p| p.repo == "harbor-api").count();
-    assert_eq!((rt.state.visible().len(), rt.state.count_in(None, rt.state.repo)), (n, n));
+    let n = PRS.iter().zip(&rt.state.status).filter(|(p, st)| p.repo == "harbor-api" && **st != Status::Agent).count();
+    assert_eq!((rt.state.visible().len(), rt.state.count(Some(Group::Decide))), (n, n));
     click(&mut rt, "clear-repo");
-    assert_eq!(rt.state.visible().len(), PRS.len());
+    assert_eq!(rt.state.visible().len(), rt.state.count(Some(Group::Decide)));
 }
 
 #[test]
@@ -700,7 +724,8 @@ fn a_mistyped_command_is_refused_and_a_long_wait_is_fine() {
     let dir = Dir::new("wait");
     dir.add(&["--metric", "Load,900,300,ms"]).unwrap();
     let s = inbox::load_all(&dir.0).remove(0);
-    s.decide(&dir.0, Some((Verdict::Changes, vec!["One\ntwo".into(), "Three".into()]))).unwrap();
+    let d = Decision { revision: s.revision, verdict: Verdict::Changes, requests: vec!["One\ntwo".into(), "Three".into()], head: None, repo: None };
+    inbox::answer(&inbox::folder(&dir.0, &s.repo, s.pr), Some(&d)).unwrap();
     let said = cli::reply(&strings(&["--repo", "acme/shop", "--pr", "7", "--wait", &u64::MAX.to_string()]), &dir.0).unwrap();
     assert_eq!(said.1, "changes\nOne\n  two\nThree");
 }
@@ -1023,20 +1048,31 @@ fn the_audit_finds_nothing_on_any_page() {
             check(&rt, &format!("zoomed, sides {sides} at {size:?}"));
         }
         rt.update(|s, _| {
+            for (st, p) in s.status.iter_mut().zip(PRS) {
+                if p.repo == "harbor-web" {
+                    *st = Status::Merged;
+                }
+            }
             s.repo = Some("harbor-web");
-            s.set_filter(Filter::Only(Status::New));
+            s.settle_selection();
         });
         settle(&mut rt);
         check(&rt, "an empty view");
         let t = tree(&rt);
-        assert!(told(&t).iter().any(|n| n["role"] == "main" && n["name"] == "Nothing in this view"));
+        assert!(told(&t).iter().any(|n| n["role"] == "main" && n["name"] == "Nothing to decide in harbor-web"));
         rt.update(|s, _| {
             s.repo = None;
-            s.set_filter(Filter::All);
+            s.status = PRS.iter().map(sample_status).collect();
             s.open(0);
         });
+        press(&mut rt, "w");
+        check(&rt, "what waits");
+        press(&mut rt, "1");
+        assert!(rt.state.shut);
+        check(&rt, "no evidence open");
+        press(&mut rt, "1");
         press(&mut rt, "[");
-        check(&rt, "the other sidebar");
+        check(&rt, "the sidebar");
         press(&mut rt, "[");
         press(&mut rt, "m");
         check(&rt, "confirming");
@@ -1073,14 +1109,16 @@ fn figures_say_in_words_what_they_draw() {
 #[test]
 fn names_carry_the_counts_and_shortcuts_that_are_seen() {
     let mut rt = start();
+    press(&mut rt, "[");
     let t = tree(&rt);
     let all = told(&t);
     let name = |k: &str| by_key(&all, k)["name"].as_str().unwrap().to_owned();
-    assert_eq!(name("nav-all"), format!("Inbox, {}", PRS.len()));
+    assert_eq!(name("nav-all"), format!("All repositories, {} to decide", PRS.len() - 1));
+    assert_eq!((name("waiting"), has(by_key(&all, "waiting"), "collapsed")), ("Waiting, 1".into(), true));
     assert!(name("tab-0").ends_with(", 2 findings"), "{}", name("tab-0"));
     assert_eq!((name("merge"), by_key(&all, "merge")["shortcut"].as_str()), ("Merge".into(), Some("M")));
     assert_eq!(by_key(&all, "finding-0")["description"], PRS[0].findings[0].place);
-    assert_eq!(by_key(&all, "pr-482")["description"], format!("Needs your decision, {} ago", PRS[0].age));
+    assert_eq!(by_key(&all, "pr-482")["description"], format!("To decide, harbor-web #482, {} ago", PRS[0].age));
     assert_eq!(name("theme"), "Switch to light theme");
     assert!(has(by_key(&all, "toggle-side"), "expanded"));
     click(&mut rt, "theme");
@@ -1092,18 +1130,18 @@ fn names_carry_the_counts_and_shortcuts_that_are_seen() {
 }
 
 #[test]
-fn lists_views_and_tabs_have_their_own_roles() {
-    let rt = start();
+fn lists_and_tabs_have_their_own_roles() {
+    let mut rt = start();
+    press(&mut rt, "[");
+    press(&mut rt, "w");
     let t = tree(&rt);
     let all = told(&t);
     for (key, role) in [("list-rows", "list-box"), ("pr-482", "list-box-option"), ("finding-0", "list-box-option"), ("tab-0", "tab"), ("evidence-body", "tab-panel"), ("nav-all", "button")] {
         assert_eq!(by_key(&all, key)["role"], role, "{key}");
     }
     assert!(has(by_key(&all, "pr-482"), "selected") && has(by_key(&all, "finding-1"), "unselected"));
-    assert_eq!(by_key(&all, "nav-all")["current"], "page");
-    assert!(by_key(&all, "nav-Ready to merge")["current"].is_null());
     assert!(by_key(&all, "tab-0")["controls"].as_array().is_some_and(|c| c.len() == 1));
-    // Counted without the headings between the groups, in the order they are drawn.
+    // Counted without the heading between the groups, in the order they are drawn.
     let at: Vec<_> = all.iter().filter(|n| n["key"].as_str().is_some_and(|k| k.starts_with("pr-"))).map(|n| n["position"].as_u64()).collect();
     assert_eq!(at, (1..=PRS.len() as u64).map(Some).collect::<Vec<_>>());
     assert_eq!(by_key(&all, "list-rows")["setSize"], PRS.len());
@@ -1130,12 +1168,14 @@ fn letters_stay_shortcuts_while_a_list_has_the_focus() {
 #[test]
 fn the_page_has_landmarks_and_headings() {
     let mut rt = start();
+    press(&mut rt, "[");
+    press(&mut rt, "w");
     let t = tree(&rt);
     let all = told(&t);
     let named = |role: &str| all.iter().filter(|n| n["role"] == role).map(|n| n["name"].as_str().unwrap_or_default()).collect::<Vec<_>>();
-    assert_eq!((named("navigation"), named("region"), named("main")), (vec!["Views"], vec!["Pull requests"], vec![PRS[0].title]));
+    assert_eq!((named("navigation"), named("region"), named("main")), (vec!["Repositories"], vec!["Pull requests"], vec![PRS[0].title]));
     let heads: Vec<_> = all.iter().filter(|n| n["role"] == "heading").map(|n| (n["name"].as_str().unwrap_or_default(), n["level"].as_u64())).collect();
-    for h in [(PRS[0].title, Some(1)), ("Repositories", Some(2)), ("Needs your decision", Some(2)), ("What you asked, what you got", Some(2))] {
+    for h in [(PRS[0].title, Some(1)), ("To decide", Some(2)), ("Waiting", Some(2))] {
         assert!(heads.contains(&h), "{h:?} in {heads:?}");
     }
     assert_eq!(heads.iter().filter(|h| h.1 == Some(1)).count(), 1);
@@ -1147,7 +1187,7 @@ fn the_page_has_landmarks_and_headings() {
         stops.push(focused(&rt));
     }
     stops.sort();
-    assert_eq!(stops, ["nav-all", "pr-482", "request"]);
+    assert_eq!(stops, ["later", "nav-all", "pr-482"]);
 
     press(&mut rt, "m");
     let t = tree(&rt);

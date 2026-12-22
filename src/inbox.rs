@@ -2,7 +2,9 @@
 //! written by `twoup add`; the app answers in `decision.json`.
 
 use crate::data::{Capture, Evidence, Mark, Metric, Perf, Pr, Shots, Spot};
+use crate::flow::Seen;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{env, fs, io, thread};
@@ -68,6 +70,42 @@ pub struct Decision {
     pub verdict: Verdict,
     #[serde(default)]
     pub requests: Vec<String>,
+    /// The commit that was looked at, for a pull request on GitHub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
+    /// `owner/name`, when nobody sent evidence and the folder has only this file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+}
+
+/// Records an answer in a pull request's folder, or takes it back.
+pub fn answer(dir: &Path, d: Option<&Decision>) -> io::Result<()> {
+    match d {
+        Some(d) => {
+            if d.repo.is_some() {
+                fs::create_dir_all(dir)?;
+            }
+            keep(dir, "decision.json", d)
+        }
+        None => match fs::remove_file(dir.join("decision.json")) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        },
+    }
+}
+
+/// The request made about a pull request nobody sent evidence for. An agent may leave the owner out,
+/// as long as only one repository can be meant.
+pub fn asked(root: &Path, repo: &str, pr: u32) -> Option<Decision> {
+    let of = |dir: &Path| read::<Decision>(&dir.join("decision.json")).filter(|d| d.revision == 0);
+    let is = |d: &Decision, whole: bool| d.repo.as_deref().is_some_and(|r| r.eq_ignore_ascii_case(repo) || !whole && r.rsplit('/').next().unwrap_or(r).eq_ignore_ascii_case(repo));
+    if repo.contains('/') {
+        return of(&folder(root, repo, pr)).filter(|d| is(d, true));
+    }
+    let end = format!("-{pr}");
+    let dirs = fs::read_dir(root).ok()?.flatten().filter(|e| e.file_name().to_string_lossy().ends_with(&end));
+    let mut found = dirs.filter_map(|e| of(&e.path())).filter(|d| is(d, false));
+    found.next().filter(|_| found.next().is_none())
 }
 
 pub fn root() -> PathBuf {
@@ -126,6 +164,25 @@ pub fn keep_theme(root: &Path, dark: bool) -> io::Result<()> {
     keep(root, "settings.json", &Settings { dark })
 }
 
+/// What each pull request was like when it was last looked at, by its key.
+pub fn seen(root: &Path) -> HashMap<String, Seen> {
+    read(&root.join("seen.json")).unwrap_or_default()
+}
+
+/// Writes down what `key` was like. Another window may have written the others since they were read.
+/// Forgets what nobody has looked at in two months.
+pub fn keep_seen(root: &Path, key: &str, seen: &mut HashMap<String, Seen>) -> io::Result<()> {
+    for (k, there) in self::seen(root) {
+        if k != key {
+            seen.insert(k, there);
+        }
+    }
+    let old = now().saturating_sub(60 * 86_400);
+    seen.retain(|_, s| s.at >= old);
+    fs::create_dir_all(root)?;
+    keep(root, "seen.json", seen)
+}
+
 impl Story {
     pub fn save(&self, root: &Path) -> io::Result<()> {
         keep(&folder(root, &self.repo, self.pr), "story.json", self)
@@ -137,18 +194,6 @@ impl Story {
 
     pub fn decision(&self, root: &Path) -> Option<Decision> {
         read(&folder(root, &self.repo, self.pr).join("decision.json")).filter(|d: &Decision| d.revision == self.revision)
-    }
-
-    /// Records the answer, or takes it back.
-    pub fn decide(&self, root: &Path, d: Option<(Verdict, Vec<String>)>) -> io::Result<()> {
-        let dir = folder(root, &self.repo, self.pr);
-        match d {
-            Some((verdict, requests)) => keep(&dir, "decision.json", &Decision { revision: self.revision, verdict, requests }),
-            None => match fs::remove_file(dir.join("decision.json")) {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-                _ => Ok(()),
-            },
-        }
     }
 
     /// The story as the window draws it. The text in it is leaked because sample PRs are static: a few
@@ -208,7 +253,6 @@ impl Story {
             evidence: evidence.leak(),
             code: &[],
             notes: &[],
-            nitpicks: 0,
             working_on: None,
             note: Some(note),
             github: None,

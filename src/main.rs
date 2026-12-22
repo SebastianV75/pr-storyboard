@@ -6,6 +6,7 @@ mod capture;
 mod cli;
 mod data;
 mod evidence;
+mod flow;
 mod github;
 mod inbox;
 mod shoot;
@@ -14,6 +15,7 @@ mod ui;
 mod view;
 
 use data::{Capture, Evidence, PRS, Pr, Spot, Status};
+use flow::{Group, Seen, Step, Tone};
 use github::{Line, Look, News, Pull, Trouble};
 use inbox::{Decision, Story, Verdict};
 use rune::tok::motion;
@@ -22,7 +24,7 @@ use rune_kit::Kit;
 use rune_kit::diff::{Annotation, DiffMode, DiffState, FileDiff, LineRef, Side};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
@@ -37,16 +39,14 @@ const NOTICE_WAKE: WakeKey = WakeKey::new(1);
 const AGE_WAKE: WakeKey = WakeKey::new(2);
 /// The least seconds between two refreshes of the ages, however many stories there are.
 const AGE_REST: u64 = 30;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Filter {
-    All,
-    Only(Status),
-}
+/// Seconds a PR has to be open, with the window in use, to count as looked at.
+const LOOK: f64 = 1.0;
+const LOOK_WAKE: WakeKey = WakeKey::new(3);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ListEntry {
-    Group(Status),
+    /// The heading over what waits. What is to be decided is the list itself, and has none.
+    Waiting,
     Pr(usize),
 }
 
@@ -92,6 +92,17 @@ pub struct Details {
     pub trouble: Option<Trouble>,
 }
 
+/// What the last answer or postponement was, to take it back.
+pub struct Undo {
+    at: usize,
+    /// Only for the samples: the rest is known from what is on disk and on GitHub.
+    status: Status,
+    pub said: String,
+    /// The answer it replaced.
+    was: Option<Decision>,
+    later: bool,
+}
+
 pub struct App {
     /// The samples, then what agents sent and what is on GitHub, in the order it came. A PR keeps
     /// its place, so an index is good for as long as the window is open.
@@ -123,10 +134,24 @@ pub struct App {
     pub status: Vec<Status>,
     /// What was asked of the agent, per PR.
     pub asked: Vec<Vec<String>>,
-    pub filter: Filter,
+    /// What waits is listed too, under what is to be decided.
+    pub waiting_open: bool,
+    /// The open PR keeps its row when it starts waiting, so news never takes it away while it is read.
+    reading: bool,
+    /// What each PR was like when it was last looked at, by its key.
+    pub known: HashMap<String, Seen>,
+    /// What the open one was like the time before this one.
+    base: Option<Seen>,
+    /// Which version of the open PR has been looked at, and which one is being looked at since when.
+    looked: usize,
+    looking: Option<(usize, f64)>,
+    /// Rows put away, and until when, in seconds since 1970.
+    pub later: HashMap<usize, u64>,
     pub repo: Option<&'static str>,
     pub sel: usize,
     pub tab: usize,
+    /// No evidence is open. What is only there on demand starts like this.
+    pub shut: bool,
     /// The finding pointed at, in the list and on the evidence.
     pub focus: usize,
     /// Where the before/after divider sits, 0 to 1.
@@ -153,7 +178,7 @@ pub struct App {
     drafts: HashMap<usize, (Vec<bool>, String)>,
     /// Merge was pressed on a PR that still has findings.
     pub confirming: bool,
-    pub undo: Option<(usize, Status, String)>,
+    pub undo: Option<Undo>,
     /// The notice that offers it is up. `z` works after it goes.
     pub notice: bool,
     /// When the notice goes. Unset until `poll` sees it.
@@ -166,8 +191,8 @@ pub struct App {
     pub dark: Option<bool>,
     /// Where choices are kept. Unset outside the real window, so pictures and tests leave no trace.
     prefs: Option<PathBuf>,
-    /// `None` shows it when the window is wide enough.
-    pub sidebar: Option<bool>,
+    /// The repositories are at the left of the list.
+    pub sidebar: bool,
     /// Whether the last frame drew the sidebar, so a toggle always changes what is on screen.
     pub sidebar_shown: Cell<bool>,
     /// The window has room for the sidebar. Without it, the sidebar opens over the list.
@@ -203,10 +228,17 @@ impl App {
             spot: None,
             status: PRS.iter().map(sample_status).collect(),
             asked: PRS.iter().map(|p| p.working_on.iter().map(|w| w.to_string()).collect()).collect(),
-            filter: Filter::All,
+            waiting_open: false,
+            reading: true,
+            known: HashMap::new(),
+            base: None,
+            looked: 0,
+            looking: None,
+            later: HashMap::new(),
             repo: None,
             sel: 0,
             tab: 0,
+            shut: false,
             focus: 0,
             split: 0.5,
             side_by_side: false,
@@ -230,8 +262,8 @@ impl App {
             age_due: 0,
             dark: None,
             prefs: None,
-            sidebar: None,
-            sidebar_shown: Cell::new(true),
+            sidebar: false,
+            sidebar_shown: Cell::new(false),
             wide: Cell::new(true),
             list_top: Cell::new(true),
             arrived: HashSet::new(),
@@ -265,10 +297,10 @@ impl App {
             Status::Agent => 4,
             Status::Merged => 5,
         };
-        mix(match self.filter {
-            Filter::All => 0,
-            Filter::Only(st) => status_tag(st),
-        });
+        mix(self.waiting_open as u64);
+        mix(self.later.keys().fold(self.later.len() as u64, |h, &at| h ^ (at as u64 + 1).wrapping_mul(0x9e3779b97f4a7c15)));
+        // Only a row that is there because it is open: any other one would draw the list again at each step.
+        mix(if self.kept() { self.sel as u64 + 1 } else { 0 });
         if let Some(r) = self.repo {
             mix(r.len() as u64);
             for &b in r.as_bytes() {
@@ -290,21 +322,16 @@ impl App {
         let mut cache = self.list_cache.borrow_mut();
         if !cache.valid || cache.fingerprint != fp {
             cache.entries.clear();
-            let mut group = None;
-            for g in [Status::New, Status::Decision, Status::Ready, Status::Agent] {
-                if self.filter != Filter::All && self.filter != Filter::Only(g) {
-                    continue;
-                }
-                for i in 0..self.prs.len() {
-                    if self.status[i] != g || !self.repo.is_none_or(|r| self.prs[i].repo == r) {
-                        continue;
-                    }
-                    if self.filter == Filter::All && group != Some(g) {
-                        cache.entries.push(ListEntry::Group(g));
-                        group = Some(g);
-                    }
-                    cache.entries.push(ListEntry::Pr(i));
-                }
+            let here = |i: usize| self.repo.is_none_or(|r| self.prs[i].repo == r);
+            let groups: Vec<Option<Group>> = (0..self.prs.len()).map(|i| self.group(i).filter(|_| here(i))).collect();
+            for st in [Status::New, Status::Decision, Status::Ready] {
+                cache.entries.extend((0..groups.len()).filter(|&i| groups[i] == Some(Group::Decide) && self.status[i] == st).map(ListEntry::Pr));
+            }
+            let kept = self.kept();
+            let mut waiting = (0..groups.len()).filter(|&i| groups[i] == Some(Group::Waiting) && (self.waiting_open || kept && i == self.sel)).peekable();
+            if waiting.peek().is_some() {
+                cache.entries.push(ListEntry::Waiting);
+                cache.entries.extend(waiting.map(ListEntry::Pr));
             }
             let mut n = 0;
             cache.positions = cache
@@ -333,12 +360,40 @@ impl App {
 
     pub fn list_entry_key(&self, idx: usize) -> String {
         match self.list_entry(idx) {
-            ListEntry::Group(st) => format!("group-{}", group_label(st)),
+            ListEntry::Waiting => "group-waiting".into(),
             ListEntry::Pr(i) => format!("pr-{}", self.prs[i].key()),
         }
     }
 
-    /// The PRs in view, grouped the way the list shows them.
+    /// Where a PR is shown, if it is open at all. An agent's evidence is to be judged whatever its
+    /// checks do.
+    pub fn group(&self, at: usize) -> Option<Group> {
+        match self.status[at] {
+            Status::Merged => None,
+            Status::Agent => Some(Group::Waiting),
+            _ if self.later.contains_key(&at) => Some(Group::Waiting),
+            st => Some(match self.on_github(at) {
+                Some(g) if st != Status::New || self.story(at).is_none() => flow::group(g),
+                _ => Group::Decide,
+            }),
+        }
+    }
+
+    /// The open PR waits, and is only in the list because it is being read.
+    fn kept(&self) -> bool {
+        self.reading && !self.waiting_open && self.group(self.sel) == Some(Group::Waiting)
+    }
+
+    /// Shows what waits under what is to be decided, or puts it away.
+    pub fn toggle_waiting(&mut self) {
+        self.waiting_open = !self.waiting_open;
+        if !self.waiting_open && self.group(self.sel) == Some(Group::Waiting) {
+            self.reading = false;
+        }
+        self.settle_selection();
+    }
+
+    /// The PRs in view, in the order the list shows them.
     pub fn visible(&self) -> Vec<usize> {
         self.ensure_list_cache();
         self.list_cache
@@ -347,7 +402,7 @@ impl App {
             .iter()
             .filter_map(|&e| match e {
                 ListEntry::Pr(i) => Some(i),
-                ListEntry::Group(_) => None,
+                ListEntry::Waiting => None,
             })
             .collect()
     }
@@ -358,14 +413,13 @@ impl App {
         self.list_cache.borrow().entries.contains(&ListEntry::Pr(self.sel))
     }
 
-    pub fn count(&self, st: Option<Status>) -> usize {
-        self.count_in(st, None)
+    /// How many PRs are in a group, or open at all, in the repository the list is held to.
+    pub fn count(&self, g: Option<Group>) -> usize {
+        self.count_in(g, self.repo)
     }
 
-    /// How many PRs a view would list.
-    pub fn count_in(&self, st: Option<Status>, repo: Option<&str>) -> usize {
-        let open = self.status.iter().zip(&self.prs).filter(|(s, _)| **s != Status::Merged && st.is_none_or(|w| w == **s));
-        open.filter(|(_, p)| repo.is_none_or(|r| p.repo == r)).count()
+    pub fn count_in(&self, g: Option<Group>, repo: Option<&str>) -> usize {
+        (0..self.prs.len()).filter(|&i| repo.is_none_or(|r| self.prs[i].repo == r) && self.group(i).is_some_and(|is| g.is_none_or(|g| g == is))).count()
     }
 
     /// Repositories with something open, and the one picked even if it has nothing left.
@@ -390,9 +444,12 @@ impl App {
                 self.stories[i].revision = 0;
                 match self.on_github(at) {
                     Some(g) => self.place(at, Some(g)),
-                    None => self.status[at] = Status::Merged,
+                    None => {
+                        self.status[at] = Status::Merged;
+                        self.later.remove(&at);
+                    }
                 }
-                self.undo.take_if(|u| u.0 == at);
+                self.undo.take_if(|u| u.at == at);
                 changed = true;
             }
         }
@@ -402,13 +459,12 @@ impl App {
                 continue;
             }
             changed = true;
-            let kind = Some(self.evidence().name());
             let row = known.map(|i| self.places[i]).or_else(|| self.row_named(&n.repo, n.pr));
             let on_github = row.and_then(|at| self.on_github(at));
             let pr = n.to_pr(&self.root);
             let pr: &'static Pr = Box::leak(Box::new(if let Some(g) = on_github { g.dress(pr) } else { pr }));
-            let decision = n.decision(&self.root);
-            let status = standing(Some(decision.as_ref()), on_github);
+            let decision = n.decision(&self.root).filter(|d| !stale(d, on_github));
+            let status = standing(true, decision.as_ref(), on_github);
             let asked = decision.map(|d| d.requests).unwrap_or_default();
             if let Some(at) = row {
                 if self.status[at] == Status::Agent {
@@ -422,19 +478,21 @@ impl App {
                     self.stories.push(n);
                     self.places.push(at);
                 }
+                let open = self.open_tab();
                 self.prs[at] = pr;
                 self.status[at] = status;
                 self.asked[at] = asked;
-                self.undo.take_if(|u| u.0 == at);
+                self.put_off(at);
+                self.undo.take_if(|u| u.at == at);
                 if self.sel != at {
                     self.arrived.insert(at);
                 }
                 if self.sel == at {
                     // A note being written stays, and so does the kind of evidence being read.
                     self.load_shots();
-                    let kind = kind.filter(|_| status == Status::New);
-                    self.show(pr.evidence.iter().position(|e| Some(e.name()) == kind).unwrap_or(0));
-                    self.news = kind.map(|_| if known.is_some() { format!("Updated just now to revision {revision}") } else { format!("{} sent its evidence", pr.agent) });
+                    let open = open.filter(|_| status == Status::New);
+                    self.show_again(open);
+                    self.news = (status == Status::New).then(|| if known.is_some() { format!("Updated just now to revision {revision}") } else { format!("{} sent its evidence", pr.agent) });
                 }
             } else {
                 self.arrived.insert(self.prs.len());
@@ -455,6 +513,7 @@ impl App {
         self.status.push(status);
         self.asked.push(asked);
         self.diffs.push(diff_of(pr));
+        self.put_off(self.prs.len() - 1);
     }
 
     /// The story the row shows, if an agent sent one and its folder is still there.
@@ -467,10 +526,137 @@ impl App {
         self.prs[at].github.filter(|_| !self.github.closed.contains(&at))
     }
 
-    /// Twoup reads GitHub and doesn't write to it yet, so this one can only be decided there. An
-    /// agent's story still takes an answer: that one stays on this machine.
+    /// Twoup reads GitHub and doesn't write to it yet, so this one can only be approved or merged
+    /// there. An agent's story still takes an answer: that one stays on this machine.
     pub fn read_only(&self) -> bool {
         self.on_github(self.sel).is_some() && (self.story(self.sel).is_none() || self.status[self.sel] != Status::New)
+    }
+
+    /// Whether there is an agent to ask: whose evidence this is, or who works for you on your own PR.
+    pub fn can_ask(&self) -> bool {
+        self.on_github(self.sel).is_none_or(|g| g.mine || self.story(self.sel).is_some())
+    }
+
+    /// What the open PR asks for first, and the other way to go if there is one.
+    pub fn steps(&self) -> (Step, Option<Step>) {
+        let (at, st) = (self.sel, self.status[self.sel]);
+        match self.on_github(at) {
+            _ if self.later.contains_key(&at) => (Step::Resume, None),
+            _ if st == Status::Agent => (Step::Copy, None),
+            g if st == Status::New && self.story(at).is_some() => {
+                if g.is_some_and(flow::broken) { (Step::Fix, Some(Step::Approve)) } else { (Step::Approve, Some(Step::Request)) }
+            }
+            Some(g) if g.mine && flow::trouble(g) => (Step::Fix, Some(Step::Open)),
+            Some(g) if g.mine => (Step::Open, Some(Step::Request)),
+            Some(_) => (Step::Open, None),
+            None if self.pr().findings.is_empty() => (Step::Merge, Some(Step::Request)),
+            None => (Step::Request, Some(Step::Merge)),
+        }
+    }
+
+    /// How a row looks at a glance.
+    pub fn tone(&self, at: usize) -> Tone {
+        let p = self.prs[at];
+        if self.group(at) == Some(Group::Waiting) {
+            Tone::Waiting
+        } else if !p.findings.is_empty() || p.checks.iter().any(|c| !c.2) || self.on_github(at).is_some_and(flow::trouble) {
+            Tone::Problem
+        } else if self.status[at] == Status::Ready {
+            Tone::Good
+        } else {
+            Tone::Plain
+        }
+    }
+
+    /// The checks that failed on the commit a PR is at, if their names have been read.
+    pub fn failed(&self, at: usize) -> Vec<&str> {
+        let Some(g) = self.on_github(at) else { return self.prs[at].checks.iter().filter(|c| !c.2).map(|c| c.0).collect() };
+        let there = self.github.details.get(&at).filter(|d| d.checked == g.head_sha);
+        there.iter().flat_map(|d| &d.checks).filter(|c| c.passed == Some(false)).map(|c| c.name.as_str()).collect()
+    }
+
+    /// Who a request goes to.
+    pub fn worker(&self, at: usize) -> &'static str {
+        if self.on_github(at).is_some() && self.story(at).is_none() { "your agent" } else { self.prs[at].agent }
+    }
+
+    /// What a PR is like now, to compare with the next time. The samples never change.
+    fn snapshot(&self, at: usize) -> Option<Seen> {
+        let (g, story) = (self.on_github(at), self.story(at));
+        (g.is_some() || story.is_some()).then(|| Seen::new(g, story.map_or(0, |s| s.revision), inbox::now()))
+    }
+
+    /// What is different in a PR since it was last looked at. For the open one, since the time before.
+    pub fn since(&self, at: usize) -> Vec<String> {
+        let was = if at == self.sel { self.base.as_ref() } else { self.known.get(&self.prs[at].key()) };
+        was.and_then(|was| Some(was.since(&self.snapshot(at)?))).unwrap_or_default()
+    }
+
+    /// Remembers what a PR is like now, and until when it was put away.
+    fn mark(&mut self, at: usize) -> std::io::Result<()> {
+        let Some(mut now) = self.snapshot(at) else { return Ok(()) };
+        now.later = self.later.get(&at).copied();
+        if at == self.sel {
+            self.looked = self.prs[at].uid();
+            self.base.get_or_insert_with(|| now.clone());
+        }
+        let key = self.prs[at].key();
+        // The day only matters for forgetting it, months from now.
+        if self.known.get(&key).is_some_and(|was| (&was.facts, was.revision, was.later) == (&now.facts, now.revision, now.later) && now.at < was.at + 86_400) {
+            return Ok(());
+        }
+        self.known.insert(key.clone(), now);
+        match &self.prefs {
+            Some(root) => inbox::keep_seen(root, &key, &mut self.known),
+            None => Ok(()),
+        }
+    }
+
+    /// Keeps a row put away if it still is the same work, or takes it back.
+    fn put_off(&mut self, at: usize) {
+        self.later.remove(&at);
+        let Some(until) = self.known.get(&self.prs[at].key()).and_then(|s| s.later).filter(|&t| t > inbox::now()) else { return };
+        let same = self.snapshot(at).is_some_and(|now| self.known[&self.prs[at].key()].same_work(&now));
+        if same {
+            self.later.insert(at, until);
+        }
+    }
+
+    /// Puts the open PR away until tomorrow or until there is something new in it, or takes it back.
+    pub fn postpone(&mut self) {
+        let at = self.sel;
+        if !self.listed() {
+            return;
+        }
+        if self.later.contains_key(&at) {
+            self.resume(at);
+        } else if self.group(at) == Some(Group::Decide) {
+            self.leave_with(self.status[at], Some(inbox::now() + flow::LATER), format!("Postponed #{} until tomorrow", self.prs[at].id));
+            let kept = self.mark(at);
+            self.problem = kept.err().map(|e| format!("It comes back when Twoup restarts: {e}"));
+            self.age_due = 0;
+        }
+    }
+
+    fn resume(&mut self, at: usize) {
+        if self.later.remove(&at).is_some() {
+            let _ = self.mark(at);
+            // Taking it back is the undo.
+            self.undo.take_if(|u| u.at == at);
+        }
+    }
+
+    /// Takes back the answer to the open PR, to give another one.
+    pub fn decide_again(&mut self) {
+        let at = self.sel;
+        if self.status[at] != Status::Agent || self.snapshot(at).is_none() || !self.record(at, None) {
+            return;
+        }
+        self.undo.take_if(|u| u.at == at);
+        let draft = self.drafts.remove(&at);
+        self.place(at, self.on_github(at));
+        // It is still there to start from.
+        self.drafts.extend(draft.map(|d| (at, d)));
     }
 
     /// The row on GitHub an agent's story belongs to. Nothing if two could be meant.
@@ -490,26 +676,77 @@ impl App {
             (None, None) => {
                 self.status[at] = Status::Merged;
                 self.github.closed.insert(at);
+                self.later.remove(&at);
+                self.undo.take_if(|u| u.at == at);
                 return;
             }
         };
-        let decision = story.map(|s| s.decision(&self.root));
-        self.status[at] = standing(decision.as_ref().map(Option::as_ref), g);
+        let (told, decision) = (story.is_some(), self.answered(story, g));
+        if decision.is_none() && self.status[at] == Status::Agent {
+            // That request was answered.
+            self.drafts.remove(&at);
+        }
+        let open = self.open_tab();
+        self.status[at] = standing(told, decision.as_ref(), g);
+        self.asked[at] = decision.map(|d| d.requests).unwrap_or_default();
         let was = (self.prs[at].repo, self.on_github(at).map(|g| &g.head_sha));
         self.prs[at] = Box::leak(Box::new(pr));
         self.github.closed.remove(&at);
+        self.put_off(at);
+        if was.1 != g.map(|g| &g.head_sha) {
+            // What could be taken back was about something else.
+            self.undo.take_if(|u| u.at == at);
+        }
         if self.repo == Some(was.0) && was.0 != self.prs[at].repo && !self.prs.iter().any(|p| p.repo == was.0) {
             // The same repository, now by its whole name.
             self.repo = Some(self.prs[at].repo);
         }
         if self.sel == at {
-            if self.tab >= self.prs[at].evidence.len() {
-                self.show(0);
+            // The same kind may be in another place now.
+            if open.is_none() || self.pr().evidence.get(self.tab).map(Evidence::name) != open {
+                self.show_again(open);
             }
             if was.1.is_some() && g.is_some() && g.map(|g| &g.head_sha) != was.1 {
                 self.news = Some(format!("New commits on #{}", self.prs[at].id));
             }
         }
+    }
+
+    /// The answer that still counts for a PR: to its story, or to what GitHub has if nobody sent one.
+    fn answered(&self, story: Option<&Story>, g: Option<&Pull>) -> Option<Decision> {
+        let d = match (story, g) {
+            (Some(s), _) => s.decision(&self.root),
+            (None, Some(g)) if g.mine => inbox::asked(&self.root, &g.repo, g.number),
+            _ => None,
+        };
+        d.filter(|d| !stale(d, g))
+    }
+
+    /// The kind of evidence that is open.
+    fn open_tab(&self) -> Option<&'static str> {
+        (!self.shut).then(|| self.evidence().name())
+    }
+
+    /// Opens the kind that was open, or what a PR starts with.
+    fn show_again(&mut self, kind: Option<&str>) {
+        match self.pr().evidence.iter().position(|e| Some(e.name()) == kind) {
+            Some(i) => self.show(i),
+            None => {
+                self.show(0);
+                self.shut = self.evidence().on_demand();
+            }
+        }
+    }
+
+    /// The kinds of evidence there is something of, as places in the PR's own list.
+    pub fn tabs(&self) -> Vec<usize> {
+        let (p, d) = (self.pr(), self.github.details.get(&self.sel));
+        let any = |e: &Evidence| match e {
+            Evidence::Checks => !p.checks.is_empty() || d.is_some_and(|d| !d.checks.is_empty()),
+            Evidence::Comments => d.is_some_and(|d| !d.notes.is_empty()),
+            _ => true,
+        };
+        (0..p.evidence.len()).filter(|&i| any(&p.evidence[i]) || i == self.tab && !self.shut).collect()
     }
 
     /// Asks for the open PR's code, checks and comments. Only what changed since is read.
@@ -546,7 +783,7 @@ impl App {
         for (i, p) in PRS.iter().enumerate() {
             self.status[i] = if on { sample_status(p) } else { Status::Merged };
         }
-        self.undo.take_if(|u| u.0 < PRS.len());
+        self.undo.take_if(|u| u.at < PRS.len());
     }
 
     /// Takes in what came from GitHub. Returns whether anything on screen changed.
@@ -612,7 +849,8 @@ impl App {
                 self.arrived.insert(self.prs.len());
             }
             let pr = Box::leak(Box::new(p.dress(p.blank())));
-            self.add(pr, standing(None, Some(p)), Vec::new());
+            let d = self.answered(None, Some(p));
+            self.add(pr, standing(false, d.as_ref(), Some(p)), d.map(|d| d.requests).unwrap_or_default());
         }
         self.github.inbox = Some(now);
         self.age_due = 0;
@@ -637,8 +875,18 @@ impl App {
 
     /// Writes the answer where the agent reads it. Samples have nowhere to write it.
     fn record(&mut self, i: usize, answer: Option<(Verdict, Vec<String>)>) -> bool {
-        let Some(story) = self.story(i) else { return true };
-        let done = story.decide(&self.root, answer);
+        let (story, g) = (self.story(i), self.on_github(i));
+        let (dir, revision, repo) = match (story, g) {
+            (Some(s), _) => (inbox::folder(&self.root, &s.repo, s.pr), s.revision, None),
+            (None, Some(g)) => (inbox::folder(&self.root, &g.repo, g.number), 0, Some(g.repo.clone())),
+            (None, None) => return true,
+        };
+        let d = answer.map(|(verdict, requests)| Decision { revision, verdict, requests, head: g.map(|g| g.head_sha.clone()), repo });
+        self.write(&dir, d)
+    }
+
+    fn write(&mut self, dir: &Path, d: Option<Decision>) -> bool {
+        let done = inbox::answer(dir, d.as_ref());
         self.problem = done.as_ref().err().map(|e| format!("Your answer was not saved: {e}"));
         done.is_ok()
     }
@@ -650,8 +898,10 @@ impl App {
         (self.problem, self.news) = (None, None);
         self.load_shots();
         self.focus = 0;
-        self.show(0);
+        self.show_again(None);
         self.confirming = false;
+        self.base = self.known.get(&self.prs[i].key()).cloned();
+        (self.reading, self.looked, self.looking) = (true, 0, None);
         self.want();
         self.say_look();
     }
@@ -706,7 +956,7 @@ impl App {
     /// The capture on screen, if there is one to look closer at.
     pub fn zoomable(&self) -> Option<Capture> {
         match self.evidence() {
-            Evidence::Interface(c) if self.listed() && !self.broken(1) => Some(c),
+            Evidence::Interface(c) if self.listed() && !self.shut && !self.broken(1) => Some(c),
             _ => None,
         }
     }
@@ -768,6 +1018,7 @@ impl App {
 
     pub fn show(&mut self, tab: usize) {
         self.tab = tab;
+        self.shut = false;
         self.hover = None;
         self.spot = None;
         self.lit = None;
@@ -786,10 +1037,19 @@ impl App {
         };
     }
 
+    /// Opens a kind of evidence, or closes it if it is the open one.
+    pub fn flip_tab(&mut self, tab: usize) {
+        if self.tab == tab && !self.shut {
+            self.shut = true;
+        } else {
+            self.show(tab);
+        }
+    }
+
     /// Points at a finding, opening the evidence that shows it.
     pub fn point(&mut self, f: usize) {
         let at = self.pr().findings[f].evidence;
-        if at != self.tab {
+        if at != self.tab || self.shut {
             self.show(at);
         }
         self.focus = f;
@@ -810,7 +1070,7 @@ impl App {
             return None;
         }
         let last = self.spot;
-        if c != self.tab {
+        if c != self.tab || self.shut {
             self.show(c);
         }
         let at = last.map_or(0, |i| (i + 1) % marks.len());
@@ -833,11 +1093,6 @@ impl App {
         }
     }
 
-    pub fn set_filter(&mut self, f: Filter) {
-        self.filter = f;
-        self.settle_selection();
-    }
-
     /// Keeps the open PR if the list still has it, and opens the first one if not.
     pub fn settle_selection(&mut self) {
         let v = self.visible();
@@ -852,18 +1107,25 @@ impl App {
         }
     }
 
-    fn leave_with(&mut self, to: Status, said: String) {
-        let at = self.visible().iter().position(|&i| i == self.sel).unwrap_or(0);
-        self.undo = Some((self.sel, self.status[self.sel], said));
+    /// The open PR was decided or put away. What comes after it opens.
+    fn leave_with(&mut self, to: Status, later: Option<u64>, said: String) {
+        let decide = |s: &App| -> Vec<usize> { s.visible().into_iter().filter(|&i| s.group(i) == Some(Group::Decide)).collect() };
+        let at = decide(self).iter().position(|&i| i == self.sel).unwrap_or(0);
+        self.undo = Some(Undo { at: self.sel, status: self.status[self.sel], said, was: None, later: later.is_some() });
         (self.notice, self.notice_due, self.held) = (true, None, false);
         self.status[self.sel] = to;
+        if let Some(until) = later {
+            self.later.insert(self.sel, until);
+        }
         self.put_away();
         self.confirming = false;
+        if self.group(self.sel) == Some(Group::Decide) {
+            return;
+        }
         // Whatever took its place in the list is next.
-        let v = self.visible();
-        if !v.contains(&self.sel)
-            && let Some(&next) = v.get(at).or(v.last())
-        {
+        self.reading = false;
+        let v = decide(self);
+        if let Some(&next) = v.get(at).or(v.last()) {
             self.open(next);
         }
     }
@@ -881,32 +1143,46 @@ impl App {
         if !self.listed() || !matches!(self.status[self.sel], Status::New | Status::Decision | Status::Ready) || self.refuse() {
             return;
         }
+        let was = self.answer_to(self.sel);
         if self.status[self.sel] == Status::Decision && !self.confirming {
             self.confirming = true;
             self.put_away();
             return;
         }
         if self.record(self.sel, Some((Verdict::Approved, Vec::new()))) {
+            self.resume(self.sel);
             let did = if self.status[self.sel] == Status::New { "Approved" } else { "Merged" };
             let g = self.on_github(self.sel);
             let only = if g.is_some() { " here, not on GitHub" } else { "" };
-            self.leave_with(approved(g), format!("{did} #{}{only}", self.pr().id));
+            self.leave_with(approved(g), None, format!("{did} #{}{only}", self.pr().id));
+            self.undo.iter_mut().for_each(|u| u.was = was.clone());
         }
     }
 
     pub fn compose(&mut self, tx: &mut Tx) {
-        if !self.listed() || !matches!(self.status[self.sel], Status::New | Status::Decision | Status::Ready) || self.refuse() {
+        if !self.listed() || !matches!(self.status[self.sel], Status::New | Status::Decision | Status::Ready) {
             return;
         }
+        if !self.can_ask() {
+            self.news = Some("This one isn't yours to change. Press O to answer it on GitHub".into());
+            return;
+        }
+        self.start_request();
+        tx.focus_when_shown_in("note", "input", true);
+    }
+
+    /// Opens the composer with what was being written, or with what is known to be wrong.
+    fn start_request(&mut self) {
         if !self.composing {
             self.composing = true;
             self.confirming = false;
             let (include, note) = self.drafts.remove(&self.sel).unwrap_or_default();
+            let known = self.on_github(self.sel).map(|g| flow::fix(g, &self.failed(self.sel)));
+            let note = if note.trim().is_empty() { known.unwrap_or_default() } else { note };
             let n = self.pr().findings.len();
             self.include = if include.len() == n { include } else { vec![true; n] };
             self.note = TextEdit::new(note);
         }
-        tx.focus_when_shown_in("note", "input", true);
     }
 
     pub fn can_send(&self) -> bool {
@@ -924,37 +1200,62 @@ impl App {
         if !note.is_empty() {
             said.push(note);
         }
+        let was = self.answer_to(self.sel);
         if !self.record(self.sel, Some((Verdict::Changes, said.clone()))) {
             return;
         }
         self.asked[self.sel] = said;
+        self.resume(self.sel);
         let to = if pr.added.is_some() { "Ready for" } else { "Sent to" };
-        self.leave_with(Status::Agent, format!("{to} {}", pr.agent));
+        let only = if self.on_github(self.sel).is_some() { ", not on GitHub" } else { "" };
+        self.leave_with(Status::Agent, None, format!("{to} {}{only}", self.worker(self.sel)));
+        self.undo.iter_mut().for_each(|u| u.was = was.clone());
     }
 
     pub fn undo(&mut self) {
-        if let Some((i, st, said)) = self.undo.take() {
-            if !self.record(i, None) {
-                self.undo = Some((i, st, said));
-                return;
-            }
-            if self.status[i] == Status::Agent {
-                self.asked[i].clear();
-            }
-            self.status[i] = st;
-            self.age_due = 0;
-            if !self.visible().contains(&i) {
-                self.filter = Filter::All;
-                self.repo = None;
-            }
-            self.open(i);
+        let Some(u) = self.undo.take() else { return };
+        let i = u.at;
+        if u.later {
+            self.resume(i);
+            self.come_back(i);
+            return;
+        }
+        // An answer given before this one counts again.
+        let kept = match (&u.was, self.home(i)) {
+            (Some(was), Some(dir)) => self.write(&dir, Some(was.clone())),
+            _ => self.record(i, None),
+        };
+        if !kept {
+            self.undo = Some(u);
+            return;
+        }
+        // GitHub may say something else by now than when it was answered.
+        self.status[i] = if self.snapshot(i).is_some() { standing(self.story(i).is_some(), u.was.as_ref(), self.on_github(i)) } else { u.status };
+        self.asked[i] = u.was.map(|d| d.requests).unwrap_or_default();
+        self.come_back(i);
+    }
+
+    /// Where the answer to a PR is kept. Samples have nowhere.
+    fn home(&self, at: usize) -> Option<PathBuf> {
+        match (self.story(at), self.on_github(at)) {
+            (Some(s), _) => Some(inbox::folder(&self.root, &s.repo, s.pr)),
+            (None, g) => g.map(|g| inbox::folder(&self.root, &g.repo, g.number)),
         }
     }
 
+    fn answer_to(&self, at: usize) -> Option<Decision> {
+        self.answered(self.story(at), self.on_github(at))
+    }
+
+    /// Opens a PR that is in the list again.
+    fn come_back(&mut self, i: usize) {
+        self.age_due = 0;
+        self.repo.take_if(|r| *r != self.prs[i].repo);
+        self.open(i);
+    }
+
     pub fn toggle_sidebar(&mut self) {
-        let show = !self.sidebar_shown.get();
-        // Back to what fits the window by itself, so resizing decides again.
-        self.sidebar = (show != self.wide.get()).then_some(show);
+        self.sidebar = !self.sidebar_shown.get();
     }
 
     fn flip(&mut self) {
@@ -985,16 +1286,23 @@ fn sample_status(p: &Pr) -> Status {
     }
 }
 
-/// Where a PR belongs: by the answer to its story if it has one (`Some(None)` while it waits for
-/// it), and by what GitHub says if not.
-fn standing(story: Option<Option<&Decision>>, g: Option<&Pull>) -> Status {
-    match (story, g) {
-        (Some(None), _) => Status::New,
-        (Some(Some(d)), _) if d.verdict == Verdict::Changes => Status::Agent,
+/// Where a PR belongs: by the answer to it, if there is one that still counts, and by what GitHub
+/// says if not. `told` is whether an agent sent evidence.
+fn standing(told: bool, d: Option<&Decision>, g: Option<&Pull>) -> Status {
+    match (d, g) {
+        (Some(d), _) if d.verdict == Verdict::Changes => Status::Agent,
         (Some(_), g) => approved(g),
+        (None, _) if told => Status::New,
         (None, Some(g)) if !g.mine => Status::New,
         (None, g) => approved(g),
     }
+}
+
+/// The answer was about another commit: what was asked may be done, and somebody else's work has to
+/// be looked at again.
+fn stale(d: &Decision, g: Option<&Pull>) -> bool {
+    let (Some(head), Some(g)) = (&d.head, g) else { return false };
+    *head != g.head_sha && (d.verdict == Verdict::Changes || !g.mine)
 }
 
 /// Where a PR goes after its evidence was approved. Yours is still open and has to be merged.
@@ -1023,15 +1331,6 @@ fn diff_of(p: &Pr) -> DiffState {
     let mut d = diff_with(files);
     d.set_annotations(p.notes.iter().map(|&(f, line, i)| Annotation::new(f, LineRef::new(Side::New, line), i.to_string())).collect());
     d
-}
-
-pub fn group_label(st: Status) -> &'static str {
-    match st {
-        Status::New => "To review",
-        Status::Decision => "Needs your decision",
-        Status::Ready => "Ready to merge",
-        _ => "With the agent",
-    }
 }
 
 fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -1064,7 +1363,7 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         let k = k.to_lowercase();
         // One press, one answer: holding a key down must not decide the PRs that follow. And a
         // stray letter must not decide while a request is being written.
-        if tx.key_repeat() && !matches!(k.as_str(), "j" | "k" | "+" | "=" | "-") || s.composing && matches!(k.as_str(), "a" | "m" | "z") {
+        if tx.key_repeat() && !matches!(k.as_str(), "j" | "k" | "+" | "=" | "-") || s.composing && matches!(k.as_str(), "a" | "m" | "z" | "h" | "w") {
             return true;
         }
     }
@@ -1097,6 +1396,8 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             "m" if s.status[s.sel] != Status::New => view::merge(s, tx),
             "r" => view::compose(s, tx),
             "o" if s.listed() && s.on_github(s.sel).is_some() => view::open_there(s, tx),
+            "h" => view::postpone(s, tx),
+            "w" => view::toggle_waiting(s, tx),
             "z" => view::undo(s, tx),
             "[" => view::toggle_sidebar(s, tx),
             "n" => {
@@ -1107,10 +1408,10 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
                     view::next_change(s, tx);
                 }
             }
-            d @ ("1" | "2" | "3") => {
+            d if d.len() == 1 && ("1"..="9").contains(&d) => {
                 let i = d.parse::<usize>().unwrap_or(1) - 1;
-                if i < s.pr().evidence.len() {
-                    s.show(i);
+                if let Some(&tab) = s.tabs().get(i).filter(|_| s.listed()) {
+                    s.flip_tab(tab);
                 }
             }
             _ => return false,
@@ -1125,6 +1426,7 @@ fn setup(s: &mut App, wake: Waker) {
     s.images = ImageCache::new(wake.clone()).with_default_limits(image_limits());
     s.prefs = Some(s.root.clone());
     s.dark = inbox::theme(&s.root).or(s.dark);
+    s.known = inbox::seen(&s.root);
     if !github::off() {
         // Until it is known whether there is anything real to show, no samples to take away again.
         s.github.connecting = github::find().is_some();
@@ -1153,7 +1455,31 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     let closed = close_notice(s, clock, tx);
     // Last, so a story that just came in is counted.
     let aged = refresh_ages(s, tx);
-    late || arrived || closed || aged
+    let looked = notice_look(s, clock, tx);
+    late || arrived || closed || aged || looked
+}
+
+/// Remembers what the open PR is like once it has been in front of someone for a moment.
+fn notice_look(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
+    let now = s.pr().uid();
+    if s.looked == now || s.sel < PRS.len() || !s.listed() {
+        return false;
+    }
+    if s.github.look != Look::Here {
+        s.looking = None;
+        return false;
+    }
+    let from = match s.looking {
+        Some((uid, from)) if uid == now => from,
+        _ => s.looking.insert((now, clock)).1,
+    };
+    if clock < from + LOOK {
+        tx.wake_at_key(LOOK_WAKE, from + LOOK);
+        return false;
+    }
+    // Nothing on screen says it was remembered, so there is nothing to say if it can't be.
+    let _ = s.mark(s.sel);
+    false
 }
 
 /// Takes the notice with Undo away once it has been up long enough, unless it is in use.
@@ -1187,9 +1513,13 @@ fn refresh_ages(s: &mut App, tx: &mut Tx) -> bool {
         return false;
     }
     let first = s.age_due == 0;
+    s.later.retain(|_, until| *until > now);
+    let later = &s.later;
+    s.undo.take_if(|u| u.later && !later.contains_key(&u.at));
     let stories = s.stories.iter().filter(|p| p.revision > 0).map(|p| p.added);
     let open = (0..s.prs.len()).filter(|&at| s.status[at] != Status::Merged).filter_map(|at| s.on_github(at)).map(|g| g.opened);
-    let next = stories.chain(open).map(|added| data::next_age(now.saturating_sub(added))).min();
+    let next = stories.chain(open).map(|added| data::next_age(now.saturating_sub(added)));
+    let next = next.chain(s.later.values().map(|until| (until - now) % 3600 + 1)).min();
     let Some(next) = next else {
         s.age_due = u64::MAX;
         tx.cancel_wake(AGE_WAKE);
@@ -1225,7 +1555,7 @@ fn take_arrivals(s: &mut App, tx: &mut Tx) -> bool {
     let fresh = !std::mem::replace(&mut s.loaded, true) && s.stories.is_empty();
     let changed = s.receive(v);
     if fresh
-        && s.count(Some(Status::New)) > 0
+        && s.status.contains(&Status::New)
         && let Some(&first) = s.visible().first()
     {
         tx.instant();
@@ -1259,6 +1589,8 @@ fn on_github(s: &mut App, n: usize) {
     if github::off() {
         return;
     }
+    s.known = inbox::seen(&s.root);
+    s.receive(inbox::load_all(&s.root));
     for news in github::kept(&s.root.clone(), n) {
         s.hear(news);
     }
@@ -1300,9 +1632,24 @@ fn main() {
             ("github-1", |s| on_github(s, 0)),
             ("github-2", |s| on_github(s, 1)),
             ("github-3", |s| on_github(s, 2)),
+            ("github-4", |s| on_github(s, 3)),
+            ("github-5", |s| on_github(s, 4)),
+            ("github-fix", |s| {
+                on_github(s, 1);
+                s.start_request();
+            }),
+            ("github-waiting", |s| {
+                on_github(s, 0);
+                s.toggle_waiting();
+            }),
             ("empty-view", |s| {
                 s.repo = Some("harbor-web");
-                s.set_filter(Filter::Only(Status::New));
+                for (st, p) in s.status.iter_mut().zip(&s.prs) {
+                    if p.repo == "harbor-web" {
+                        *st = Status::Merged;
+                    }
+                }
+                s.settle_selection();
             }),
             ("sides", |s| s.side_by_side = true),
             ("zoom", |s| {

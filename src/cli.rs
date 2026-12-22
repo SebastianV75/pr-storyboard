@@ -1,5 +1,6 @@
 //! What agents run: `add` puts a PR in the inbox with its captures, `reply` reads the answer.
 
+use crate::github;
 use crate::inbox::{self, Number, Region, Shot, Story, Verdict};
 use crate::shoot;
 use std::fs;
@@ -33,7 +34,8 @@ reply
   --wait SECONDS              Wait for an answer up to this long
 
 reply prints \"waiting\", \"approved\", or \"changes\" followed by one request per line. A request
-that takes several lines goes on with two spaces in front.
+that takes several lines goes on with two spaces in front. It also prints what was asked about a
+pull request on GitHub that nobody sent evidence for.
 Exit codes: 0 answered, 2 still waiting, 1 error.";
 
 const GUIDE: &str = "\
@@ -51,7 +53,9 @@ When you open or update a pull request that changes what people see, or that cha
 3. If it says the captures look the same, one of them is wrong: fix it and send it again.
 4. Read the answer with: twoup reply --repo REPO --pr NUMBER --wait 600
    \"approved\" records the person's opinion; it does not merge anything. After \"changes\", make them and
-   run add again, which sends a new revision. While it says \"waiting\", nobody has decided.";
+   run add again, which sends a new revision. While it says \"waiting\", nobody has decided.
+   This also works for a pull request on GitHub you sent nothing for: the request lasts until the
+   window reads your push from GitHub, a minute or more later. Don't make the same changes twice.";
 
 /// Runs a command if the arguments name one. `None` means the window should open.
 pub fn run(args: &[String]) -> Option<i32> {
@@ -224,8 +228,22 @@ pub fn reply(args: &[String], root: &Path) -> Result<(i32, String), String> {
     // Nobody waits longer than a year, and a larger number would overflow the clock.
     let end = Instant::now() + Duration::from_secs(u64::min(wait, 31_536_000));
     loop {
-        let s = Story::load(root, repo, pr).ok_or_else(|| format!("{repo} #{pr} is not in the inbox"))?;
-        if let Some(d) = s.decision(root) {
+        // A person can also ask for a fix on a pull request nobody sent evidence for.
+        let d = match Story::load(root, repo, pr) {
+            Some(s) => s.decision(root),
+            None => {
+                let asked = inbox::asked(root, repo, pr);
+                // By its whole name: another repository could be called the same.
+                let whole = asked.as_ref().and_then(|d| d.repo.as_deref()).unwrap_or(repo);
+                let now = github::head(root, whole, pr);
+                if asked.is_none() && !matches!(now, Ok(Some(_))) {
+                    return Err(format!("{repo} #{pr} is not in the inbox"));
+                }
+                // A push answers a request, and one that is closed asks for nothing.
+                asked.filter(|d| now.as_ref().map_or(true, |head| *head == d.head))
+            }
+        };
+        if let Some(d) = d {
             return Ok((
                 0,
                 match d.verdict {

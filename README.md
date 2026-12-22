@@ -44,9 +44,9 @@ Twoup is young. This is what to expect before you install it.
 
 | | |
 | --- | --- |
-| **Works** | Agents send captures, marks and measurements. You approve or request changes, and they read your answer. Your open GitHub PRs, and the ones waiting for your review, show up with their code, checks and comments. |
+| **Works** | Agents send captures, marks and measurements. You approve or request changes, and they read your answer. Your open GitHub PRs, and the ones waiting for your review, are sorted into what needs you and what can wait, each with its reason and its next step. |
 | **Samples only** | Findings, request against result, behavior timelines and merging. Without GitHub, the app opens with seven sample PRs that show where it is going. |
-| **Not yet** | Writing to GitHub. Approving in Twoup tells your agent; it does not touch GitHub. |
+| **Not yet** | Writing to GitHub. Approving or asking for a fix in Twoup tells your agent; it does not touch GitHub. |
 
 ## Install
 
@@ -131,8 +131,13 @@ Everything stays on this machine, in `~/.local/share/twoup/inbox` (or `TWOUP_DIR
 
 ## Your GitHub pull requests
 
-Install [GitHub CLI](https://cli.github.com) and sign in once with `gh auth login`. Twoup then lists your open PRs and the ones waiting for your review. `gh` keeps the login: Twoup never sees a token, and it only reads.
+Install [GitHub CLI](https://cli.github.com) and sign in once with `gh auth login`. Twoup then lists your open PRs and the ones waiting for your review. `gh` keeps the login: Twoup never sees a token, and it only reads. The samples go away once your PRs are there.
 
+- **To decide.** PRs you can act on now. Each one opens with a sentence of facts, such as "Checks fail: lint. Has conflicts. No captures.", and one main button. Code, checks and comments open when you ask for them; failing checks and security warnings are always in sight.
+- **Waiting.** Drafts, PRs whose checks are running, the ones your agent is working on and the ones you postponed. It is folded; `w` opens it.
+- **Ask for a fix.** For your own PR with conflicts, failing checks or requested changes, the request is already written. It stays on this machine, where your agent reads it with `twoup reply`, and the PR waits until there are new commits.
+- **What changed.** A PR you already looked at says what is new since then. One you are reading stays open while others come and go; it only leaves if it is closed on GitHub.
+- **Postpone.** `h` puts a PR off for a day, or until it has new commits. Press it again on that PR, under Waiting, to bring it back.
 - **Evidence.** What an agent sends with `twoup add` joins the PR with the same repository and number. `--repo` takes `owner/name`, or just `name` if only one listed repository is called that: when two are, it joins neither.
 - **Offline.** What was read last is kept in the `github` folder of the inbox, readable only by you, so the window opens with it. It includes code from private repositories. Delete the folder to remove it.
 - **Limits.** It looks at most once a minute while you use the window, less and less often when nothing changes, and not at all while the window is hidden. A PR is only read again when something in it changed. It stops when a tenth of your hourly GitHub allowance is left.
@@ -148,14 +153,16 @@ Install [GitHub CLI](https://cli.github.com) and sign in once with `gh auth logi
 | `s` | Slider or side by side |
 | `+` / `-` / `0` | Zoom the captures in or out, or fit them again |
 | `Shift` + arrows | Move a zoomed capture (dragging and the wheel work too) |
-| `1` `2` `3` | Switch evidence: interface, performance, behavior, code |
-| `r` | Request changes, prefilled with the findings |
+| `1` to `9` | Open or close a kind of evidence, in the order shown: interface, performance, behavior, code, checks, comments |
+| `r` | Request changes or ask for a fix, prefilled with what is wrong |
 | `Ctrl` + `Enter` (`⌘` + `Enter` on macOS) | Send the request |
 | `a` | Approve a PR an agent sent |
 | `m` | Merge a sample PR (asks first if there are findings) |
 | `o` | Open the PR on GitHub |
-| `z` | Undo the last merge or request, also after its notice is gone |
-| `[` | Show or hide the sidebar |
+| `h` | Postpone the PR until tomorrow, or bring it back |
+| `w` | Show or hide what is waiting |
+| `z` | Undo the last answer or postponement, also after its notice is gone |
+| `[` | Show or hide the repositories |
 
 ## Roadmap
 

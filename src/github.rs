@@ -152,32 +152,25 @@ impl Pull {
 
     /// What is known about it, the most pressing first.
     pub fn facts(&self) -> Vec<&'static str> {
-        let mut v = Vec::new();
-        if self.draft {
-            v.push("Draft");
-        }
-        v.push(match self.ci {
-            Ci::None => "No checks",
-            Ci::Running => "Checks are running",
-            Ci::Pass => "Checks pass",
-            Ci::Fail => "Checks fail",
-        });
-        if self.fits == Fits::Conflicts {
-            v.push("Has conflicts");
-        }
-        match self.review {
-            Review::Changes => v.push("Changes requested"),
-            Review::Needed if self.mine => v.push("Needs a review"),
-            _ => {}
-        }
-        v
+        let has = |on: bool, said| on.then_some(said);
+        let all = [
+            has(self.draft, "Draft"),
+            has(self.ci == Ci::Fail, "Checks fail"),
+            has(self.fits == Fits::Conflicts, "Has conflicts"),
+            has(self.review == Review::Changes, "Changes requested"),
+            has(self.ci == Ci::Running, "Checks are running"),
+            has(self.review == Review::Needed && self.mine, "Needs a review"),
+            has(self.ci == Ci::Pass, "Checks pass"),
+            has(self.ci == Ci::None, "No checks"),
+        ];
+        all.into_iter().flatten().collect()
     }
 
     /// Adds what GitHub knows to a PR an agent sent, or to a [`Pull::blank`] one.
     pub fn dress(&self, mut p: Pr) -> Pr {
         let g: &'static Pull = Box::leak(Box::new(self.clone()));
         (p.repo, p.title, p.github) = (&g.repo, &g.title, Some(g));
-        p.evidence = [p.evidence, &[Evidence::Code]].concat().leak();
+        p.evidence = [p.evidence, &[Evidence::Code, Evidence::Checks, Evidence::Comments]].concat().leak();
         p
     }
 
@@ -198,7 +191,6 @@ impl Pull {
             evidence: &[],
             code: &[],
             notes: &[],
-            nitpicks: 0,
             working_on: None,
             note: None,
             github: None,
@@ -245,6 +237,8 @@ pub struct Note {
     pub said: String,
     /// The file it is about, if it is about one.
     pub place: String,
+    /// A warning about security. Those are never left behind a tab.
+    pub alarm: bool,
     at: u64,
 }
 
@@ -706,12 +700,54 @@ fn note(r: &RawNote) -> Option<Note> {
         ("", line) => line.into(),
         (did, line) => format!("{did}: {line}"),
     };
+    let who = r.user.as_ref().map_or("ghost", |u| u.login.trim_end_matches("[bot]"));
     Some(Note {
-        who: r.user.as_ref().map_or("ghost", |u| u.login.trim_end_matches("[bot]")).into(),
+        who: who.into(),
+        alarm: alarm(who, &line),
         said,
         place: r.path.clone().unwrap_or_default(),
         at: r.submitted_at.as_deref().or(r.created_at.as_deref()).and_then(seconds).unwrap_or(0),
     })
+}
+
+/// Whether a comment warns about security: by who wrote it, or by its first line. One that says all
+/// is well doesn't, but only if it says nothing else: a warning too many is better than a hidden one.
+fn alarm(who: &str, line: &str) -> bool {
+    const BOTS: &[&str] = &["github-advanced-security", "gitguardian", "snyk-bot", "socket-security", "semgrep-app", "semgrep-code"];
+    const WORDS: &[&str] = &["security", "vulnerab", "leaked", "exposed secret"];
+    // "No new security issues found": what there is none of, and the words before and after it.
+    const THINGS: &[&str] = &["issue", "issues", "problem", "problems", "vulnerability", "vulnerabilities", "alert", "alerts", "secret", "secrets", "risk", "risks", "finding", "findings", "warnings"];
+    const BEFORE: &[&str] = &["new", "known", "open", "other", "security", "leaked", "exposed", "critical", "high"];
+    const AROUND: &[&str] = &[
+        "security", "vulnerability", "secret", "code", "dependency", "scan", "scanning", "check", "report", "result", "results", "summary", "found", "detected", "were", "was", "have", "been", "in", "this", "the", "pull", "request", "pr",
+        "commit", "all", "clear", "passed",
+    ];
+    let line = line.to_lowercase();
+    if line.contains("cve-") {
+        return true;
+    }
+    // Each word, and whether a part of the sentence ends with it.
+    let words: Vec<(&str, bool)> = line.split_whitespace().map(|w| (w.trim_matches(|c: char| !c.is_alphanumeric()), w.ends_with(|c: char| !c.is_alphanumeric()))).collect();
+    let mut rest = Vec::new();
+    let mut fine = false;
+    let mut at = 0;
+    while at < words.len() {
+        if matches!(words[at], ("no" | "0" | "zero", false)) {
+            let before = words[at + 1..].iter().take_while(|(w, end)| !end && BEFORE.contains(w)).count();
+            if words.get(at + 1 + before).is_some_and(|(w, _)| THINGS.contains(w)) {
+                (fine, at) = (true, at + before + 2);
+                continue;
+            }
+        }
+        rest.extend(Some(words[at].0).filter(|w| !w.is_empty()));
+        at += 1;
+    }
+    if rest.is_empty() || fine && rest.iter().all(|w| AROUND.contains(w)) {
+        return false;
+    }
+    let who = who.to_lowercase();
+    let rest = rest.join(" ");
+    BOTS.iter().any(|b| who.starts_with(b)) || WORDS.iter().any(|w| rest.contains(w))
 }
 
 /// The first line with words in it. Bots start with comments nobody sees and with callouts and boxes to tick.
@@ -808,6 +844,17 @@ pub fn kept(root: &Path, n: usize) -> Vec<News> {
     let Some(i) = read::<Inbox>(&dir.join("inbox.json")) else { return Vec::new() };
     let pull = i.pulls.get(n).and_then(|p| Some(News::Pull { pull: Box::new(p.clone()), detail: Some(Kept::load(&dir, p)?.detail()), trouble: None }));
     [News::Inbox(i)].into_iter().chain(pull).collect()
+}
+
+/// What the list said last about a pull request: the commit it is at, or nothing if it isn't there.
+/// An error if it can't be told, because there is no list or it isn't whole.
+pub fn head(root: &Path, repo: &str, number: u32) -> Result<Option<String>, ()> {
+    let i: Inbox = read(&root.join("github/inbox.json")).ok_or(())?;
+    match i.pulls.into_iter().find(|p| p.named(repo, number)) {
+        Some(p) => Ok(Some(p.head_sha)),
+        None if i.more == 0 && i.refused.is_none() => Ok(None),
+        None => Err(()),
+    }
 }
 
 const NEVER: Duration = Duration::from_secs(86_400);

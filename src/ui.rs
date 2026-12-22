@@ -1,6 +1,6 @@
 //! Small shared pieces.
 
-use crate::data::Status;
+use crate::flow::Tone;
 use crate::theme::*;
 use rune::tok::motion;
 use rune::{Anim, Color, Curve, Easing, El, FocusGroupAxis, LineCap, Shape, Transition, canvas, el, row, text};
@@ -41,15 +41,15 @@ pub fn icon(d: &str, size: f32, c: Color) -> El {
 pub const CROSS: &str = "M5.500 5.500l5 5M10.500 5.500l-5 5";
 pub const CHECK: &str = "M4.500 8.300 7 10.800 11.500 5.600";
 
-pub fn status(t: &Theme, s: Status, size: f32) -> El {
+/// How a pull request looks at a glance. Only a problem is red.
+pub fn tone(t: &Theme, s: Tone, size: f32) -> El {
     const RING: &str = "M8 1.700A6.300 6.300 0 1 1 8 14.300A6.300 6.300 0 1 1 8 1.700Z";
     let sh = Shape::new();
     let sh = match s {
-        Status::New => sh.stroke_svg(RING, 1.5, LineCap::Round, t.text_2).fill_svg("M8 5.800A2.200 2.200 0 1 1 8 10.200A2.200 2.200 0 1 1 8 5.800Z", t.text),
-        Status::Decision => sh.stroke_svg(RING, 1.5, LineCap::Round, t.red).fill_svg("M8 4.800A3.200 3.200 0 1 1 8 11.200A3.200 3.200 0 1 1 8 4.800Z", t.red),
-        Status::Ready => sh.fill_svg("M8 1A7 7 0 1 1 8 15A7 7 0 1 1 8 1Z", t.green).stroke_svg(CHECK, 1.6, LineCap::Round, t.panel),
-        Status::Agent => sh.stroke_svg(RING, 1.5, LineCap::Round, t.text_3).fill_svg("M8 4.500A3.500 3.500 0 0 1 8 11.500Z", t.text_2),
-        Status::Merged => sh.fill_svg("M8 1A7 7 0 1 1 8 15A7 7 0 1 1 8 1Z", t.text_3).stroke_svg(CHECK, 1.6, LineCap::Round, t.panel),
+        Tone::Plain => sh.stroke_svg(RING, 1.5, LineCap::Round, t.text_2).fill_svg("M8 5.800A2.200 2.200 0 1 1 8 10.200A2.200 2.200 0 1 1 8 5.800Z", t.text),
+        Tone::Problem => sh.stroke_svg(RING, 1.5, LineCap::Round, t.red).fill_svg("M8 4.800A3.200 3.200 0 1 1 8 11.200A3.200 3.200 0 1 1 8 4.800Z", t.red),
+        Tone::Good => sh.fill_svg("M8 1A7 7 0 1 1 8 15A7 7 0 1 1 8 1Z", t.green).stroke_svg(CHECK, 1.6, LineCap::Round, t.panel),
+        Tone::Waiting => sh.stroke_svg(RING, 1.5, LineCap::Round, t.text_3).fill_svg("M8 4.500A3.500 3.500 0 0 1 8 11.500Z", t.text_2),
     };
     canvas(sh.view_box(16.0, 16.0)).size(size, size).a11y_hidden()
 }
@@ -57,7 +57,7 @@ pub fn status(t: &Theme, s: Status, size: f32) -> El {
 pub fn keycap(t: &Theme, k: &str, on_primary: bool) -> El {
     let c = match (on_primary, t.dark) {
         (false, _) => t.text_3,
-        (true, true) => Color::srgb(0x52555c),
+        (true, true) => Color::srgb(0x555552),
         (true, false) => t.on_button.alpha(0.55),
     };
     // The button says it as a shortcut, so it isn't part of its name.
