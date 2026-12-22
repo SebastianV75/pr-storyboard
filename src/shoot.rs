@@ -75,6 +75,31 @@ pub fn capture(from: &str, to: &Path, size: [u32; 2]) -> Result<f32, String> {
 
 pub fn open(path: &Path) -> Result<Pixels, String> {
     let bytes = fs::read(path).map_err(|e| format!("can't read {}: {e}", path.display()))?;
+    // Decode PNGs directly without building an unused mip pyramid or cloning mip 0.
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        let img = rune::image::png_rgba8(&bytes).map_err(|e| format!("{} is not an image: {e}", path.display()))?;
+        let (w, h) = img.dimensions();
+        let mut rgba = img.into_raw();
+        if rgba.as_chunks::<4>().0.iter().any(|px| px[3] != 255) {
+            for px in rgba.as_chunks_mut::<4>().0 {
+                let a = px[3];
+                if a == 255 {
+                    continue;
+                }
+                if a == 0 {
+                    px[0] = 0;
+                    px[1] = 0;
+                    px[2] = 0;
+                } else {
+                    let a = u16::from(a);
+                    px[0] = ((u16::from(px[0]) * a + 127) / 255) as u8;
+                    px[1] = ((u16::from(px[1]) * a + 127) / 255) as u8;
+                    px[2] = ((u16::from(px[2]) * a + 127) / 255) as u8;
+                }
+            }
+        }
+        return Ok(Pixels { size: [w, h], rgba });
+    }
     let img = ImageCache::new(Arc::new(|| {})).load(bytes);
     img.wait().map_err(|e| format!("{} is not an image: {e}", path.display()))?;
     img.with_mip(0, |w, h, px| Pixels { size: [w, h], rgba: px.to_vec() }).ok_or_else(|| "empty image".into())
@@ -86,21 +111,62 @@ pub fn changed(a: &Pixels, b: &Pixels, unit: f32) -> Vec<[f32; 4]> {
     const MOST: usize = 5;
     let cell = (8.0 * unit) as u32;
     let [w, h] = b.size;
+    let [aw, ah] = a.size;
     let (cols, rows) = (w.div_ceil(cell) as usize, h.div_ceil(cell) as usize);
-    let at = |p: &Pixels, x: u32, y: u32| -> [u8; 3] {
-        if x >= p.size[0] || y >= p.size[1] {
-            return [255; 3];
-        }
-        let i = (y as usize * p.size[0] as usize + x as usize) * 4;
-        [p.rgba[i], p.rgba[i + 1], p.rgba[i + 2]]
-    };
+    let a_stride = aw as usize * 4;
+    let b_stride = w as usize * 4;
     let mut hit = vec![false; cols * rows];
-    for y in 0..h {
-        for x in 0..w {
-            let c = (y / cell) as usize * cols + (x / cell) as usize;
-            // Small differences are smoothing noise, not a change anyone would see.
-            if !hit[c] && at(a, x, y).iter().zip(at(b, x, y)).any(|(p, q)| p.abs_diff(q) > 24) {
-                hit[c] = true;
+    for cy in 0..rows {
+        let y0 = cy as u32 * cell;
+        let y1 = (y0 + cell).min(h);
+        let hit_row = &mut hit[cy * cols..(cy + 1) * cols];
+        for y in y0..y1 {
+            let row_b = &b.rgba[y as usize * b_stride..(y as usize + 1) * b_stride];
+            if y < ah {
+                let row_a = &a.rgba[y as usize * a_stride..(y as usize + 1) * a_stride];
+                // Entire scanline identical: skip all columns in one SIMD memcmp.
+                if aw == w && row_a == row_b {
+                    continue;
+                }
+                for (cx, cell_hit) in hit_row.iter_mut().enumerate() {
+                    if *cell_hit {
+                        continue;
+                    }
+                    let x0 = cx as u32 * cell;
+                    let x1 = (x0 + cell).min(w);
+                    let x0_b = x0 as usize * 4;
+                    let x1_b = x1 as usize * 4;
+                    let overlap_x1 = x1.min(aw);
+                    let overlap_b = overlap_x1 as usize * 4;
+                    if x0 < overlap_x1 {
+                        let sa = &row_a[x0_b..overlap_b];
+                        let sb = &row_b[x0_b..overlap_b];
+                        if sa != sb
+                            && sa.as_chunks::<4>().0.iter().zip(sb.as_chunks::<4>().0.iter()).any(|(pa, pb)| {
+                                pa[0].abs_diff(pb[0]) > 24 || pa[1].abs_diff(pb[1]) > 24 || pa[2].abs_diff(pb[2]) > 24
+                            })
+                        {
+                            *cell_hit = true;
+                            continue;
+                        }
+                    }
+                    if overlap_x1 < x1
+                        && row_b[overlap_b.max(x0_b)..x1_b].as_chunks::<4>().0.iter().any(|pb| pb[0] < 231 || pb[1] < 231 || pb[2] < 231)
+                    {
+                        *cell_hit = true;
+                    }
+                }
+            } else {
+                for (cx, cell_hit) in hit_row.iter_mut().enumerate() {
+                    if *cell_hit {
+                        continue;
+                    }
+                    let x0 = cx as u32 * cell;
+                    let x1 = (x0 + cell).min(w);
+                    if row_b[x0 as usize * 4..x1 as usize * 4].as_chunks::<4>().0.iter().any(|pb| pb[0] < 231 || pb[1] < 231 || pb[2] < 231) {
+                        *cell_hit = true;
+                    }
+                }
             }
         }
     }
