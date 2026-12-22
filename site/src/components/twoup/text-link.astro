@@ -1,0 +1,7 @@
+---
+interface Props {
+  href: string;
+}
+---
+
+<a href={Astro.props.href} class="underline decoration-line decoration-1 underline-offset-4 hover:decoration-current"><slot /></a>

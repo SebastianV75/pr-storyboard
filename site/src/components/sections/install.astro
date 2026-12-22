@@ -1,0 +1,44 @@
+---
+import CommandBlock from "@/components/twoup/command-block.astro";
+import Section from "@/components/twoup/section.astro";
+import SectionHeading from "@/components/twoup/section-heading.astro";
+import TextLink from "@/components/twoup/text-link.astro";
+import { buttonVariants } from "@/components/ui/button";
+import { downloads, release, repo } from "@/config";
+
+const files = release && downloads(release.version);
+const build = `git clone ${repo}.git
+cd twoup
+cargo install --locked --path .
+twoup`;
+---
+
+<Section id="install">
+  <div>
+    <SectionHeading>{release ? "Install" : "Build it from source"}</SectionHeading>
+    <p class="mt-4 max-w-text-narrow text-pretty text-soft">
+      For Linux (x86_64, glibc 2.39 or newer) and macOS 13 or newer (Apple silicon and Intel).
+    </p>
+  </div>
+  <div class="grid min-w-0 content-start gap-4">
+    {
+      files ? (
+        <>
+          <div class="flex flex-wrap gap-2">
+            <a href={files.linux} class={buttonVariants({ size: "lg" })}>Linux .tar.gz</a>
+            <a href={files.macos} class={buttonVariants({ size: "lg" })}>macOS .dmg</a>
+          </div>
+          <p class="text-pretty text-soft">
+            The macOS app isn’t notarized, so the first time you have to allow it in System Settings. <TextLink href={`${repo}#install`}>Install steps</TextLink>
+          </p>
+          <p class="text-soft">Or build it from source:</p>
+        </>
+      ) : (
+        <p class="max-w-text text-pretty text-soft">
+          There is no download yet. You need <TextLink href="https://rustup.rs">rustup</TextLink>, and the first build takes a few minutes.
+        </p>
+      )
+    }
+    <CommandBlock code={build} label="Commands to build Twoup from source" />
+  </div>
+</Section>

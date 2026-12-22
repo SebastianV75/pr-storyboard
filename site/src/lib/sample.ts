@@ -27,6 +27,20 @@ export const parts: Record<Revision, readonly (readonly [number, number, number,
   ],
 };
 
+/** The colors of the page in the captures. It is the customer's page, so they are not Twoup's tokens. */
+export const paint = {
+  page: "#fff",
+  ink: "#1d2329",
+  muted: "#68737d",
+  rule: "#e4e8eb",
+  accent: "#2b5f8f",
+  chip: "#e6eef5",
+  edge: "#ccd3d8",
+  unpaid: "#9a5b13",
+  file: "#f3f5f7",
+  fileEdge: "#dde2e6",
+} as const;
+
 export const invoices = [
   ["INV-2041", "Northwind Trading", "Dec 18", "$1,240.00"],
   ["INV-2038", "Fabrikam", "Dec 12", "$860.00"],

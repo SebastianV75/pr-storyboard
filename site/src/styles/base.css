@@ -1,0 +1,64 @@
+/* What every page starts from. It only uses tokens. */
+
+@font-face {
+  font-family: "Inter";
+  src: url("../assets/fonts/inter.woff2") format("woff2");
+  font-weight: 400 650;
+  font-display: swap;
+}
+@font-face {
+  font-family: "IBM Plex Mono";
+  src: url("../assets/fonts/plex-mono.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+/* Takes the same room as Inter, so nothing moves when it arrives. */
+@font-face {
+  font-family: "Inter fallback";
+  src: local("Arial"), local("Liberation Sans");
+  size-adjust: 107%;
+  ascent-override: 90%;
+  descent-override: 22%;
+  line-gap-override: 0%;
+}
+
+@layer base {
+  html {
+    background: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    font-feature-settings: "cv11";
+    -webkit-font-smoothing: antialiased;
+    -webkit-text-size-adjust: 100%;
+    scroll-padding-top: 24px;
+  }
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+  :where(a, button, summary, pre):focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 3px;
+    border-radius: var(--radius-focus);
+  }
+}
+
+/* High contrast modes drop shadows, and the focus rings are shadows. */
+@media (forced-colors: active) {
+  :focus-visible {
+    outline: 2px solid Highlight !important;
+    outline-offset: 2px;
+  }
+  .peer:focus-visible ~ div > span {
+    outline: 3px solid Highlight;
+    outline-offset: 2px;
+  }
+}
+
+/* The seam crosses once when the page opens, to show that it moves. */
+@media (prefers-reduced-motion: no-preference) {
+  [data-hero]:not([data-touched]) {
+    animation: var(--animate-develop);
+  }
+}
