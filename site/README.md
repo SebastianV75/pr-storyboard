@@ -38,7 +38,7 @@ In `src/config.ts`, change `release` from `null` to `{ version: "0.1.0" }`. The 
 ## Where things are
 
 - `src/pages/index.astro`: the page and its words. What it says works should match [What works today](../README.md#what-works-today).
-- `src/components/demo.tsx`: the demo. Its pull request is the app's first sample: the words are in `src/lib/sample.ts` (from the app's `src/data.rs`) and `capture.tsx` draws its page with the coordinates of the app's `src/capture.rs`.
+- `src/components/demo.tsx`: the demo. It only shows what the app does today: the outlines are the ones `twoup add` finds in those captures, and the commands and their output are the real ones. The agent is scripted, and the page says so. The words and coordinates are in `src/lib/sample.ts`, and `capture.tsx` draws the captures.
 - `src/styles/global.css`: the colors in [docs/DESIGN.md](../docs/DESIGN.md).
 - `src/assets/fonts/`: the app's Inter, cut down to the characters the page uses, and IBM's own Latin file of Plex Mono, whose license reserves the name for unmodified files. Other characters fall back to a system font.
 - `src/assets/shots/`: `docs/images/agent-*.webp`, resized.

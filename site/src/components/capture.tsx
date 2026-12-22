@@ -1,12 +1,13 @@
-import { invoices, size } from "@/lib/sample";
+import { invoices, type Revision, size } from "@/lib/sample";
 
 const INK = "#1d2329";
 const MUTED = "#68737d";
 const RULE = "#e4e8eb";
 const BLUE = "#2b5f8f";
 
-/** The sample's invoices page, drawn with the same coordinates the app uses in src/capture.rs. */
-export function Capture({ after }: { after: boolean }) {
+/** The invoices page before the pull request, or in one of its revisions. */
+export function Capture({ after }: { after?: Revision }) {
+  const csv = after === 1 ? 640 : 748;
   // The app places text by the top of its line box; SVG places it by the baseline.
   const t = (x: number, y: number, s: string, px: number, weight: number, fill: string, anchor = "start") => (
     <text x={x} y={y + px * 1.014} font-size={px} font-weight={weight} fill={fill} text-anchor={anchor}>
@@ -24,8 +25,12 @@ export function Capture({ after }: { after: boolean }) {
       {t(28, 24, "Invoices", 21, 650, INK)}
       {after && (
         <>
-          <rect x="640" y="24" width="100" height="30" rx="6" fill={BLUE} />
-          {t(690, 31, "Export CSV", 12.5, 500, "#fff", "middle")}
+          <rect x={csv} y="24" width="100" height="30" rx="6" fill={BLUE} />
+          {t(csv + 50, 31, "Export CSV", 12.5, 500, "#fff", "middle")}
+        </>
+      )}
+      {after === 1 && (
+        <>
           <rect x="754.5" y="24.5" width="93" height="29" rx="5.5" fill="#fff" stroke="#ccd3d8" />
           {t(801, 31, "Export PDF", 12.5, 500, INK, "middle")}
         </>
@@ -58,7 +63,7 @@ export function Capture({ after }: { after: boolean }) {
         <>
           <rect x="536.5" y="366.5" width="311" height="39" rx="7.5" fill="#f3f5f7" stroke="#dde2e6" />
           {t(550, 378, "invoices.csv", 13, 500, INK)}
-          {t(834, 378, "1,284 rows, 212 kB", 13, 400, MUTED, "end")}
+          {t(834, 378, after === 1 ? "1,284 rows, 212 kB" : "4 rows, 1 kB", 13, 400, MUTED, "end")}
         </>
       )}
     </svg>

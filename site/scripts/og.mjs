@@ -10,7 +10,7 @@ const { page, close } = await open({
 });
 await page.addStyleTag({
   content: `header nav, header button, [data-hero] a, [data-hero] > div > div:not(:first-child) { display: none !important }
-    [data-hero] > div:nth-child(2) { padding-bottom: 44px }`,
+    [data-hero] .noscript\\:hidden { display: none !important }`,
 });
 await page.waitForTimeout(200);
 await page.screenshot({ path: fileURLToPath(new URL("../public/og.png", import.meta.url)) });
