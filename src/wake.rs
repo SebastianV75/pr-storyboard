@@ -414,7 +414,7 @@ impl T3 {
             return Err(why);
         }
         match made.as_slice() {
-            [_] if repos.len() == 1 && asking => Err("its thread in T3 Code asked you something else, and would take this as the answer. Answer it there first".into()),
+            [_] if repos.len() == 1 && asking => Err("its thread in T3 Code asked you something else, and would take this as the answer. Answer it there, and ask it to read this one with twoup reply".into()),
             [one] if repos.len() == 1 && !one.starts_with('-') => Ok(one.clone()),
             [_, _, ..] | [_] => Err("more than one thread in T3 Code may have made it".into()),
             [] if heard => Err("no thread in T3 Code made it".into()),
@@ -508,7 +508,13 @@ fn round(root: &Path, find: &impl Fn() -> Option<T3>, began: u64) {
                     continue;
                 }
             }
-            let pr = about(&dir, &n.answer).filter(|(repo, pr)| counts(root, repo, *pr, &n.answer));
+            let about = about(&dir, &n.answer);
+            // The list may be incomplete, and it could have been merged since.
+            if (n.since > 0 || now() > n.due + STALE) && n.answer.head.is_some() && about.as_ref().is_some_and(|(repo, pr)| github::head(root, repo, *pr).is_err()) {
+                let _ = edit(&dir, |v| set(v, &n.answer, &State::Waiting, State::Failed("Twoup could not find it on GitHub to see if there are newer commits".into())));
+                continue;
+            }
+            let pr = about.filter(|(repo, pr)| counts(root, repo, *pr, &n.answer));
             let mine = edit(&dir, |v| match &pr {
                 // Taken back, held or read since it was looked at.
                 Some(_) => v.iter().any(|o| o.answer == n.answer && o.due <= now()) && set(v, &n.answer, &State::Waiting, State::Sending),

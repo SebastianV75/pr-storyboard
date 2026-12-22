@@ -1720,7 +1720,14 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     let looked = notice_look(s, clock, tx);
     let updated = update_view::poll(s, tx);
     let told = take_told(s);
-    late || arrived || sent || closed || aged || looked || updated || take_told(s) || take_told(s) || told
+    late || arrived || sent || closed || aged || looked || updated || told
+}
+
+/// What came of telling agents since the last frame.
+fn take_told(s: &mut App) -> bool {
+    let Some(v) = s.tellings.as_ref().and_then(|r| r.try_iter().last()) else { return false };
+    s.hear_told(v);
+    true
 }
 
 /// Counts down what waits to be sent, and takes in how the rest went.

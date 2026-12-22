@@ -364,7 +364,8 @@ fn an_answer_that_is_no_longer_fresh_waits_until_github_is_read() {
     let b = Box5::new("stale");
     let github = b.root().join("github");
     fs::create_dir_all(&github).unwrap();
-    let list = |read| keep(&github, "inbox.json", &github::Inbox { read, more: 1, ..Default::default() }).unwrap();
+    let pull = github::Pull { repo: "Ana/shop".into(), number: 5, head_sha: "abc".into(), ..b.0.inbox().pulls[0].clone() };
+    let list = |read| keep(&github, "inbox.json", &github::Inbox { read, more: 1, pulls: vec![pull.clone()], ..Default::default() }).unwrap();
     let ask = |words: &str| {
         let d = Decision { head: Some("abc".into()), ..b.ask(words) };
         inbox::answer(&b.dir(), None).unwrap();
@@ -405,6 +406,13 @@ fn an_answer_that_is_no_longer_fresh_waits_until_github_is_read() {
     list(now());
     b.round();
     assert_eq!((b.times(), b.state(&d)), (3, Some(State::Sent)));
+    // The list isn't whole and it is not in it: it could have been merged.
+    let d = ask("Lighter");
+    later(86_400);
+    keep(&github, "inbox.json", &github::Inbox { read: now(), more: 1, ..Default::default() }).unwrap();
+    b.round();
+    assert!(matches!(b.state(&d), Some(State::Failed(why)) if why.contains("could not find it on GitHub")));
+    assert_eq!(b.times(), 3);
 }
 
 #[test]
