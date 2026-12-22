@@ -2,23 +2,51 @@
 
 A review inbox for pull requests written by parallel coding agents. Each PR becomes a short storyboard, so you can decide in seconds without reading the whole diff.
 
-Status: clickable prototype with sample data. Nothing is connected to GitHub or to a real agent.
+Status: native desktop mockup with sample data. Nothing is connected to GitHub or to a real agent yet.
 
-## Try it
+## Run it
 
-Open `index.html` in a browser. There is no build step, no dependency and no network request.
+```sh
+cargo run --release
+```
+
+It needs Rust 1.99.1, which `rustup` installs from `rust-toolchain.toml`. The first build compiles the UI framework and takes a few minutes.
 
 | Key | Action |
 | --- | --- |
 | `j` / `k` | Next / previous PR |
-| `a` | Approve and merge (asks first if there are open issues) |
-| `r` | Request changes, prefilled with the issues found |
-| `p` | Pause or resume the agent |
-| `1` `2` `3` | Inbox, Needs decision, Ready |
-| `Ctrl`/`Cmd` + `Enter` | Send the request |
-| `?` | All shortcuts |
+| `n` | Next finding, and the spot that shows it |
+| `b` | Flip between before and after |
+| `s` | Slider or side by side |
+| `1` `2` `3` | Switch evidence: interface, performance, behavior, code |
+| `r` | Request changes, prefilled with the findings |
+| `Ctrl` + `Enter` | Send the request |
+| `m` | Merge (asks first if there are findings) |
+| `z` | Undo the last merge or request |
+| `[` | Show or hide the sidebar |
 
-After you send a request, a simulated agent answers in 6 seconds and fixes the issues you left selected. Reloading resets the sample data. The before and after images are drawings, not real screenshots.
+## Design
+
+- **Native and small.** Rust with [Rune](https://github.com/anomalyco/rune), pinned to one commit because the framework is young. No browser and no web server.
+- **Evidence first.** The largest thing on screen is a before and after: captures, measurements, a timeline of what the system does, or the code.
+- **It points at the spot.** Each finding has a number, and the same number sits on the pixel, metric, moment or line where it happens.
+- **Your own words.** The request is shown as you wrote it, with the unmet part underlined.
+- **Red means a problem, green an improvement.** The interface itself is neutral grey, in dark and light. [Linear](https://linear.app) is the reference.
+
+## Code
+
+| File | What it holds |
+| --- | --- |
+| `src/main.rs` | State, keyboard and the scenes used for screenshots |
+| `src/view.rs` | Window layout: sidebar, list and the open PR |
+| `src/evidence.rs` | Before/after panels and their pins |
+| `src/capture.rs` | Drawn stand-ins for real captures |
+| `src/data.rs` | Sample PRs |
+| `src/theme.rs`, `src/ui.rs` | Colors, type and shared controls |
+
+`cargo test` drives the window without a display. In a debug build, `cargo run -- --scene sessions --snap out.png --size 1440x900 --theme light` saves a picture, and `--list-scenes` lists the scenes.
+
+Fonts are Inter and IBM Plex Mono, under the SIL Open Font License 1.1 (`assets/fonts/`). `index.html` is the earlier web prototype, kept for reference.
 
 ## Concept
 
@@ -43,7 +71,7 @@ Collected on 2026-12-21. Quotes and numbers are transcribed from research notes;
 | --- | --- | --- |
 | "I got so tired of dumb code review agents flooding every PR with verbose comments about things nobody cares about." The author cares about architectural impact, not class names. | @JorgeCastilloPr, Dec 9, 86 likes | Hide nitpicks, lead with impact |
 | "Agents write more code than any of us can review. We often end up skimming the PR/diff and pushing. Current review methods do not prove the code is correct or does what we asked." Latent Space reportedly ranked this trend #2 for 2026. | @Dekrov_Dev, Dec 21; @alexlavaee, Oct 21 | Request vs result comes first |
-| Interest in "mission control" for parallel agents around the Antigravity Mobile launch | Several posts, Dec 21 | One inbox that works on a phone |
+| Interest in "mission control" for parallel agents around the Antigravity Mobile launch | Several posts, Dec 21 | One inbox for every agent; phone later |
 | Merged PRs and agent traces used as evals for review quality and specs | @BHolmesDev, Dec 18, 891 likes | Past PRs can test our verdicts |
 | JFrog report of about 5,000 fake skills on `skills.sh` spreading malware | @psoheil, Dec 21 | Show what an agent ran and touched |
 | Demand for a branch or draft mode before agents affect production data | @Klehmann79, Dec 21 | Make irreversible changes obvious |
@@ -56,11 +84,11 @@ Collected on 2026-12-21. Quotes and numbers are transcribed from research notes;
 
 ## Next iterations
 
-1. **Real PRs, read-only.** A small local script uses `gh` to export PRs, checks and bot comments into the prototype's data shape. Tests whether the storyboard holds up on real work.
+1. **Real PRs, read-only.** The app reads PRs, checks and bot comments through the local `gh` login. Tests whether the storyboard holds up on real work.
 2. **Real loop-back.** Send the change request to the agent session or worktree that opened the PR, and bring its next revision back to the inbox.
 3. **Verdict engine and evals.** Generate request vs result and blast radius from the prompt and diff, linking each claim to code. Score it against merged PRs with known problems.
 
-Later: the few diff lines behind each issue, a log of commands and skills the agent used, preview environments, and draft mode for data changes.
+Later: a phone companion to review and answer away from the desk, the few diff lines behind each issue, a log of commands and skills the agent used, preview environments, and draft mode for data changes.
 
 ## Open questions
 

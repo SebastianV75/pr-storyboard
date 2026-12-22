@@ -1,0 +1,532 @@
+//! The window: views on the left, the list, and the open pull request.
+
+use crate::data::{Evidence, Met, PRS, Status};
+use crate::theme::*;
+use crate::ui::*;
+use crate::{App, Filter, evidence};
+use rune::{Align, Cx, El, ScrollSpec, Span, Transition, Tx, col, el, rich, row, text};
+use rune_kit::diff::{Annotation, DiffView};
+use rune_kit::{Kit, TextArea};
+
+const SIDEBAR: f32 = 216.0;
+const LIST: f32 = 316.0;
+const PAD: f32 = 32.0;
+
+pub fn view(s: &App, cx: &mut Cx<App>) -> El {
+    let dark = s.dark.unwrap_or(cx.system_dark());
+    let t = theme(dark);
+    let k = &s.kits[dark as usize];
+    let (w, _) = cx.window_size();
+    let side = s.sidebar.unwrap_or(w >= 1200.0);
+    s.sidebar_shown.set(side);
+    let detail_w = w - if side { SIDEBAR } else { 8.0 } - 8.0 - LIST;
+
+    let panel = row()
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .radius(10.0)
+        .clip_rounded(10.0)
+        .fill(t.panel)
+        .child(list(s, &t))
+        .child(detail(s, &t, k, detail_w));
+    let framed = row().grow(1.0).min_w(0.0).h_full().radius(10.0).border(1.0, t.line).child(panel);
+    let mut body = row().w_full().h_full().fill(t.ground);
+    if side {
+        body = body.child(sidebar(s, &t));
+    }
+    body.child(row().key("panel").grow(1.0).min_w(0.0).h_full().py(8.0).pr(8.0).pl(if side { 0.0 } else { 8.0 }).child(framed))
+}
+
+fn sidebar(s: &App, t: &Theme) -> El {
+    let item = |key: &str, lead: El, label: &str, n: usize, on: bool| {
+        let mut e = row()
+            .key(format!("nav-{key}"))
+            .role("button")
+            .label(label.to_owned())
+            .checked(on)
+            .focusable(true)
+            .w_full()
+            .h(30.0)
+            .px(9.0)
+            .gap(9.0)
+            .items_center()
+            .radius(7.0)
+            .hover_fill(t.active)
+            .child(lead)
+            .child(text(label.to_owned()).font(MEDIUM).color(if on { t.text } else { t.text_2 }).grow(1.0))
+            .child(text(n.to_string()).font(SMALL).color(t.text_3));
+        if on {
+            e = e.fill(t.active);
+        }
+        e
+    };
+    let on = |f| s.filter == f;
+    let mut e = col().key("sidebar").w(SIDEBAR).h_full().px(10.0).pt(14.0).pb(12.0).gap(2.0);
+    e = e
+        .child(
+            row().h(30.0).px(9.0).mb(10.0).gap(9.0).items_center().child(
+                // Two frames, one over the other: before and after.
+                el().size(16.0, 16.0)
+                    .child(el().absolute(0.0, 0.0).size(11.0, 11.0).radius(3.0).border(1.4, t.text_3))
+                    .child(el().absolute(5.0, 5.0).size(11.0, 11.0).radius(3.0).fill(t.text)),
+            )
+            .child(text("Storyboard").font(MEDIUM.tracking(-0.1)).color(t.text)),
+        )
+        .child(
+            item("all", icon("M2.500 9 4 3.500h8L13.500 9v3.500h-11zM2.500 9h3l1 1.500h3l1-1.500h3", 16.0, t.text_2), "Inbox", s.count(None), on(Filter::All))
+                .on_press(|s: &mut App| s.set_filter(Filter::All)),
+        );
+    for (st, label) in [(Status::Decision, "Needs decision"), (Status::Ready, "Ready to merge"), (Status::Agent, "With the agent")] {
+        e = e.child(
+            item(label, status(t, st, 15.0), label, s.count(Some(st)), on(Filter::Only(st)))
+                .on_press(move |s: &mut App| s.set_filter(Filter::Only(st))),
+        );
+    }
+    e = e.child(text("Repositories").font(SMALL).color(t.text_3).pl(9.0).mt(20.0).mb(4.0));
+    for r in ["harbor-web", "harbor-api"] {
+        let n = (0..PRS.len()).filter(|&i| PRS[i].repo == r && s.status[i] != Status::Merged).count();
+        let lead = icon("M4 2.500v11M4 10.500c0-3 8-1.500 8-5.500M12 5V2.500", 16.0, t.text_3);
+        e = e.child(item(r, lead, r, n, s.repo == Some(r)).on_press(move |s: &mut App| {
+            s.repo = if s.repo == Some(r) { None } else { Some(r) };
+            s.settle_selection();
+        }));
+    }
+    let hidden: u32 = (0..PRS.len()).filter(|&i| s.status[i] != Status::Merged).map(|i| PRS[i].nitpicks).sum();
+    e.child(el().grow(1.0))
+        .child(text(format!("{hidden} nitpicks hidden")).font(SMALL).color(t.text_3).pl(9.0).help("Naming, formatting and style comments from bots. They never change a decision."))
+        .child(text("Sample data").font(SMALL).color(t.text_3).pl(9.0))
+}
+
+fn list(s: &App, t: &Theme) -> El {
+    let title = match s.filter {
+        Filter::All => "Inbox",
+        Filter::Only(Status::Decision) => "Needs decision",
+        Filter::Only(Status::Ready) => "Ready to merge",
+        Filter::Only(_) => "With the agent",
+    };
+    let head = row()
+        .w_full()
+        .h(48.0)
+        .pl(18.0)
+        .pr(10.0)
+        .items_center()
+        .child(text(title).font(MEDIUM).color(t.text).grow(1.0))
+        .child(
+            icon_button(t, "theme", "Switch theme", "M8 2.500a5.500 5.500 0 1 0 0 11zM8 2.500a5.500 5.500 0 0 1 0 11")
+                .on_press({
+                    let dark = t.dark;
+                    move |s: &mut App| s.dark = Some(!dark)
+                }),
+        )
+        .child(
+            icon_button(t, "toggle-side", "Show or hide the sidebar", "M2.500 3.500h11v9h-11zM6.500 3.500v9")
+                .on_press(|s: &mut App| s.toggle_sidebar()),
+        );
+    let v = s.visible();
+    let mut rows = col().w_full().px(8.0).pb(12.0).gap(1.0);
+    let mut group = None;
+    for &i in &v {
+        let st = s.status[i];
+        if s.filter == Filter::All && group != Some(st) {
+            let (label, first) = (
+                match st {
+                    Status::Decision => "Needs your decision",
+                    Status::Ready => "Ready to merge",
+                    _ => "With the agent",
+                },
+                group.is_none(),
+            );
+            rows = rows.child(text(label).key(format!("group-{label}")).font(SMALL).color(t.text_3).pl(10.0).mt(if first { 2.0 } else { 16.0 }).mb(5.0));
+            group = Some(st);
+        }
+        rows = rows.child(list_row(s, t, i));
+    }
+    if v.is_empty() {
+        rows = rows.child(text("Nothing here").font(BODY).color(t.text_3).pl(10.0).mt(8.0));
+    }
+    col()
+        .w(LIST)
+        .h_full()
+        .border_sides([0.0, 1.0, 0.0, 0.0], t.line)
+        .child(head)
+        .child(el().grow(1.0).min_h(0.0).w_full().child(col().key("list").w_full().h_full().scroll(ScrollSpec::default()).child(rows)))
+}
+
+/// What the list says about a PR: the worst thing found, or what happens next.
+fn summary(s: &App, i: usize) -> String {
+    let p = &PRS[i];
+    match s.status[i] {
+        Status::Agent => format!("{} is working on it", p.agent),
+        _ => p.findings.first().map_or("Does what you asked".into(), |f| f.title.into()),
+    }
+}
+
+fn list_row(s: &App, t: &Theme, i: usize) -> El {
+    let p = &PRS[i];
+    let on = s.sel == i;
+    let mut e = row()
+        .key(format!("pr-{}", p.id))
+        .role("button")
+        .label(format!("{}. {}", p.title, summary(s, i)))
+        .checked(on)
+        .focusable(true)
+        .w_full()
+        .px(10.0)
+        .py(9.0)
+        .gap(10.0)
+        .radius(8.0)
+        .hover_fill(if on { t.active } else { t.hover })
+        .transition(Transition::opacity())
+        .on_press(move |s: &mut App| s.open(i))
+        .child(el().pt(1.500).child(status(t, s.status[i], 15.0)))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(1.0)
+                .child(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .child(text(p.title).font(MEDIUM).color(t.text).truncate().grow(1.0))
+                        .child(text(p.age).font(SMALL.lh(19.0)).color(t.text_3)),
+                )
+                .child(text(summary(s, i)).font(SMALL.lh(17.0)).color(t.text_2).truncate()),
+        );
+    if on {
+        e = e.fill(t.active);
+    }
+    e
+}
+
+fn detail(s: &App, t: &Theme, k: &Kit, w: f32) -> El {
+    if s.status[s.sel] == Status::Merged {
+        return col()
+            .grow(1.0)
+            .h_full()
+            .center()
+            .gap(6.0)
+            .child(text("All clear").font(TITLE).color(t.text))
+            .child(text("New pull requests show up here.").font(BODY).color(t.text_2))
+            .child(toast(s, t).unwrap_or(el()));
+    }
+    let p = s.pr();
+    let inner = (w - PAD * 2.0).min(1040.0);
+    let mut page = col()
+        .key(format!("page-{}", p.id))
+        .w(inner)
+        .pt(26.0)
+        .pb(if s.composing { 28.0 } else { 72.0 })
+        .child(text(p.title).font(TITLE).color(t.text).wrap())
+        .child(meta(s, t).mt(8.0))
+        .child(ask(s, t).mt(18.0));
+    if !p.findings.is_empty() {
+        page = page.child(findings(s, t).mt(18.0));
+    }
+    page = page.child(evidence_panel(s, t, k, inner).mt(26.0)).child(results(t, s, inner).mt(32.0));
+
+    let scroll = col()
+        .key(format!("detail-{}", p.id))
+        .w_full()
+        .h_full()
+        .items_center()
+        .scroll(ScrollSpec::default())
+        .child(page);
+    let mut e = col()
+        .w(w)
+        .h_full()
+        .child(top_bar(s, t))
+        .child(el().grow(1.0).min_h(0.0).w_full().child(scroll));
+    if s.composing {
+        e = e.child(composer(s, t, k, inner));
+    }
+    if let Some(b) = toast(s, t).filter(|_| !s.composing) {
+        e = e.child(b);
+    }
+    e
+}
+
+fn toast(s: &App, t: &Theme) -> Option<El> {
+    let (_, _, said) = s.undo.as_ref()?;
+    Some(
+        row().key("toast").pin(None, None, Some(20.0), Some(20.0)).transition(Transition::offset(0.0, 8.0)).child(
+            row()
+                .h(38.0)
+                .pl(14.0)
+                .pr(5.0)
+                .gap(14.0)
+                .items_center()
+                .radius(10.0)
+                .fill(t.popover)
+                .border(1.0, t.line_strong)
+                .shadow(8.0, 24.0, rune::Color::BLACK.alpha(if t.dark { 0.5 } else { 0.12 }))
+                .child(text(said.clone()).font(MEDIUM).color(t.text))
+                .child(button(t, "undo", "Undo", Some("Z"), false).on_press(|s: &mut App| s.undo())),
+        ),
+    )
+}
+
+fn top_bar(s: &App, t: &Theme) -> El {
+    let p = s.pr();
+    let mut e = row()
+        .w_full()
+        .h(48.0)
+        .pl(18.0)
+        .pr(10.0)
+        .gap(8.0)
+        .items_center()
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
+        .child(text(p.repo).font(BODY).color(t.text_2))
+        .child(icon("M6.500 4.500 10 8l-3.500 3.500", 12.0, t.text_3))
+        .child(text(format!("#{}", p.id)).font(NUMBER).color(t.text))
+        .child(el().grow(1.0));
+    if s.status[s.sel] == Status::Agent {
+        return e.child(status(t, Status::Agent, 15.0)).child(text(format!("{} is working on your request", p.agent)).font(BODY).color(t.text_2).pr(8.0));
+    }
+    let n = p.findings.len();
+    if s.confirming {
+        let what = if n == 1 { "this finding".to_owned() } else { format!("{n} findings") };
+        e = e
+            .child(text(format!("Merge with {what} open?")).font(MEDIUM).color(t.text).pr(4.0))
+            .child(button(t, "cancel-merge", "Cancel", Some("Esc"), false).on_press(|s: &mut App| s.confirming = false))
+            .child(button(t, "merge", "Merge anyway", Some("M"), true).on_press(|s: &mut App| s.merge()));
+        return e;
+    }
+    // The likely next step is the filled one.
+    let ready = n == 0;
+    e.child(button(t, "request", "Request changes", Some("R"), !ready).on_press(|s: &mut App, tx: &mut Tx| s.compose(tx)))
+        .child(button(t, "merge", "Merge", Some("M"), ready).on_press(|s: &mut App| s.merge()))
+}
+
+fn meta(s: &App, t: &Theme) -> El {
+    let p = s.pr();
+    let d = s.diffs[s.sel].files();
+    let (a, r) = d.iter().fold((0, 0), |(a, r), f| (a + f.additions(), r + f.deletions()));
+    let small = |x: String| text(x).font(SMALL).color(t.text_2).single_line();
+    let mut e = row().gap(16.0).items_center().child(small(format!("{}, {} ago", p.agent, p.age))).child(
+        row().gap(6.0).child(small(format!("+{a}"))).child(small(format!("−{r}"))),
+    );
+    for (name, result, ok) in p.checks {
+        let c = if *ok { t.green } else { t.red };
+        e = e.child(
+            row()
+                .gap(5.0)
+                .items_center()
+                .child(icon(if *ok { CHECK } else { "M5 5l6 6M11 5l-6 6" }, 14.0, c))
+                .child(text(format!("{name} {result}")).font(SMALL).color(if *ok { t.text_2 } else { t.red })),
+        );
+    }
+    e
+}
+
+/// The request in the person's words, with the part that was missed marked.
+fn ask(s: &App, t: &Theme) -> El {
+    let p = s.pr();
+    let (mut full, mut spans) = (String::new(), Vec::new());
+    for (part, met) in p.prompt {
+        let from = full.len();
+        full.push_str(part);
+        if !met {
+            spans.push(Span::new(from, full.len()).color(t.text).underline(t.red));
+        }
+    }
+    let mut e = col().w_full().gap(8.0).child(rich(full, spans).font(LEAD).color(t.text_2).w_full());
+    if s.status[s.sel] == Status::Agent {
+        for a in &s.asked[s.sel] {
+            e = e.child(
+                row()
+                    .gap(10.0)
+                    .pl(12.0)
+                    .border_sides([0.0, 0.0, 0.0, 2.0], t.line_strong)
+                    .child(text("You asked").font(BODY).color(t.text_3))
+                    .child(text(a.clone()).font(BODY).color(t.text).wrap().shrink()),
+            );
+        }
+    }
+    e
+}
+
+fn findings(s: &App, t: &Theme) -> El {
+    let mut e = col().w_full().gap(2.0);
+    for (i, f) in s.pr().findings.iter().enumerate() {
+        let on = s.focus == i;
+        let mut r = row()
+            .key(format!("finding-{i}"))
+            .role("button")
+            .label(f.title)
+            .checked(on)
+            .focusable(true)
+            .w_full()
+            .h(36.0)
+            .px(10.0)
+            .gap(10.0)
+            .items_center()
+            .radius(8.0)
+            .hover_fill(t.red_soft)
+            .on_press(move |s: &mut App| s.point(i))
+            .child(evidence::pin(t, i, on))
+            .child(text(f.title).font(MEDIUM).color(t.text).truncate().grow(1.0))
+            .child(text(f.place).font(MONO).color(t.text_3).single_line());
+        if on {
+            r = r.fill(t.red_soft);
+        }
+        e = e.child(r);
+    }
+    e
+}
+
+fn evidence_panel(s: &App, t: &Theme, k: &Kit, w: f32) -> El {
+    let p = s.pr();
+    let mut tabs = row().role("tablist").w_full().gap(6.0).items_center();
+    for (i, ev) in p.evidence.iter().enumerate() {
+        let n = p.findings.iter().filter(|f| f.evidence == i).count();
+        tabs = tabs.child(tab(t, format!("tab-{i}"), ev.name(), s.tab == i, Some(n)).on_press(move |s: &mut App| s.show(i)));
+    }
+    tabs = tabs.child(el().grow(1.0));
+    if let Evidence::Interface(_) = s.evidence() {
+        let opt = |key: &str, label: &str, on: bool| {
+            row()
+                .key(key.to_owned())
+                .role("radio")
+                .label(label.to_owned())
+                .checked(on)
+                .focusable(true)
+                .h(28.0)
+                .px(8.0)
+                .items_center()
+                .child(text(label.to_owned()).font(BODY).color(if on { t.text } else { t.text_3 }))
+        };
+        tabs = tabs
+            .child(opt("mode-slide", "Slider", !s.side_by_side).on_press(|s: &mut App| s.side_by_side = false))
+            .child(opt("mode-sides", "Side by side", s.side_by_side).on_press(|s: &mut App| s.side_by_side = true));
+    }
+    let body = match s.evidence() {
+        Evidence::Interface(c) => evidence::interface(s, t, c, w),
+        Evidence::NoCapture(f) => evidence::no_capture(t, f),
+        Evidence::Performance(d) => evidence::performance(s, t, d, w),
+        Evidence::Behavior => evidence::behavior(s, t, w),
+        Evidence::Code => code(s, t, k, w),
+    };
+    col().w_full().gap(12.0).child(tabs).child(body)
+}
+
+fn code(s: &App, t: &Theme, k: &Kit, w: f32) -> El {
+    let t2 = *t;
+    let lines: usize = s.pr().code.iter().map(|(_, a, b)| a.lines().count().max(b.lines().count()) + 5).sum();
+    let h = (lines as f32 * 21.0 + s.pr().notes.len() as f32 * 44.0).clamp(150.0, 460.0);
+    let diff = DiffView::new(|s: &App| &s.diffs[s.sel], |s: &mut App| {
+        let i = s.sel;
+        &mut s.diffs[i]
+    })
+    .key(format!("diff-{}", s.pr().id))
+    .annotation(move |s: &App, a: &Annotation| {
+        let i: usize = a.id.parse().unwrap_or(0);
+        let f = &s.pr().findings[i];
+        row()
+            .w_full()
+            .h(40.0)
+            .px(12.0)
+            .gap(10.0)
+            .items_center()
+            .fill(t2.red_soft)
+            .child(evidence::pin(&t2, i, true))
+            .child(text(f.title).font(MEDIUM).color(t2.text).truncate())
+    })
+    .build(s, k);
+    el().w(w).h(h).clip_rounded(9.0).child(diff).child(el().absolute(0.0, 0.0).size(w, h).radius(9.0).border(1.0, t.line_strong))
+}
+
+fn results(t: &Theme, s: &App, w: f32) -> El {
+    let p = s.pr();
+    let ask_w = (w * 0.27).min(240.0);
+    let mut e = col().w_full().child(text("What you asked, what you got").font(MEDIUM).color(t.text).mb(8.0));
+    for (met, asked, got, place) in p.results {
+        let (d, c) = match met {
+            Met::Yes => (CHECK, t.green),
+            Met::No => ("M5 5l6 6M11 5l-6 6", t.red),
+            Met::Extra => ("M8 4.500v7M4.500 8h7", t.red),
+        };
+        e = e.child(
+            row()
+                .w_full()
+                .min_h(38.0)
+                .py(9.0)
+                .gap(10.0)
+                .border_sides([1.0, 0.0, 0.0, 0.0], t.line)
+                .child(el().pt(1.500).child(icon(d, 16.0, c)))
+                .child(text(*asked).font(BODY).color(if *met == Met::Extra { t.text_3 } else { t.text_2 }).wrap().w(ask_w))
+                .child(text(*got).font(BODY).color(t.text).wrap().grow(1.0).min_w(0.0))
+                .child(text(*place).font(MONO.lh(19.0)).color(t.text_3).align(Align::End).single_line()),
+        );
+    }
+    e.child(
+        row()
+            .w_full()
+            .pt(10.0)
+            .border_sides([1.0, 0.0, 0.0, 0.0], t.line)
+            .child(text(format!("{} {} nitpicks hidden.", p.undo, p.nitpicks)).font(SMALL).color(t.text_3)),
+    )
+}
+
+fn composer(s: &App, t: &Theme, k: &Kit, w: f32) -> El {
+    let p = s.pr();
+    let mut c = col().w(w).gap(2.0);
+    for (i, f) in p.findings.iter().enumerate() {
+        let on = s.include.get(i).copied().unwrap_or(false);
+        let mut box_ = el().size(16.0, 16.0).radius(5.0).center();
+        box_ = if on { box_.fill(t.button).child(icon(CHECK, 16.0, t.on_button)) } else { box_.border(1.2, t.text_3) };
+        c = c.child(
+            row()
+                .key(format!("include-{i}"))
+                .role("checkbox")
+                .checked(on)
+                .label(f.request)
+                .focusable(true)
+                .w_full()
+                .min_h(32.0)
+                .py(6.0)
+                .gap(10.0)
+                .items_center()
+                .on_press(move |s: &mut App| {
+                    if let Some(b) = s.include.get_mut(i) {
+                        *b = !*b;
+                    }
+                })
+                .child(box_)
+                .child(text(f.request).font(BODY).color(if on { t.text } else { t.text_3 }).wrap().shrink()),
+        );
+    }
+    let send = button(t, "send", "Send", Some("Ctrl ↵"), true);
+    let send = if s.can_send() { send.on_press(|s: &mut App| s.send()) } else { send.opacity(0.4) };
+    let field = TextArea::new(&s.note)
+        .plain()
+        .auto_grow(1, 6)
+        .width(None)
+        .label("Add your own words")
+        .placeholder(if p.findings.is_empty() { "What should change?" } else { "Add anything else" })
+        .return_inserts_newline(true)
+        .on_edit(|s: &mut App| &mut s.note)
+        .on_submit(|s: &mut App, _| s.send())
+        .build(k);
+    c = c
+        .child(el().key("note").w_full().mt(8.0).radius(8.0).fill(t.panel).border(1.0, t.line_strong).child(field))
+        .child(
+            row()
+                .w_full()
+                .mt(8.0)
+                .gap(8.0)
+                .justify_end()
+                .child(button(t, "cancel", "Cancel", Some("Esc"), false).on_press(|s: &mut App| s.composing = false))
+                .child(send),
+        );
+    col()
+        .key("composer")
+        .w_full()
+        .items_center()
+        .py(14.0)
+        .fill(t.raised)
+        .border_sides([1.0, 0.0, 0.0, 0.0], t.line_strong)
+        .transition(Transition::offset(0.0, 12.0))
+        .child(c)
+}
