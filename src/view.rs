@@ -14,7 +14,11 @@ use rune_kit::{Kit, TextArea};
 
 const SIDEBAR: f32 = 216.0;
 const LIST: f32 = 316.0;
+/// The list in a small window, where the evidence needs the room more.
+const LIST_NARROW: f32 = 272.0;
 const PAD: f32 = 32.0;
+/// From here on, what was asked and what came back fit next to each other.
+const TWO_UP: f32 = 820.0;
 /// A finding's row, and the step from one to the next.
 const FINDING: f32 = 36.0;
 const FINDING_STEP: f32 = FINDING + 2.0;
@@ -326,7 +330,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let shown = s.sidebar;
     s.sidebar_shown.set(shown);
     let side = shown && wide;
-    let detail_w = w - if side { SIDEBAR } else { 8.0 } - 8.0 - LIST;
+    let list_w = if w < 1080.0 { LIST_NARROW } else { LIST };
+    let detail_w = w - if side { SIDEBAR } else { 8.0 } - 8.0 - list_w;
     let inner = (detail_w - PAD * 2.0).min(((h - 360.0) * 2.0).clamp(1040.0, 1320.0));
 
     s.room.set([inner, (h - 200.0).clamp(320.0, 640.0)]);
@@ -345,7 +350,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .radius(10.0)
         .clip_rounded(10.0)
         .fill(t.panel)
-        .child(list(s, &t))
+        .child(list(s, &t, list_w))
         .child(detail(s, &t, k, detail_w, inner));
     let framed = row().grow(1.0).min_w(0.0).h_full().radius(10.0).border(1.0, t.line).child(panel);
     let mut body = row().w_full().h_full().fill(t.ground).on_window_focus(|s: &mut App, on, tx| s.look(tx.window_visible(), !on));
@@ -462,7 +467,7 @@ fn only(s: &mut App, repo: Option<&'static str>, tx: &mut Tx) {
     picked(s);
 }
 
-fn list(s: &App, t: &Theme) -> El {
+fn list(s: &App, t: &Theme, w: f32) -> El {
     let title = "To decide";
     let waiting = s.count(Some(Group::Waiting));
     let head = row()
@@ -544,7 +549,7 @@ fn list(s: &App, t: &Theme) -> El {
     col()
         .role("region")
         .label("Pull requests")
-        .w(LIST)
+        .w(w)
         .h_full()
         .border_sides([0.0, 1.0, 0.0, 0.0], t.line)
         .child(head)
@@ -747,7 +752,7 @@ fn empty(s: &App, t: &Theme) -> El {
 }
 
 /// The state of the open PR in one sentence, and what changed since the last look.
-fn headline(s: &App, t: &Theme) -> El {
+fn headline(s: &App, t: &Theme, meta: El) -> El {
     let i = s.sel;
     let mut v = flow::facts(s.pr(), &s.failed(i));
     v.splice(0..0, waits(s, i));
@@ -756,7 +761,15 @@ fn headline(s: &App, t: &Theme) -> El {
         .key("headline")
         .w_full()
         .gap(4.0)
-        .child(row().w_full().gap(9.0).child(el().pt(3.0).child(tone(t, s.tone(i), 16.0))).child(text(flow::sentence(&v)).font(LEAD).color(t.text).wrap().min_w(0.0).shrink()))
+        .child(
+            row()
+                .w_full()
+                .flex_wrap()
+                .items_center()
+                .gaps(4.0, 18.0)
+                .child(row().gap(9.0).max_w_full().child(el().pt(3.0).child(tone(t, s.tone(i), 16.0))).child(text(flow::sentence(&v)).font(LEAD).color(t.text).wrap().min_w(0.0).shrink()))
+                .child(meta),
+        )
         .children((!since.is_empty()).then(|| text(format!("Since you last looked: {}", flow::sentence(&since))).key("since").font(BODY).color(t.text_2).wrap().pl(25.0)))
 }
 
@@ -850,24 +863,34 @@ fn detail(s: &App, t: &Theme, k: &Kit, w: f32, inner: f32) -> El {
     let mut page = col()
         .key(format!("page-{}", p.key()))
         .w(inner)
-        .pt(26.0)
+        .pt(20.0)
         .pb(if s.composing { 28.0 } else { 72.0 })
         .child(text(p.title).role("heading").level(1).font(TITLE).color(t.text).wrap())
-        .child(headline(s, t).mt(10.0))
-        .child(memo("detail-meta", (t.dark, p.uid(), age.as_str(), s.github.version), || meta(s, t).mt(8.0)))
+        .child(headline(s, t, memo("detail-meta", (t.dark, p.uid(), age.as_str(), s.github.version), || meta(s, t))).mt(6.0))
         .children(s.outbox.returned.get(&s.sel).map(|f| came_back(t, f).mt(16.0)))
         .children(alarms(s, t).map(|e| e.mt(16.0)));
-    if let Some(g) = p.github.filter(|g| p.prompt.is_empty() && !g.body.is_empty()) {
-        // Whoever opened it wrote this, so it doesn't pass for the person's request.
-        page = page.child(text("Description").role("heading").level(2).font(SMALL).color(t.text_3).mt(18.0)).child(text(g.body.as_str()).font(BODY).color(t.text_2).wrap().max_w(760.0).mt(4.0));
+    // Whoever opened it wrote the description, so it doesn't pass for the person's request.
+    let described = p.github.filter(|g| p.prompt.is_empty() && !g.body.is_empty());
+    let asked = !p.prompt.is_empty() || !s.asked[s.sel].is_empty();
+    // The page is a before and after from its first lines: what was asked, against what came back.
+    let two_up = inner >= TWO_UP && (asked || described.is_some()) && !p.findings.is_empty();
+    let head = |said: &'static str| two_up.then(|| text(said).role("heading").level(2).font(SMALL).color(t.text_3).mb(6.0));
+    let mut request = col().key("asked").gap(12.0);
+    if let Some(g) = described {
+        request = request.child(
+            col().w_full().gap(4.0).child(text("Description").role("heading").level(2).font(SMALL).color(t.text_3)).child(long(s, t, "description", lines(&g.body, inner), |lines| text(g.body.as_str()).font(BODY).color(t.text_2).wrap().max_lines(lines))),
+        );
     }
-    if !p.prompt.is_empty() || !s.asked[s.sel].is_empty() {
-        page = page.child(memo("detail-ask", (t.dark, p.uid(), st as u8, &s.asked[s.sel]), || ask(s, t).mt(18.0)));
+    if asked {
+        request = request.child(memo("detail-ask", (t.dark, p.uid(), st as u8, &s.asked[s.sel], two_up, (s.whole, inner.to_bits())), || col().w_full().children(head("Asked").filter(|_| described.is_none())).child(ask(s, t, if two_up { inner / 2.0 } else { inner }))));
     }
-    if !p.findings.is_empty() {
-        page = page.child(memo("detail-findings", (t.dark, p.uid(), s.focus), || findings(s, t).mt(18.0)));
+    let found = (!p.findings.is_empty()).then(|| memo("detail-findings", (t.dark, p.uid(), s.focus, two_up), || col().w_full().children(head("Got").map(|h| h.pl(10.0))).child(findings(s, t, two_up))));
+    if two_up {
+        page = page.child(row().w_full().mt(16.0).gap(24.0).child(request.grow(1.0).flex_basis(0.0).min_w(0.0)).child(col().key("got").grow(1.0).flex_basis(0.0).min_w(0.0).children(found)));
+    } else {
+        page = page.children((asked || described.is_some()).then(|| request.w_full().mt(14.0))).children(found.map(|f| f.mt(14.0)));
     }
-    page = page.child(evidence_panel(s, t, k, inner).mt(26.0));
+    page = page.child(evidence_panel(s, t, k, inner).mt(18.0));
 
     let scroll = col()
         .key(format!("detail-{}", p.key()))
@@ -986,9 +1009,9 @@ fn meta(s: &App, t: &Theme) -> El {
     let d = s.diffs[s.sel].files();
     let (a, r) = d.iter().fold((0, 0), |(a, r), f| (a + f.additions(), r + f.deletions()));
     let small = |x: String| text(x).font(SMALL).color(t.text_2).single_line();
-    let mut e = row().w_full().flex_wrap().gap(16.0).items_center().child(small(format!("{}, {}", p.agent, ago(&p.age()))));
+    let mut e = row().flex_wrap().gap(16.0).max_w_full().min_w(0.0).items_center().child(small(format!("{}, {}", p.agent, ago(&p.age()))));
     if let Some(g) = p.github.filter(|g| !g.base.is_empty()) {
-        e = e.child(small(format!("into {}", g.base)));
+        e = e.child(text(format!("into {}", g.base)).font(SMALL).color(t.text_2).truncate().help_when_truncated(g.base.as_str()).max_w(260.0));
     }
     if let Some(r) = s.story(s.sel).map(|p| p.revision).filter(|r| *r > 1) {
         e = e.child(small(format!("Revision {r}")));
@@ -1001,8 +1024,24 @@ fn meta(s: &App, t: &Theme) -> El {
     e
 }
 
+/// About how many lines some words take: each line they came with, and the ones it folds into.
+fn lines(words: &str, w: f32) -> usize {
+    let wide = |c: char| matches!(c, '\u{1100}'..='\u{115f}' | '\u{2e80}'..='\u{ffdc}' | '\u{1f300}'..);
+    let one = |l: &str| l.chars().map(|c| if wide(c) { 13.2 } else { 6.6 }).sum::<f32>() / w.min(760.0);
+    words.lines().map(|l| (one(l).ceil() as usize).max(1)).sum()
+}
+
+/// Words somebody else wrote, held to a few lines so they never push the evidence out of sight.
+fn long(s: &App, t: &Theme, key: &str, lines: usize, words: impl FnOnce(usize) -> El) -> El {
+    const LINES: usize = 4;
+    let more = lines > LINES;
+    let label = if s.whole { "Show less" } else { "Show all" };
+    let e = col().w_full().max_w(760.0).gap(6.0).items_start().child(words(if more && !s.whole { LINES } else { usize::MAX }));
+    e.children(more.then(|| button(t, &format!("{key}-more"), label, None, false).expanded(s.whole).on_press(|s: &mut App, _: &mut Tx| s.whole = !s.whole)))
+}
+
 /// The request in the person's words, with the part that was missed marked.
-fn ask(s: &App, t: &Theme) -> El {
+fn ask(s: &App, t: &Theme, w: f32) -> El {
     let p = s.pr();
     let (mut full, mut spans) = (String::new(), Vec::new());
     for (part, met) in p.prompt {
@@ -1014,7 +1053,7 @@ fn ask(s: &App, t: &Theme) -> El {
     }
     let mut e = col().w_full().gap(8.0);
     if !full.is_empty() {
-        e = e.child(rich(full, spans).font(LEAD).color(t.text_2).max_w(760.0));
+        e = e.child(long(s, t, "request", lines(&full, w), |lines| rich(full, spans).font(LEAD).color(t.text_2).max_lines(lines)));
     }
     if s.status[s.sel] == Status::Agent {
         for a in &s.asked[s.sel] {
@@ -1031,7 +1070,7 @@ fn ask(s: &App, t: &Theme) -> El {
     e
 }
 
-fn findings(s: &App, t: &Theme) -> El {
+fn findings(s: &App, t: &Theme, half: bool) -> El {
     // One highlight that moves to the finding pointed at, in step with its mark on the evidence.
     let total = s.pr().findings.len();
     let mut e = letters_are_shortcuts(col()).role("listbox").label("Findings").w_full().gap(FINDING_STEP - FINDING).focus_group().focus_group_axis(FocusGroupAxis::Vertical).on_focus_group_move(|s: &mut App, to: FocusGroupMove, tx: &mut Tx| point(s, to.index, tx)).child(
@@ -1062,8 +1101,9 @@ fn findings(s: &App, t: &Theme) -> El {
             .hover_fill(if on { t.red.alpha(0.0) } else { t.hover })
             .on_press(move |s: &mut App, tx: &mut Tx| point(s, i, tx))
             .child(evidence::pin(t, i, on))
-            .child(text(f.title).font(MEDIUM).color(t.text).truncate().grow(1.0))
-            .child(text(f.place).font(MONO).color(if on { t.text_2 } else { t.text_3 }).single_line().a11y_hidden());
+            .child(text(f.title).font(MEDIUM).color(t.text).truncate().help_when_truncated(f.title).min_w(0.0).grow(1.0))
+            // Where it is gives way before what it is.
+            .child(text(f.place).font(MONO).color(if on { t.text_2 } else { t.text_3 }).truncate().max_w(if half { 140.0 } else { 220.0 }).a11y_hidden());
         e = e.child(r);
     }
     e
@@ -1079,7 +1119,7 @@ fn evidence_panel(s: &App, t: &Theme, k: &Kit, w: f32) -> El {
         let e = tab(t, &format!("tabs-{}", p.key()), format!("tab-{i}"), ev.name(), on, Some(n)).shortcut_hint((at + 1).to_string()).on_press(move |s: &mut App| s.flip_tab(i));
         tabs = tabs.child(if on { e.controls("evidence-body") } else { e });
     }
-    // In a small window the controls take a line of their own.
+    // In a small window the controls keep to icons, so the evidence starts on the next line.
     let narrow = w < 700.0;
     let mut tools = row().gap(8.0).items_center();
     if let Some(c) = s.zoomable() {
@@ -1098,18 +1138,17 @@ fn evidence_panel(s: &App, t: &Theme, k: &Kit, w: f32) -> El {
         tools = tools.child(swaps(
             switch(t)
                 .key("mode")
-                .child(option(t, &group, "mode-slide", "Slider", !s.side_by_side).on_press(|s: &mut App, tx: &mut Tx| {
+                .child(option(t, &group, "mode-slide", "Slider", narrow.then_some(SLIDER), !s.side_by_side).on_press(|s: &mut App, tx: &mut Tx| {
                     tx.motion(motion::SNAP);
                     s.side_by_side = false;
                 }))
-                .child(option(t, &group, "mode-sides", "Side by side", s.side_by_side).on_press(|s: &mut App, tx: &mut Tx| {
+                .child(option(t, &group, "mode-sides", "Side by side", narrow.then_some(SIDES), s.side_by_side).on_press(|s: &mut App, tx: &mut Tx| {
                     tx.motion(motion::SNAP);
                     s.side_by_side = true;
                 })),
         ));
     }
-    let tabs = row().w_full().items_center().child(tabs).child(el().grow(1.0));
-    let (tabs, below) = if narrow && s.zoomable().is_some() { (tabs, Some(row().w_full().justify_end().child(tools))) } else { (tabs.child(tools), None) };
+    let tabs = row().w_full().flex_wrap().gap(8.0).justify_between().items_center().child(tabs).child(tools);
     if s.shut {
         return tabs;
     }
@@ -1123,7 +1162,7 @@ fn evidence_panel(s: &App, t: &Theme, k: &Kit, w: f32) -> El {
         Evidence::Comments => notes(s, t),
         Evidence::Results => results(t, s, w),
     };
-    col().w_full().gap(12.0).child(tabs).children(below).child(
+    col().w_full().gap(12.0).child(tabs).child(
         col().key("evidence-body").role("tabpanel").labelled_by(format!("tab-{}", s.tab)).w_full().child(swaps(col().key(format!("evidence-{}", s.tab)).w_full().child(body))),
     )
 }
@@ -1178,8 +1217,17 @@ fn checks(s: &App, t: &Theme) -> El {
         None => 1,
         Some(true) => 2,
     });
-    let old = d.zip(p.github).is_some_and(|(d, g)| d.checked != g.head_sha);
-    let mut e = col().w_full().children(old.then(|| text("These are the checks before the last push").font(BODY).color(t.text_2).pb(10.0)));
+    let old = !all.is_empty() && d.zip(p.github).is_some_and(|(d, g)| d.checked != g.head_sha);
+    let said = match d {
+        _ if old => Some("These are the checks before the last push".to_owned()),
+        _ if !all.is_empty() => None,
+        None => Some("Reading the checks from GitHub".into()),
+        Some(d) => Some(match &d.trouble {
+            Some(why) => format!("The checks aren't here. {}", why.say()),
+            None => "GitHub didn't say which checks there are".into(),
+        }),
+    };
+    let mut e = col().w_full().children(said.map(|w| text(w).key("checks-note").role("status").live_region(LiveRegion::Polite).font(BODY).color(t.text_2).wrap().pb(10.0)));
     for (name, said, passed) in all {
         let mark = match passed {
             Some(true) => icon(CHECK, 16.0, t.green),
@@ -1253,7 +1301,7 @@ fn code(s: &App, t: &Theme, k: &Kit, w: f32) -> El {
     let t2 = *t;
     let there = || s.diffs[s.sel].files().iter().map(|f| f.hunks.iter().map(|h| h.lines.len() + 1).sum::<usize>() + 3).sum();
     let lines: usize = if s.pr().github.is_some() { there() } else { s.pr().code.iter().map(|(_, a, b)| a.lines().count().max(b.lines().count()) + 5).sum() };
-    let h = (lines as f32 * 21.0 + s.pr().notes.len() as f32 * 44.0).clamp(150.0, 460.0);
+    let h = (lines as f32 * 21.0 + s.pr().notes.len() as f32 * 44.0).clamp(150.0, s.room.get()[1].max(460.0));
     let diff = DiffView::new(|s: &App| &s.diffs[s.sel], |s: &mut App| {
         let i = s.sel;
         &mut s.diffs[i]

@@ -19,7 +19,7 @@ mod view;
 
 use data::{Capture, Evidence, PRS, Pr, Spot, Status};
 use flow::{Group, Seen, Step, Tone};
-use github::{Line, Look, News, Pull, Trouble};
+use github::{Ci, Line, Look, News, Pull, Trouble};
 use inbox::{Decision, Story, Verdict};
 use outbox::{Act, Doubt, Outbox, Yes};
 use rune::tok::motion;
@@ -166,8 +166,10 @@ pub struct App {
     pub repo: Option<&'static str>,
     pub sel: usize,
     pub tab: usize,
-    /// No evidence is open. What is only there on demand starts like this.
+    /// The evidence was closed.
     pub shut: bool,
+    /// The kind that is open was chosen, not opened by the app.
+    pub picked: bool,
     /// The finding pointed at, in the list and on the evidence.
     pub focus: usize,
     /// Where the before/after divider sits, 0 to 1.
@@ -223,6 +225,8 @@ pub struct App {
     prefs: Option<PathBuf>,
     /// The repositories are at the left of the list.
     pub sidebar: bool,
+    /// A long description or request is open in full.
+    pub whole: bool,
     /// Whether the last frame drew the sidebar, so a toggle always changes what is on screen.
     pub sidebar_shown: Cell<bool>,
     /// The window has room for the sidebar. Without it, the sidebar opens over the list.
@@ -269,6 +273,7 @@ impl App {
             sel: 0,
             tab: 0,
             shut: false,
+            picked: false,
             focus: 0,
             split: 0.5,
             side_by_side: false,
@@ -300,6 +305,7 @@ impl App {
             dark: None,
             prefs: None,
             sidebar: false,
+            whole: false,
             sidebar_shown: Cell::new(false),
             wide: Cell::new(true),
             list_top: Cell::new(true),
@@ -735,6 +741,7 @@ impl App {
             self.drafts.remove(&at);
         }
         let open = self.open_tab();
+        let had: Vec<_> = self.prs[at].evidence.iter().map(Evidence::name).collect();
         self.status[at] = standing(told, decision.as_ref(), g);
         self.asked[at] = decision.map(|d| d.requests).unwrap_or_default();
         let was = (self.prs[at].repo, self.on_github(at).map(|g| &g.head_sha));
@@ -765,7 +772,8 @@ impl App {
         }
         if self.sel == at {
             // The same kind may be in another place now.
-            if open.is_none() || self.pr().evidence.get(self.tab).map(Evidence::name) != open {
+            let kinds = |p: &Pr| p.evidence.iter().map(Evidence::name).collect::<Vec<_>>();
+            if kinds(self.pr()) != had && (open.is_none() || self.pr().evidence.get(self.tab).map(Evidence::name) != open) {
                 self.show_again(open);
             }
             if was.1.is_some() && g.is_some() && g.map(|g| &g.head_sha) != was.1 {
@@ -784,27 +792,34 @@ impl App {
         d.filter(|d| !stale(d, g))
     }
 
-    /// The kind of evidence that is open.
+    /// The kind of evidence being read. Code or checks that opened by themselves, because there was
+    /// nothing better, give way to what comes later.
     fn open_tab(&self) -> Option<&'static str> {
-        (!self.shut).then(|| self.evidence().name())
+        let e = self.evidence();
+        (!self.shut && (self.picked || !e.on_demand())).then(|| e.name())
     }
 
     /// Opens the kind that was open, or what a PR starts with.
     fn show_again(&mut self, kind: Option<&str>) {
-        match self.pr().evidence.iter().position(|e| Some(e.name()) == kind) {
-            Some(i) => self.show(i),
-            None => {
-                self.show(0);
-                self.shut = self.evidence().on_demand();
-            }
-        }
+        let e = self.pr().evidence;
+        let was = e.iter().position(|e| Some(e.name()) == kind);
+        self.picked &= was.is_some();
+        self.show(was.unwrap_or_else(|| self.start()));
+    }
+
+    /// What tells the most about the PR: what an agent sent, the checks if they fail, or the code.
+    fn start(&self) -> usize {
+        let p = self.pr();
+        let failing = p.github.is_some_and(|g| g.ci == Ci::Fail) && p.evidence.first().is_some_and(|e| e.on_demand());
+        p.evidence.iter().position(|e| failing && matches!(e, Evidence::Checks)).unwrap_or(0)
     }
 
     /// The kinds of evidence there is something of, as places in the PR's own list.
     pub fn tabs(&self) -> Vec<usize> {
         let (p, d) = (self.pr(), self.github.details.get(&self.sel));
         let any = |e: &Evidence| match e {
-            Evidence::Checks => !p.checks.is_empty() || d.is_some_and(|d| !d.checks.is_empty()),
+            // They fail, so there are some, even if their names aren't here.
+            Evidence::Checks => p.github.is_some_and(|g| g.ci == Ci::Fail) || !p.checks.is_empty() || d.is_some_and(|d| !d.checks.is_empty()),
             Evidence::Comments => d.is_some_and(|d| !d.notes.is_empty()),
             _ => true,
         };
@@ -960,6 +975,7 @@ impl App {
     pub fn open(&mut self, i: usize) {
         self.put_away();
         self.sel = i;
+        self.whole = false;
         self.arrived.remove(&i);
         (self.problem, self.news) = (None, None);
         self.load_shots();
@@ -1150,6 +1166,7 @@ impl App {
             self.shut = true;
         } else {
             self.show(tab);
+            self.picked = true;
         }
     }
 
