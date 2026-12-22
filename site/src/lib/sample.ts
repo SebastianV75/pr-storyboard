@@ -1,37 +1,31 @@
-// The first sample pull request that comes with the app. Same words as src/data.rs, and the same
-// coordinates as src/capture.rs.
+// The pull request in the demo. What Twoup does with it is what the app does today: the outlines are
+// the ones `twoup add` finds in these captures, and the commands print what src/cli.rs prints.
 
 export const pr = {
   repo: "harbor-web",
   id: 482,
   agent: "Claude Code",
   title: "Add CSV export to invoices",
-  lines: "+16 −1",
-  checks: ["CI passed", "E2E 14 of 14"],
-  ask: [
-    { text: "Let customers export their invoices as CSV. ", met: true },
-    { text: "It should respect the filters they have on.", met: false },
-    { text: " Only people with the billing role can use it.", met: true },
-  ],
-  findings: [
-    {
-      title: "The export ignores the active filters",
-      place: "api/invoices/export.ts:12",
-      request: "Apply the active invoice filters to the CSV export. Right now it exports every invoice.",
-      label: "All 1,284 rows, not the 4 on screen",
-      rect: [532, 362, 320, 48],
-    },
-    {
-      title: "It adds a PDF export nobody asked for",
-      place: "invoices/Toolbar.tsx:8",
-      request: "Remove the PDF export. I only asked for CSV.",
-      label: "Nobody asked for this",
-      rect: [750, 22, 102, 34],
-    },
-  ],
+  ask: "Let customers export their invoices as CSV. It should respect the filters they have on.",
+  /** Written in the request box, so nobody has to type to see the answer arrive. */
+  note: "Remove the PDF export, I only asked for CSV. And export the rows the filters leave, not all 1,284.",
 } as const;
 
+export type Revision = 1 | 2;
+
 export const size = { w: 880, h: 420 };
+
+/** The parts that changed in each revision, as `[x, y, w, h]` and in the order of `changed` in src/shoot.rs. */
+export const parts: Record<Revision, readonly (readonly [number, number, number, number])[]> = {
+  1: [
+    [536, 360, 312, 48],
+    [640, 24, 208, 32],
+  ],
+  2: [
+    [536, 360, 312, 48],
+    [744, 24, 104, 32],
+  ],
+};
 
 export const invoices = [
   ["INV-2041", "Northwind Trading", "Dec 18", "$1,240.00"],
@@ -41,7 +35,10 @@ export const invoices = [
 ] as const;
 
 /** What `twoup reply` prints: see `reply` in src/cli.rs. */
-export function replyText(requests: string[] | null) {
-  if (!requests) return "approved";
-  return ["changes", ...requests.map((r) => r.replaceAll("\n", "\n  "))].join("\n");
+export function replyText(request: string | null) {
+  return request === null ? "approved" : `changes\n${request.replaceAll("\n", "\n  ")}`;
 }
+
+/** What `twoup add` prints: see `add` in src/cli.rs. */
+export const added = (revision: Revision) =>
+  `Added ${pr.repo} #${pr.id}, revision ${revision}. ${parts[revision].length} parts changed.`;
