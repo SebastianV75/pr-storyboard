@@ -58,8 +58,7 @@ In `src/config.ts`, change `release` from `null` to `{ version: "0.1.0" }`. The 
 | Your GitHub pull requests (`#github`) | `src/components/sections/github.astro` |
 | The list that says what needs you (`#queue`) | `src/components/sections/queue.astro` |
 | Numbers with a before (`#numbers`) | `src/components/sections/numbers.astro` |
-| What works today (`#today`) | `src/components/sections/today.astro` |
-| It stays on your machine | `src/components/sections/local.astro` |
+| What to expect (`#expect`) | `src/components/sections/expect.astro` |
 | Install (`#install`) | `src/components/sections/install.astro` |
 | Footer | `src/components/sections/footer.astro` |
 

@@ -19,6 +19,12 @@ test("the reference page shows every component, in light and dark", async () => 
       await page.goto(new URL("components", site.url).href, { waitUntil: "networkidle" });
       const focus = page.locator("[data-is=focus-visible][data-slot=button]").first();
       assert.notEqual(await focus.evaluate((e) => getComputedStyle(e).boxShadow), "none", "states can be forced");
+      const links = await page.locator("#twoup #install a[href*='/releases/']").evaluateAll((all) => all.map((a) => a.href));
+      assert.deepEqual(
+        links.map((href) => href.split("/releases/download/")[1]),
+        ["v0.1.0/twoup-0.1.0-linux-x86_64.tar.gz", "v0.1.0/twoup-0.1.0-macos-universal.dmg"],
+      );
+      assert.equal(await page.locator("#twoup #install h2").innerText(), "Install");
       // The same form is there more than once, so its id is too.
       const { violations } = await new AxeBuilder({ page })
         .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
