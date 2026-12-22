@@ -186,6 +186,18 @@ fn everything_fits_the_smallest_window() {
 }
 
 #[test]
+fn the_evidence_is_the_largest_thing_in_the_window() {
+    // All of the capture without scrolling in the window it opens with, and most of it in the smallest.
+    let [_, y, _, h] = rect(&start(), "compare");
+    assert!(y < 330.0 && y + h <= 900.0, "{y} {h}");
+    let mut rt = start_at((960.0, 600.0));
+    let y = rect(&rt, "compare")[1];
+    assert!(y < 360.0, "{y}");
+    press(&mut rt, "r");
+    assert!(rect(&rt, "mark-0")[1] < rect(&rt, "composer")[1], "the spot is under the composer");
+}
+
+#[test]
 fn the_sidebar_toggle_always_does_something() {
     for size in [(1440.0, 900.0), (960.0, 600.0)] {
         let mut rt = start_at(size);
@@ -1155,7 +1167,7 @@ fn letters_stay_shortcuts_while_a_list_has_the_focus() {
     let second = id(&rt);
     assert_ne!(second, 482);
     // Nothing is called this, and typing it must not go looking for a title either.
-    press(&mut rt, "u");
+    press(&mut rt, "i");
     assert_eq!((id(&rt), focused(&rt)), (second, format!("pr-{second}")));
     press(&mut rt, "k");
     tab_to(&mut rt, "finding-0");

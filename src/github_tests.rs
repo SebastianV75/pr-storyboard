@@ -911,7 +911,7 @@ fn a_warning_about_security_is_never_behind_a_tab() {
     s.github.details.entry(s.sel).or_default().notes = vec![note("octocat", "Nice", false), note("octocat", "Security: it logs the token", true)];
     let mut rt = window(s, (960.0, 600.0));
     let said = words(&mut rt);
-    assert!(rt.state.shut && said.contains("it logs the token") && !said.contains("Nice"));
+    assert!(rt.state.evidence().name() == "Code" && said.contains("it logs the token") && !said.contains("Nice"));
     press(&mut rt, "2");
     assert!(words(&mut rt).contains("Nice"));
     let found = rt.a11y_audit_with(&rune::A11yAuditOptions::default().enable(rune::A11yAuditRule::DanglingControls));
@@ -1043,4 +1043,110 @@ fn two_windows_keep_what_each_other_saw() {
     b.postpone();
     let kept = inbox::seen(&fake.0);
     assert_eq!(kept.values().filter(|s| s.later.is_some()).count(), 2);
+}
+
+#[test]
+fn a_pull_request_without_captures_opens_what_tells_the_most() {
+    let fake = Fake::new("start");
+    let open = |s: &App| (!s.shut).then(|| s.evidence().name());
+    let (mut s, mut i) = with(&fake, 4, |p| p.ci = Ci::Fail);
+    assert_eq!(open(&s), Some("Checks"));
+    let mut rt = window(s, (960.0, 600.0));
+    // Before the names of the checks are here, it says so.
+    assert!(words(&mut rt).contains("Reading the checks from GitHub"));
+    let found = rt.a11y_audit_with(&rune::A11yAuditOptions::default().enable(rune::A11yAuditRule::DanglingControls));
+    assert!(found.is_empty(), "{:?}", found.iter().map(|i| (&i.rule, &i.key, &i.detail)).collect::<Vec<_>>());
+
+    // What the person closed or chose stays when GitHub is read again.
+    let again = |rt: &mut Rt, i: &mut Inbox| {
+        let p = i.pulls.iter_mut().find(|p| p.number == 4).unwrap();
+        p.updated += 1;
+        rt.update(|s, _| {
+            s.hear(News::Inbox(i.clone()));
+        });
+    };
+    press(&mut rt, "2");
+    assert_eq!(open(&rt.state), None);
+    again(&mut rt, &mut i);
+    assert_eq!(open(&rt.state), None);
+    press(&mut rt, "1");
+    again(&mut rt, &mut i);
+    assert_eq!(open(&rt.state), Some("Code"));
+
+    (s, _) = with(&fake, 4, |p| p.ci = Ci::Pass);
+    assert_eq!(open(&s), Some("Code"));
+}
+
+#[test]
+fn a_closed_panel_survives_when_there_is_less_evidence() {
+    let fake = Fake::new("shrink");
+    let args = ["--repo", "acme/shop", "--pr", "7", "--title", "T", "--ask", "A", "--agent", "G", "--metric", "Load,2,1,ms"].map(String::from);
+    crate::cli::add(&args, &fake.0).unwrap();
+    for (kind, story_goes) in [(1, false), (2, false), (3, false), (3, true)] {
+        let mut s = fake.app();
+        s.receive(inbox::load_all(&fake.0));
+        let mut i = fake.inbox();
+        s.hear(News::Inbox(i.clone()));
+        let at = row(&s, 7);
+        s.open(at);
+        s.flip_tab(kind);
+        s.flip_tab(kind);
+        assert!(s.shut);
+        if story_goes {
+            s.receive(Vec::new());
+        } else {
+            i.pulls.retain(|p| p.number != 7);
+            s.hear(News::Inbox(i));
+        }
+        s.evidence();
+        let _ = window(s, (960.0, 600.0));
+    }
+}
+
+#[test]
+fn failing_checks_keep_their_tab_when_closed_early() {
+    let fake = Fake::new("early");
+    let (s, _) = with(&fake, 4, |p| p.ci = Ci::Fail);
+    let mut rt = window(s, (960.0, 600.0));
+    press(&mut rt, "2");
+    assert!(rt.state.shut);
+    press(&mut rt, "2");
+    assert_eq!((rt.state.shut, rt.state.evidence().name()), (false, "Checks"));
+}
+
+#[test]
+fn long_words_never_push_the_evidence_out() {
+    let fake = Fake::new("long");
+    let (s, _) = with(&fake, 4, |p| {
+        p.body = "A long story about what this does. ".repeat(50);
+        p.base = "release/".to_owned() + &"very-long-branch-name-".repeat(6);
+    });
+    let mut rt = window(s, (960.0, 600.0));
+    let at = |rt: &Rt, key: &str| rt.presented(key).unwrap_or_else(|| panic!("no {key}")).0;
+    assert!(at(&rt, "tab-0")[1] < 420.0, "{:?}", at(&rt, "tab-0"));
+    let [x, _, w, _] = at(&rt, "detail-meta");
+    assert!(x + w <= 960.0 - 24.0, "{x} {w}");
+    rt.click("description-more");
+    settled(&mut rt);
+    assert!(rt.state.whole && words(&mut rt).contains("Show less"));
+}
+
+#[test]
+fn a_request_of_many_short_lines_is_held_too() {
+    let list: &'static str = "- one thing\n".repeat(25).leak();
+    for (ask, held) in [(list, true), ("Дата выходит за край. ".repeat(12).leak(), false), ("日期超出了右边缘。".repeat(40).leak(), true)] {
+        let mut s = App::new();
+        s.prs[s.sel] = Box::leak(Box::new(crate::data::Pr { prompt: vec![(ask, true)].leak(), ..*s.prs[s.sel] }));
+        let mut rt = window(s, (960.0, 600.0));
+        assert_eq!(rt.presented("request-more").is_some(), held, "{ask}");
+        let tab = |rt: &Rt| rt.presented("tab-0").expect("no tab-0").0[1];
+        let before = tab(&rt);
+        assert!(before < 420.0, "{before}");
+        if held {
+            rt.click("request-more");
+            settled(&mut rt);
+            // The button always has something to show.
+            assert!(tab(&rt) > before + 10.0, "{ask}");
+        }
+    }
 }
