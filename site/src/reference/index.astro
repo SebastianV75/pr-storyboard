@@ -16,6 +16,7 @@ import Comparison from "@/components/line/comparison.astro";
 import PairedHeading from "@/components/line/paired-heading.astro";
 import { RollingNumber } from "@/components/line/rolling-number";
 import { Stage } from "@/components/line/stage";
+import Install from "@/components/sections/install.astro";
 import AppShot from "@/components/twoup/app-shot.astro";
 import CommandBlock from "@/components/twoup/command-block.astro";
 import Fact from "@/components/twoup/fact.astro";
@@ -180,6 +181,7 @@ const anchor = (name: string) => name.toLowerCase().replaceAll(/\W+/g, "-");
           <dl><Fact name="Works" text="Agents send captures and measurements. You approve or ask for changes, and they read your answer." /></dl>
         </Section>
       </Specimen>
+      <Specimen name="Install, with a release" wide><Install release={{ version: "0.1.0" }} /></Specimen>
       <Specimen name="AppShot" wide><AppShot light={shot(light1200)} dark={shot(dark1200)} alt="Twoup with five pull requests to decide" /></Specimen>
     </section>
 
