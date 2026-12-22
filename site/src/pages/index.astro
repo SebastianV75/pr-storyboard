@@ -1,19 +1,20 @@
 ---
 import "@/styles/global.css";
 import inter from "@/assets/fonts/inter.woff2?url";
-import dark1200 from "@/assets/shots/agent-dark-1200.webp?url";
-import dark2000 from "@/assets/shots/agent-dark-2000.webp?url";
-import dark800 from "@/assets/shots/agent-dark-800.webp?url";
-import darkCrop from "@/assets/shots/agent-dark-crop.webp?url";
-import light1200 from "@/assets/shots/agent-light-1200.webp?url";
-import light2000 from "@/assets/shots/agent-light-2000.webp?url";
-import light800 from "@/assets/shots/agent-light-800.webp?url";
-import lightCrop from "@/assets/shots/agent-light-crop.webp?url";
+import dark1200 from "@/assets/shots/window-dark-1200.webp?url";
+import dark2000 from "@/assets/shots/window-dark-2000.webp?url";
+import dark800 from "@/assets/shots/window-dark-800.webp?url";
+import darkCrop from "@/assets/shots/window-dark-crop.webp?url";
+import light1200 from "@/assets/shots/window-light-1200.webp?url";
+import light2000 from "@/assets/shots/window-light-2000.webp?url";
+import light800 from "@/assets/shots/window-light-800.webp?url";
+import lightCrop from "@/assets/shots/window-light-crop.webp?url";
 import Code from "@/components/code.astro";
 import { Demo } from "@/components/demo";
 import Headline from "@/components/headline.astro";
 import Logo from "@/components/logo.astro";
 import { buttonVariants } from "@/components/ui/button";
+import { pr } from "@/lib/sample";
 import { description, downloads, release, repo, title } from "@/config";
 
 const base = import.meta.env.BASE_URL.replace(/\/?$/, "/");
@@ -21,15 +22,31 @@ const url = Astro.site && new URL(base, Astro.site).href;
 const image = url && new URL("og.png", url).href;
 const files = release && downloads(release.version);
 
-const add = `twoup add --repo harbor-web --pr 512 \\
-  --title "Show the total on the pay button" \\
-  --ask "Show the final total before people pay." \\
-  --agent "Claude Code" \\
-  --before http://localhost:3000/cart \\
-  --after http://localhost:3001/cart \\
-  --metric "Page load,840,310,ms"`;
-const reply = `twoup reply --repo harbor-web --pr 512 --wait 600`;
-const teach = `twoup guide >> AGENTS.md`;
+const steps = [
+  {
+    title: "Teach it once",
+    text: "This adds the instructions to the file your agent reads. If that is CLAUDE.md, use that name.",
+    code: `twoup guide >> AGENTS.md`,
+    label: "Command that adds the instructions to AGENTS.md",
+  },
+  {
+    title: "It sends what changed",
+    text: "When a pull request changes what people see, the agent sends before and after: a page address, an HTML file or a PNG. Twoup takes the screenshots with the Chromium-based browser you have and outlines what changed.",
+    code: `twoup add --repo ${pr.repo} --pr ${pr.id} \\
+  --title "${pr.title}" \\
+  --ask "${pr.ask}" \\
+  --agent "${pr.agent}" \\
+  --before http://localhost:3000/invoices \\
+  --after http://localhost:3001/invoices`,
+    label: "Command an agent runs to send what changed",
+  },
+  {
+    title: "It waits for your answer",
+    text: "It prints “approved”, “changes” with what you asked for, or “waiting” if you haven’t decided. After “changes”, the agent sends a new revision.",
+    code: `twoup reply --repo ${pr.repo} --pr ${pr.id} --wait 600`,
+    label: "Command an agent runs to read your answer",
+  },
+];
 const build = `git clone ${repo}.git
 cd twoup
 cargo install --locked --path .
@@ -38,19 +55,22 @@ twoup`;
 const today = [
   [
     "Works",
-    "Agents send captures, marks and measurements. You approve or ask for changes, and they read your answer. Your open GitHub pull requests, and the ones waiting for your review, are sorted into what needs you and what can wait, each with its reason.",
+    "Agents send captures and measurements. You approve or ask for changes, and they read your answer. Your GitHub pull requests are listed and sorted.",
   ],
   [
     "Samples only",
-    "Problems found for you, your request checked against the result, behavior timelines, and merging. The app opens with seven sample pull requests that show where it is going.",
+    "Problems found for you, your request checked against the result, behavior timelines, and merging. Until you have pull requests of your own, the app opens with seven samples that show where it is going.",
   ],
   ["Not yet", "Writing to GitHub. Approving or asking for a fix in Twoup tells your agent, and nothing is merged."],
 ];
+const queue = [
+  ["To decide", "Failing checks, conflicts, reviews people are waiting for, and what is ready to go. Each one says why it is there."],
+  ["Waiting", "Drafts, checks still running, and the ones your agent is working on. They stay folded until you want them."],
+];
 const local = [
   ["Account", "None. No server and no telemetry either."],
-  ["Your files", "What agents send stays in a folder on your machine. Delete a pull request’s folder to remove it."],
+  ["Your files", "What agents send stays in a folder on your machine, and so does the last copy of what Twoup read from GitHub. Delete the folder to remove it."],
   ["GitHub", "Optional and read-only, through GitHub CLI. Twoup never sees your token."],
-  ["Agents", "Anything that can run a command: Claude Code, Codex, Cursor or your own script."],
   ["Built with", "Rust, without Electron. MIT license."],
 ];
 const structured = {
@@ -161,18 +181,31 @@ const link = "underline decoration-line decoration-1 underline-offset-4 hover:de
         </section>
 
         <section id="agents" class={row}>
-          <h2 class={heading}>One command to show it, one to hear back</h2>
-          <p class="max-w-[52ch] text-pretty text-soft">Add the instructions to the file your agent reads. From then on it sends its work when it opens a pull request, and waits for your answer.</p>
-          <div class="grid min-w-0 content-start gap-3">
-            <h3 class="font-medium">It shows you the change</h3>
-            <Code code={add} label="Command an agent runs to send a pull request" />
-          </div>
-          <div class="grid min-w-0 content-start gap-3">
-            <h3 class="font-medium">It reads your answer</h3>
-            <Code code={reply} label="Command an agent runs to read your answer" />
-            <h3 class="mt-3 font-medium">You teach it once</h3>
-            <Code code={teach} label="Command that adds the instructions to AGENTS.md" />
-          </div>
+          <h2 class={heading}>Works with any agent that can run a command</h2>
+          <p class="max-w-[52ch] text-pretty text-soft">Claude Code, Codex, Cursor or your own script. The agent runs these on your machine, and Twoup has no server in between.</p>
+          <ol class="mt-4 grid gap-y-10 md:col-span-2 md:mt-8">
+            {steps.map(({ title, text, code, label }, i) => (
+              <li class="grid gap-x-16 gap-y-4 md:grid-cols-2">
+                <div>
+                  <h3 class="flex gap-3 font-medium"><span class="text-soft tabular-nums">{i + 1}</span>{title}</h3>
+                  <p class="mt-1 max-w-[46ch] pl-[calc(1ch+12px)] text-pretty text-soft">{text}</p>
+                </div>
+                <Code code={code} label={label} />
+              </li>
+            ))}
+          </ol>
+        </section>
+
+        <section id="github" class={row}>
+          <h2 class={heading}>Your GitHub pull requests, sorted by what needs you</h2>
+          <dl class="grid gap-6">
+            {queue.map(([name, text]) => (
+              <div class="grid gap-1">
+                <dt class="font-medium">{name}</dt>
+                <dd class="max-w-[52ch] text-pretty text-soft">{text}</dd>
+              </div>
+            ))}
+          </dl>
           <figure class="mt-4 md:col-span-2 md:mt-8">
             {
               [
@@ -180,30 +213,33 @@ const link = "underline decoration-line decoration-1 underline-offset-4 hover:de
                 { mode: "dark", crop: darkCrop, small: dark800, mid: dark1200, large: dark2000, hide: "hidden dark:block" },
               ].map((s) => (
                 <picture class={s.hide}>
-                  <source media="(max-width: 639px)" srcset={s.crop} width="670" height="578" />
+                  <source media="(max-width: 639px)" srcset={s.crop} width="632" height="640" />
                   <img
                     src={s.mid}
                     srcset={`${s.small} 800w, ${s.mid} 1200w, ${s.large} 2000w`}
                     sizes="(min-width: 1248px) 1200px, 100vw"
                     width="2000"
-                    height="1056"
+                    height="1112"
                     loading="lazy"
                     decoding="async"
                     class="h-auto w-full rounded-xl border border-line"
-                    alt="Twoup with the pull request that command sent: a cart page before and after, with outlines around the shipping price, the total and the pay button"
+                    alt="Twoup with five pull requests to decide, each with the reason it is there"
                   />
                 </picture>
               ))
             }
-            <figcaption class="mt-3 text-sm text-pretty text-soft">The window after that command. Nobody drew the outlines: Twoup compares both captures and marks what differs.</figcaption>
+            <figcaption class="mt-3 text-sm text-pretty text-soft">
+              The app with sample pull requests.{" "}
+              <span class="max-sm:hidden">The selected one shows its page before and after. The outlines are what Twoup found by comparing the two captures.</span>
+            </figcaption>
           </figure>
         </section>
 
         <section id="today" class={row}>
           <h2 class={heading}>What works today</h2>
-          <dl class="grid gap-6">
+          <dl class="grid gap-x-16 gap-y-6 md:col-span-2 md:grid-cols-3">
             {today.map(([name, text]) => (
-              <div class="grid gap-1">
+              <div class="grid content-start gap-1">
                 <dt class="font-medium">{name}</dt>
                 <dd class="text-pretty text-soft">{text}</dd>
               </div>
