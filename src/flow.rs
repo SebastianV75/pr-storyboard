@@ -29,9 +29,9 @@ pub enum Tone {
 /// The step offered first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
-    /// Say yes to an agent's evidence. The answer stays on this machine.
+    /// Say yes: on GitHub to somebody else's, or only to the agent if yours can't go in yet.
     Approve,
-    /// Only the samples can be merged from here.
+    /// Yours goes in, on GitHub.
     Merge,
     Request,
     /// The same, with what is wrong already written.
@@ -40,6 +40,8 @@ pub enum Step {
     Open,
     /// Give the request to the agent by hand.
     Copy,
+    /// The decision is about to be sent. Take it back.
+    Undo,
     /// It was put away. Bring it back.
     Resume,
 }

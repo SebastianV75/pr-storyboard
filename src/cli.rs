@@ -35,9 +35,9 @@ reply
   --repo NAME --pr NUMBER
   --wait SECONDS              Wait for an answer up to this long
 
-reply prints \"waiting\", \"approved\", or \"changes\" followed by one request per line. A request
-that takes several lines goes on with two spaces in front. It also prints what was asked about a
-pull request on GitHub that nobody sent evidence for.
+reply prints \"waiting\", \"approved\", \"merged\", or \"changes\" followed by one request per line. A
+request that takes several lines goes on with two spaces in front. It also prints what was decided
+about a pull request on GitHub that nobody sent evidence for.
 Exit codes: 0 answered, 2 still waiting, 1 error.";
 
 const GUIDE: &str = "\
@@ -54,7 +54,8 @@ When you open or update a pull request that changes what people see, or that cha
    Mark what changed in a few words. Send only numbers you measured.
 3. If it says the captures look the same, one of them is wrong: fix it and send it again.
 4. Read the answer with: twoup reply --repo REPO --pr NUMBER --wait 600
-   \"approved\" records the person's opinion; it does not merge anything. After \"changes\", make them and
+   \"merged\" means the person merged it on GitHub from Twoup. \"approved\" does not merge anything:
+   the pull request is still open. After \"changes\", make them and
    run add again, which sends a new revision. While it says \"waiting\", nobody has decided.
    This also works for a pull request on GitHub you sent nothing for: the request lasts until the
    window reads your push from GitHub, a minute or more later. Don't make the same changes twice.";
@@ -239,13 +240,14 @@ pub fn reply(args: &[String], root: &Path) -> Result<(i32, String), String> {
                     return Err(format!("{repo} #{pr} is not in the inbox"));
                 }
                 // A push answers a request, and one that is closed asks for nothing.
-                asked.filter(|d| now.as_ref().map_or(true, |head| *head == d.head))
+                asked.filter(|d| d.merged || now.as_ref().map_or(true, |head| *head == d.head))
             }
         };
         if let Some(d) = d {
             return Ok((
                 0,
                 match d.verdict {
+                    _ if d.merged => "merged".into(),
                     Verdict::Approved => "approved".into(),
                     Verdict::Changes => format!("changes\n{}", d.requests.iter().map(|r| r.replace('\n', "\n  ")).collect::<Vec<_>>().join("\n")),
                 },

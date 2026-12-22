@@ -1,6 +1,6 @@
-//! Reads pull requests from GitHub through the `gh` command, which holds the login: Twoup never
-//! sees a token. Nothing here writes to GitHub: one GraphQL query for the list, and GET requests
-//! for the pull request that is open.
+//! Talks to GitHub through the `gh` command, which holds the login: Twoup never sees a token.
+//! Reading is one GraphQL query for the list, and GET requests for the pull request that is open.
+//! The only two writes are [`Gh::merge`] and [`Gh::review`], and only the outbox calls them.
 //!
 //! What was read is kept next to the inbox, so the window opens with it and works without network.
 
@@ -10,10 +10,10 @@ use rune::Waker;
 use rune_kit::diff::{FileDiff, FileStatus, parse};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::ffi::OsString;
-use std::io::{ErrorKind, Read};
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -22,7 +22,7 @@ use std::{env, fs, thread};
 
 /// Apps opened from Finder or a launcher don't get the shell's `PATH`.
 const PLACES: &[&str] = &["/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/opt/local/bin/gh", "/home/linuxbrew/.linuxbrew/bin/gh", "/usr/bin/gh"];
-const LIMIT: Duration = Duration::from_secs(30);
+const LIMIT: Duration = Duration::from_secs(if cfg!(test) { 8 } else { 30 });
 /// Seconds between two looks at GitHub: the least, and the most when nothing changes.
 const SOON: u64 = 60;
 const LATE: u64 = 900;
@@ -35,8 +35,21 @@ const REST: Duration = Duration::from_millis(250);
 /// The description is cut here, in characters, so the evidence stays in the window.
 const LONG: usize = 320;
 
+/// What a [`Pull`] is made of.
+macro_rules! fields {
+    () => {
+        "\
+      number title bodyText url isDraft createdAt updatedAt headRefOid baseRefName additions deletions changedFiles mergeable reviewDecision
+      author { login }
+      repository { nameWithOwner }
+      baseRef { target { oid } }
+      commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }"
+    };
+}
+
 /// The list: your open pull requests, and the ones waiting for your review.
-const QUERY: &str = "\
+const QUERY: &str = concat!(
+    "\
 query {
   viewer { login }
   mine: search(type: ISSUE, first: 50, query: \"is:pr is:open archived:false author:@me sort:updated-desc\") { ...found }
@@ -46,14 +59,33 @@ fragment found on SearchResultItemConnection {
   issueCount
   nodes {
     ... on PullRequest {
-      number title bodyText url isDraft createdAt updatedAt headRefOid additions deletions changedFiles mergeable reviewDecision
-      author { login }
-      repository { nameWithOwner }
-      baseRef { target { oid } }
-      commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+",
+    fields!(),
+    "
     }
   }
-}";
+}"
+);
+
+/// One pull request as it is right now, with what has to be known before writing to it.
+const ONE: &str = concat!(
+    "\
+query($owner: String!, $name: String!, $number: Int!, $me: String!) {
+  viewer { login }
+  repository(owner: $owner, name: $name) {
+    viewerDefaultMergeMethod mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed
+    pullRequest(number: $number) {
+      state mergeStateStatus
+",
+    fields!(),
+    "
+      reviews(last: 30, author: $me) { nodes { state body commit { oid } } }
+      said: reviews(last: 100) { nodes { author { login } body submittedAt comments(last: 100) { nodes { author { login } body createdAt } } } }
+      comments(last: 100) { nodes { author { login } body createdAt } }
+    }
+  }
+}"
+);
 
 /// Why GitHub could not be read.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,6 +95,8 @@ pub enum Trouble {
     Offline,
     /// The hourly allowance is nearly used. The rest is left for other tools until then.
     Limited(u64),
+    /// GitHub said no: the status and its words.
+    Refused(u16, String),
     Other(String),
 }
 
@@ -73,6 +107,7 @@ impl Trouble {
             Trouble::SignedOut => "Run gh auth login to see your pull requests".into(),
             Trouble::Offline => "Can't reach GitHub".into(),
             Trouble::Limited(until) => format!("GitHub's hourly limit is close. Trying again in {} min", until.saturating_sub(now()).div_ceil(60).max(1)),
+            Trouble::Refused(status, why) => format!("GitHub: {why} ({status})"),
             Trouble::Other(why) => format!("GitHub: {why}"),
         }
     }
@@ -114,6 +149,9 @@ pub struct Pull {
     /// The newest commit of the branch it goes into.
     #[serde(default)]
     pub base_sha: String,
+    /// The name of that branch.
+    #[serde(default)]
+    pub base: String,
     pub title: String,
     pub body: String,
     pub author: String,
@@ -239,7 +277,7 @@ pub struct Note {
     pub place: String,
     /// A warning about security. Those are never left behind a tab.
     pub alarm: bool,
-    at: u64,
+    pub at: u64,
 }
 
 /// What only the open PR needs.
@@ -261,6 +299,45 @@ pub enum News {
     Pull { pull: Box<Pull>, detail: Option<Detail>, trouble: Option<Trouble> },
 }
 
+/// Whether a pull request still takes an answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    Open,
+    Closed,
+    Merged,
+}
+
+/// One pull request, read right before or after writing to it.
+#[derive(Debug)]
+pub struct Now {
+    pub login: String,
+    pub pull: Pull,
+    pub state: State,
+    /// The rules of the branch it goes into don't let it in yet.
+    pub blocked: bool,
+    /// How this person merges in this repository, among the ways it allows.
+    pub method: &'static str,
+    /// Your last review that says something, by its state, its words and its commit.
+    pub review: Option<(String, String, String)>,
+    /// The security warnings among the latest comments. Nothing if not all of those could be read.
+    pub warnings: Option<Vec<Warning>>,
+}
+
+/// Who warned about security, when, and in which words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Warning {
+    pub who: String,
+    pub at: u64,
+    pub said: String,
+}
+
+impl Warning {
+    /// Whether it is this one. A [`Note`] may say more: that it came with an approval.
+    pub fn is(&self, o: &Warning) -> bool {
+        (&self.who, self.at) == (&o.who, o.at) && (self.said.ends_with(&o.said) || o.said.ends_with(&self.said))
+    }
+}
+
 /// An answer to one request.
 #[derive(Debug, Default)]
 struct Answer {
@@ -269,6 +346,8 @@ struct Answer {
     body: String,
     /// `gh` must not be used again before this, in seconds since 1970.
     until: Option<u64>,
+    /// The allowance is all used.
+    spent: bool,
 }
 
 pub struct Gh {
@@ -298,8 +377,13 @@ impl Gh {
         Gh { bin }
     }
 
-    /// Runs `gh api`, the only thing it is ever used for.
     fn api(&self, args: &[&str]) -> Result<Answer, Trouble> {
+        self.call(args, None)
+    }
+
+    /// Runs `gh api`, the only thing it is ever used for. What is written goes in through a pipe, where
+    /// other programs can't read it.
+    fn call(&self, args: &[&str], body: Option<&Value>) -> Result<Answer, Trouble> {
         let mut child = Command::new(&self.bin)
             .args(["api", "--include", "--hostname", "github.com"])
             .args(args)
@@ -307,11 +391,12 @@ impl Gh {
             .env("GH_NO_UPDATE_NOTIFIER", "1")
             .env("NO_COLOR", "1")
             .env_remove("GH_DEBUG")
-            .stdin(Stdio::null())
+            .stdin(if body.is_some() { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| if e.kind() == ErrorKind::NotFound { Trouble::Missing } else { Trouble::Other(format!("gh did not start: {e}")) })?;
+        let start = Instant::now();
         // Read while it runs: a long answer fills the pipe and it would wait forever.
         let drain = |from: Option<Box<dyn Read + Send>>| {
             thread::spawn(move || {
@@ -322,7 +407,12 @@ impl Gh {
         };
         let out = drain(child.stdout.take().map(|o| Box::new(o) as _));
         let err = drain(child.stderr.take().map(|o| Box::new(o) as _));
-        let start = Instant::now();
+        if let (Some(mut to), Some(body)) = (child.stdin.take(), body) {
+            // On its own, or a gh that stopped reading would outlast the limit. If it ended without
+            // reading this, what it printed says why.
+            let body = body.to_string();
+            thread::spawn(move || to.write_all(body.as_bytes()));
+        }
         let code = loop {
             match child.try_wait() {
                 Ok(Some(s)) => break s.code(),
@@ -357,6 +447,35 @@ impl Gh {
         let a = self.api(&["graphql", "--raw-field", &format!("query={QUERY}")])?;
         Ok((listed(&a.body)?, a.until))
     }
+
+    /// The pull request as it is now. `me` is whose reviews matter.
+    pub fn now(&self, p: &Pull, me: &str) -> Result<Now, Trouble> {
+        p.api().ok_or_else(odd_name)?;
+        let (owner, name) = p.repo.split_once('/').ok_or_else(odd_name)?;
+        let vars = [format!("query={ONE}"), format!("owner={owner}"), format!("name={name}"), format!("me={me}"), format!("number={}", p.number)];
+        let [query, owner, name, me, number] = &vars;
+        let a = self.api(&["graphql", "--raw-field", query, "--raw-field", owner, "--raw-field", name, "--raw-field", me, "--field", number])?;
+        one(&a.body)
+    }
+
+    /// Merges it, only if `p` is still at the commit that was seen.
+    pub fn merge(&self, p: &Pull, method: &str) -> Result<(), Trouble> {
+        let at = format!("{}/pulls/{}/merge", p.api().ok_or_else(odd_name)?, p.number);
+        let a = self.call(&["--method", "PUT", &at, "--input", "-"], Some(&json!({ "sha": p.head_sha, "merge_method": method })))?;
+        let v: Value = serde_json::from_str(&a.body).unwrap_or_default();
+        // Anything else is not a yes, and has to be looked at.
+        if v["merged"] == true { Ok(()) } else { Err(Trouble::Other("the answer could not be read".into())) }
+    }
+
+    /// Reviews the commit that was seen. `event` is `APPROVE`, `REQUEST_CHANGES` or `COMMENT`.
+    pub fn review(&self, p: &Pull, event: &str, body: &str) -> Result<(), Trouble> {
+        let at = format!("{}/pulls/{}/reviews", p.api().ok_or_else(odd_name)?, p.number);
+        self.call(&["--method", "POST", &at, "--input", "-"], Some(&json!({ "commit_id": p.head_sha, "event": event, "body": body }))).map(|_| ())
+    }
+}
+
+fn odd_name() -> Trouble {
+    Trouble::Other("unexpected repository name".into())
 }
 
 /// What came of running `gh`, from its exit code and what it printed.
@@ -374,14 +493,17 @@ fn judge(code: Option<i32>, out: &str, err: &str) -> Result<Answer, Trouble> {
     };
     let said = || {
         let v: Value = serde_json::from_str(&a.body).unwrap_or_default();
-        short(v["message"].as_str().unwrap_or("no reason given"), 120)
+        // Some answers keep the reason in a list, under a message that only says it failed.
+        let e = &v["errors"][0];
+        let why = e.as_str().or(e["message"].as_str()).or(v["message"].as_str()).unwrap_or("no reason given");
+        short(why, 160)
     };
     match a.status {
         200..300 | 304 => Ok(a),
         401 => Err(Trouble::SignedOut),
-        403 | 429 if a.until.is_some() || said().to_lowercase().contains("rate limit") => Err(Trouble::Limited(a.until.unwrap_or(now() + SOON))),
+        403 | 429 if a.spent || said().to_lowercase().contains("rate limit") => Err(Trouble::Limited(a.until.unwrap_or(now() + SOON))),
         500.. => Err(Trouble::Other(format!("it is having problems ({})", a.status))),
-        s => Err(Trouble::Other(format!("{} ({s})", said()))),
+        s => Err(Trouble::Refused(s, said())),
     }
 }
 
@@ -402,11 +524,12 @@ fn answer(out: &str) -> Option<Answer> {
             "x-ratelimit-remaining" => left = v.parse::<u64>().ok(),
             "x-ratelimit-limit" => most = v.parse::<u64>().ok(),
             "x-ratelimit-reset" => reset = v.parse::<u64>().ok(),
-            "retry-after" => a.until = v.parse::<u64>().ok().map(|s| now() + s),
+            "retry-after" => (a.until, a.spent) = (v.parse::<u64>().ok().map(|s| now() + s), true),
             _ => {}
         }
     }
     a.body = rest.to_owned();
+    a.spent |= left == Some(0);
     if let (Some(left), Some(most), Some(reset)) = (left, most, reset)
         && left * 10 <= most
     {
@@ -441,6 +564,61 @@ fn listed(body: &str) -> Result<Inbox, Trouble> {
     Ok(i)
 }
 
+fn one(body: &str) -> Result<Now, Trouble> {
+    let v: Value = serde_json::from_str(body).map_err(|_| Trouble::Other("the answer could not be read".into()))?;
+    let (repo, error) = (&v["data"]["repository"], &v["errors"][0]);
+    let p = &repo["pullRequest"];
+    let login = v["data"]["viewer"]["login"].as_str().unwrap_or_default();
+    let Some(pull) = pull(p, login).filter(|_| !login.is_empty()) else {
+        let said = short(error["message"].as_str().unwrap_or("the pull request was not in the answer"), 160);
+        return Err(match error["type"].as_str() {
+            Some("RATE_LIMITED") => Trouble::Limited(now() + LATE),
+            Some("NOT_FOUND") => Trouble::Refused(404, said),
+            Some("FORBIDDEN") => Trouble::Refused(403, said),
+            _ => Trouble::Other(said),
+        });
+    };
+    let state = match p["state"].as_str() {
+        Some("OPEN") => State::Open,
+        Some("MERGED") => State::Merged,
+        Some("CLOSED") => State::Closed,
+        _ => return Err(Trouble::Other("the answer could not be read".into())),
+    };
+    let ways = [("SQUASH", "squashMergeAllowed", "squash"), ("MERGE", "mergeCommitAllowed", "merge"), ("REBASE", "rebaseMergeAllowed", "rebase")];
+    let allowed = || ways.iter().filter(|w| repo[w.1] == true);
+    let method = allowed().find(|w| repo["viewerDefaultMergeMethod"] == w.0).or(allowed().next()).map_or("merge", |w| w.2);
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+    let said = |r: &&Value| r["state"] != "PENDING" && (r["state"] != "COMMENTED" || !text(&r["body"]).is_empty());
+    let last = p["reviews"]["nodes"].as_array().and_then(|r| r.iter().rev().find(said));
+    Ok(Now {
+        warnings: warnings(p),
+        login: login.into(),
+        pull,
+        state,
+        blocked: p["mergeStateStatus"] == "BLOCKED",
+        method,
+        review: last.map(|r| (text(&r["state"]), text(&r["body"]), text(&r["commit"]["oid"]))),
+    })
+}
+
+fn warnings(p: &Value) -> Option<Vec<Warning>> {
+    let reviews = p["said"]["nodes"].as_array()?;
+    let mut all: Vec<&Value> = p["comments"]["nodes"].as_array()?.iter().chain(reviews).collect();
+    for r in reviews {
+        all.extend(r["comments"]["nodes"].as_array()?);
+    }
+    let mut found = Vec::new();
+    for n in all {
+        let who = n["author"]["login"].as_str().unwrap_or("ghost").trim_end_matches("[bot]");
+        let said = first_line(n["body"].as_str()?);
+        if alarm(who, &said) {
+            let at = n["submittedAt"].as_str().or(n["createdAt"].as_str()).and_then(seconds).unwrap_or(0);
+            found.push(Warning { who: who.into(), at, said });
+        }
+    }
+    Some(found)
+}
+
 fn pull(v: &Value, login: &str) -> Option<Pull> {
     let text = |k: &str| v[k].as_str().unwrap_or_default().to_owned();
     let count = |k: &str| v[k].as_u64().unwrap_or(0) as u32;
@@ -451,6 +629,7 @@ fn pull(v: &Value, login: &str) -> Option<Pull> {
         number: v["number"].as_u64()?.try_into().ok()?,
         head_sha: v["headRefOid"].as_str()?.into(),
         base_sha: v["baseRef"]["target"]["oid"].as_str().unwrap_or_default().into(),
+        base: text("baseRefName"),
         title: text("title"),
         // Templates and tables leave mostly empty lines.
         body: short(&text("bodyText").split_whitespace().collect::<Vec<_>>().join(" "), LONG),
@@ -604,7 +783,7 @@ impl Kept {
 
     /// Asks for what may have changed. Returns whether anything did, until when to stop, and what failed.
     fn refresh(&mut self, gh: &Gh, p: &Pull) -> (bool, Option<u64>, Option<Trouble>) {
-        let Some(at) = p.api() else { return (false, None, Some(Trouble::Other("unexpected repository name".into()))) };
+        let Some(at) = p.api() else { return (false, None, Some(odd_name())) };
         let (talk, checks) = self.old(p);
         (self.repo, self.number) = (p.repo.clone(), p.number);
         let mut changed = false;
@@ -1035,4 +1214,4 @@ fn watch_open(dir: &Path, gh: impl Fn() -> Option<Gh>, wanted: &Receiver<Pull>, 
 
 #[cfg(test)]
 #[path = "github_tests.rs"]
-mod tests;
+pub mod tests;

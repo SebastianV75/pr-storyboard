@@ -1,0 +1,59 @@
+{
+ "data": {
+  "viewer": {
+   "login": "SebastianV75"
+  },
+  "repository": {
+   "viewerDefaultMergeMethod": "SQUASH",
+   "mergeCommitAllowed": true,
+   "squashMergeAllowed": true,
+   "rebaseMergeAllowed": false,
+   "pullRequest": {
+    "state": "OPEN",
+    "mergeStateStatus": "CLEAN",
+    "said": {
+     "nodes": []
+    },
+    "comments": {
+     "nodes": []
+    },
+    "reviews": {
+     "nodes": [
+      REVIEWS
+     ]
+    },
+    "number": 7,
+    "title": "Bigger pay button",
+    "bodyText": "Makes the pay button easier to hit on phones.",
+    "url": "https://github.com/acme/shop/pull/7",
+    "isDraft": false,
+    "createdAt": "2026-12-22T02:55:33Z",
+    "updatedAt": "2026-12-22T04:00:00Z",
+    "headRefOid": "0000000000000000000000000000000000000007",
+    "additions": 6,
+    "deletions": 2,
+    "changedFiles": 2,
+    "mergeable": "MERGEABLE",
+    "reviewDecision": "REVIEW_REQUIRED",
+    "author": {
+     "login": "octocat"
+    },
+    "repository": {
+     "nameWithOwner": "acme/shop"
+    },
+    "commits": {
+     "nodes": [
+      {
+       "commit": {
+        "statusCheckRollup": {
+         "state": "FAILURE"
+        }
+       }
+      }
+     ]
+    },
+    "baseRefName": "main"
+   }
+  }
+ }
+}
