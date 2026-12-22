@@ -1,32 +1,45 @@
 ---
-import { Demo } from "@/components/demo/demo";
-import Headline from "@/components/twoup/headline.astro";
-import { Seam } from "@/components/twoup/seam";
+// The hero of docs/LANDING.md: the diff of the sample pull request on the left of the line, and the
+// page that diff produces on the right.
+import { Capture } from "@/components/demo/capture";
+import { Diff } from "@/components/demo/diff";
+import Comparison from "@/components/line/comparison.astro";
+import PairedHeading from "@/components/line/paired-heading.astro";
+import { Stage } from "@/components/line/stage";
 import { buttonVariants } from "@/components/ui/button";
 import { release, repo } from "@/config";
+import { pr } from "@/lib/sample";
 ---
 
-<div class="mx-auto max-w-site px-page">
-  <section data-hero class="relative pb-16 md:pb-24">
-    {/* The seam starts here and becomes the divider of the demo. */}
-    <Seam className="-top-header hidden h-160 md:block" />
-    <div class="relative pt-8 md:pt-6">
-      <div class="relative">
-        <Headline />
-        <Headline bright />
+<Comparison rest={50} id="hero" class="grid grid-cols-1 wide:grid-cols-[var(--rest)_minmax(0,1fr)]">
+  <div class="pt-4 pb-4 wide:col-span-2 wide:pt-6 wide:pb-5">
+    <PairedHeading level={1} before="Your agents ship fast." after="Twoup shows you what they shipped." />
+  </div>
+  {/* On a narrow screen it goes right under the stage. */}
+  <p class="order-last px-page pt-4 text-soft wide:order-none wide:pt-0 wide:pr-half-gutter wide:pb-6">
+    <span class="block max-w-text-short text-pretty">In this sample the diff looks fine and the checks pass.<span class="noscript:hidden"> Drag the line to see the page.</span></span>
+  </p>
+  <div class="px-page pb-5 wide:pb-6 wide:pl-half-gutter">
+    <p class="max-w-text-narrow text-pretty wide:type-lead">A desktop app for reviewing the pull requests your coding agents open.</p>
+    <div class="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2">
+      <div class="flex flex-wrap gap-2">
+        <a href="#install" class={buttonVariants({ size: "lg" })}>{release ? `Download v${release.version}` : "Build from source"}</a>
+        <a href={repo} class={buttonVariants({ size: "lg", variant: "outline" })}>View on GitHub</a>
       </div>
-      <div class="mt-5 grid gap-y-3 type-lead text-soft md:mt-6 md:grid-cols-2">
-        <p class="max-w-text-short text-pretty max-md:hidden md:pr-half-gutter">A diff tells you which lines moved. It doesn’t tell you if the page looks right, or if the agent did what you asked.</p>
-        <div class="md:pl-half-gutter">
-          <p class="max-w-text-narrow text-pretty">A desktop app for reviewing the pull requests your coding agents open. Compare before and after, then approve or ask for changes. Your agent reads the answer.</p>
-          <div class="mt-6 flex flex-wrap gap-2">
-            <a href="#install" class={buttonVariants({ size: "lg" })}>{release ? `Download v${release.version}` : "Build from source"}</a>
-            <a href={repo} class={buttonVariants({ size: "lg", variant: "outline" })}>View on GitHub</a>
-          </div>
-          <p class="mt-3 type-note">Linux and macOS.{!release && " No downloads yet."}</p>
-        </div>
-      </div>
+      <p class="type-note text-soft">Linux and macOS.{!release && " No downloads yet."}</p>
     </div>
-    <Demo client:load />
-  </section>
-</div>
+  </div>
+  <div class="min-w-0 wide:col-span-2">
+    <Stage name={`sample pull request ${pr.repo} ${pr.id}`} labels={["The diff", "The page"]} className="h-stage">
+      {/* The strip on top is for the two labels. */}
+      <Diff slot="before" className="pt-11" />
+      <Capture
+        slot="after"
+        after={1}
+        outline
+        alt="The invoices page after the pull request. It shows 4 invoices, and the file it exports has 1,284 rows. There is an Export CSV button, and an Export PDF button that nobody asked for."
+        className="pt-11"
+      />
+    </Stage>
+  </div>
+</Comparison>

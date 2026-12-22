@@ -12,9 +12,18 @@
 - Keep Inter for readable interface text and IBM Plex Mono for repository names, PR numbers, measurements, and compact labels. Inter Tight may be used for large display copy where bundled and available.
 - Preserve the existing two-panel icon. The amber seam can inform the slider, but should not add ornamental marks to the icon.
 
+## Composition
+
+Everything in the window is two sides and what is between them.
+
+- The page of a pull request starts with what was asked. With findings, it starts as a before and after: what was asked on the left, what came back on the right. In a small window they stack, in that order. Without findings, the evidence itself is what came back.
+- The evidence is the largest thing in the window. In the window the app opens with, all of a capture is in sight without scrolling. What goes above it earns its line.
+- Nothing opens empty. Without captures or measurements, the page starts on the checks if they fail, and on the code if they don't.
+- Controls give way before evidence does: in a small window they become icons on the line of the tabs.
+
 ## Voice
 
-Use direct, compact language for developers. Lead with evidence and the decision it supports. Current direction: **“Two captures. One decision.”** A product headline can say: **“Your agents ship fast. Twoup shows you what they shipped.”** Avoid “AI-powered”, and hype. Say plainly what goes to GitHub and what stays on this machine, and never suggest that a merge can be undone after it is sent.
+Use direct, compact language for developers. Lead with evidence and the decision it supports. Current direction: **“Two captures. One decision.”** A product headline can say: **“Your agents ship fast. Twoup shows you what they shipped.”** Avoid “AI-powered”, and hype. Say plainly what goes to GitHub and what stays on this machine, and never suggest that a merge can be undone after it is sent. News about the app itself stays in one row under the list, and nothing installs or restarts until someone asks.
 
 ## Avoid
 
