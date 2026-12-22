@@ -82,6 +82,17 @@ fn again_changes_nothing_and_an_older_text_is_replaced() {
     let now = r.get("AGENTS.md");
     assert!(now.starts_with("# Rules\n\n<!--") && now.ends_with("-->\n\n## Tests\nRun them.\n") && !now.contains("Old words"));
     assert_eq!(now.matches(GUIDE).count(), 1);
+    // What stays is not shown as if it went.
+    r.set("AGENTS.md", &now.replace("2. Send it", "2. Sent it"));
+    let (_, shown) = r.run("", Some(true));
+    assert_eq!(shown.lines().filter(|l| l.starts_with(['-', '+'])).count(), 2, "{shown}");
+    // Something added with `>>` where the last line had no end.
+    r.set("AGENTS.md", "One");
+    r.yes("");
+    r.set("AGENTS.md", &(r.get("AGENTS.md") + "Two\n"));
+    assert!(r.yes("").starts_with("Already connected"));
+    r.yes("--undo");
+    assert_eq!(r.get("AGENTS.md"), "One\nTwo\n");
 }
 
 #[test]

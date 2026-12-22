@@ -158,7 +158,7 @@ fn part(s: &str) -> Result<Option<(usize, usize)>, String> {
         let text = line.trim_end();
         if text.starts_with(OPEN) {
             from.push(at);
-        } else if text == END {
+        } else if text.starts_with(END) {
             to.push(at + END.len());
         }
         at += line.len();
@@ -228,9 +228,32 @@ fn show(root: &Path, c: &Change) -> String {
         _ => format!("Change {name}, from line {}, in {}:", top + 1, root.display()),
     };
     let mut out = vec![title, String::new()];
-    out.extend(old[top..old.len() - end].iter().map(|l| format!("- {l}")));
-    out.extend(new[top..new.len() - end].iter().map(|l| format!("+ {l}")));
+    compare(&old[top..old.len() - end], &new[top..new.len() - end], &mut out);
     out.iter().map(|l| l.trim_end()).collect::<Vec<_>>().join("\n")
+}
+
+/// The lines that go and the ones that come, among those that stay.
+fn compare(old: &[&str], new: &[&str], out: &mut Vec<String>) {
+    // How many lines are the same from each pair on.
+    let mut same = vec![vec![0u32; new.len() + 1]; old.len() + 1];
+    for (i, a) in old.iter().enumerate().rev() {
+        for (j, b) in new.iter().enumerate().rev() {
+            same[i][j] = if a == b { same[i + 1][j + 1] + 1 } else { same[i + 1][j].max(same[i][j + 1]) };
+        }
+    }
+    let (mut i, mut j) = (0, 0);
+    while i < old.len() || j < new.len() {
+        if i < old.len() && j < new.len() && old[i] == new[j] {
+            out.push(format!("  {}", old[i]));
+            (i, j) = (i + 1, j + 1);
+        } else if j == new.len() || i < old.len() && same[i + 1][j] >= same[i][j + 1] {
+            out.push(format!("- {}", old[i]));
+            i += 1;
+        } else {
+            out.push(format!("+ {}", new[j]));
+            j += 1;
+        }
+    }
 }
 
 /// Writes it whole or not at all, unless somebody else changed the file while it was shown.
