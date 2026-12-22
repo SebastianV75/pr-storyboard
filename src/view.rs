@@ -345,7 +345,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         body = body.child(el().key("sidebar-place").h_full().child(memo("sidebar", (dark, side_fp, stories), || sidebar(s, &t))));
     }
     body = body.child(row().key("panel").grow(1.0).min_w(0.0).h_full().py(8.0).pr(8.0).pl(if side { 0.0 } else { 8.0 }).child(framed));
-    if !s.composing {
+    if !s.composing || !s.listed() {
         // One on top of the other, so no notice covers the Undo of another.
         let (said, sent) = (toast(s, &t, inner), outbox(s, &t, inner));
         if said.is_some() || sent.is_some() {

@@ -1174,4 +1174,4 @@ fn watch_open(dir: &Path, gh: impl Fn() -> Option<Gh>, wanted: &Receiver<Pull>, 
 
 #[cfg(test)]
 #[path = "github_tests.rs"]
-mod tests;
+pub mod tests;

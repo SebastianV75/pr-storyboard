@@ -1,1 +1,538 @@
+//! Decisions on their way, against a stand-in for `gh`. Nothing here can reach GitHub.
 
+use super::*;
+use crate::data::Status;
+use crate::flow::{Group, Step};
+use crate::github::News;
+use crate::github::tests::{Fake, Rt, press, read_pull, row, settled, window, words};
+use rune::{Env, Key, KeyEvent};
+use std::sync::Arc;
+use std::time::Instant;
+
+const MINE: &str = "PUT repos/SebastianV75/twoup/pulls/4/merge";
+const THEIRS: &str = "POST repos/acme/shop/pulls/7/reviews";
+
+/// What was written to the stand-in, one line for each time.
+fn sent(f: &Fake) -> Vec<String> {
+    fs::read_to_string(f.0.join("sent")).unwrap_or_default().lines().map(str::to_owned).collect()
+}
+
+/// The window as it is after everything was read, with a PR open and a real sender behind it.
+fn app(f: &Fake, number: u32, change: impl Fn(&mut Pull)) -> App {
+    let mut i = f.inbox();
+    change(i.pulls.iter_mut().find(|p| p.number == number).unwrap());
+    let mut s = f.app();
+    let bin = f.0.clone();
+    s.outbox.line = Some(watch(&f.0, move || Some(Gh::at(bin.join("gh"))), Arc::new(|| {})));
+    s.hear(News::Inbox(i.clone()));
+    for p in &i.pulls {
+        if let News::Pull { pull, mut detail, trouble } = read_pull(f, p) {
+            if let Some(d) = &mut detail {
+                d.notes.clear();
+            }
+            s.hear(News::Pull { pull, detail, trouble });
+        }
+    }
+    let at = row(&s, number);
+    s.open(at);
+    s
+}
+
+fn open(f: &Fake, number: u32) -> Rt {
+    window(app(f, number, |_| ()), (1440.0, 900.0))
+}
+
+/// Lets the countdown run out.
+fn wait(rt: &mut Rt) {
+    for _ in 0..11 {
+        settled(rt);
+    }
+}
+
+/// Until nothing is being sent.
+fn arrive(rt: &mut Rt) {
+    let end = Instant::now() + Duration::from_secs(20);
+    while rt.state.outbox.orders.iter().any(|o| o.stage == Stage::Sending) {
+        assert!(Instant::now() < end, "it never arrived");
+        thread::sleep(Duration::from_millis(5));
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+fn send_all(rt: &mut Rt) {
+    wait(rt);
+    arrive(rt);
+}
+
+fn write_and_send(rt: &mut Rt, words: &str) {
+    press(rt, "r");
+    let words = words.to_owned();
+    rt.update(move |s, _| s.note = rune::TextEdit::new(words.clone()));
+    let mut send = KeyEvent::from(Key::Enter);
+    (send.mods.cmd, send.mods.ctrl) = (true, true);
+    rt.key(send);
+    settled(rt);
+}
+
+fn reply(f: &Fake, repo: &str, pr: &str) -> String {
+    crate::cli::reply(&["--repo", repo, "--pr", pr].map(String::from), &f.0).map_or_else(|e| e, |r| r.1)
+}
+
+/// Changes what GitHub says about a PR from now on.
+fn there(f: &Fake, number: u32, was: &str, is: &str) {
+    let name = format!("one-{number}.json");
+    let now = fs::read_to_string(f.0.join(&name)).unwrap_or_else(|_| fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/fixtures/github").join(&name)).unwrap());
+    assert!(now.contains(was), "{was}");
+    f.set(&name, &now.replacen(was, is, 1));
+}
+
+fn why(rt: &Rt, at: usize) -> String {
+    rt.state.outbox.returned.get(&at).map(|f| format!("{}. {}", f.what, f.why)).unwrap_or_default()
+}
+
+#[test]
+fn a_green_pr_merges_with_one_key_ten_seconds_later() {
+    let f = Fake::new("o-merge");
+    let mut rt = open(&f, 4);
+    let at = rt.state.sel;
+    assert_eq!(rt.state.steps(), (Step::Merge, Some(Step::Request)));
+    press(&mut rt, "m");
+    assert_eq!((rt.state.group(at), rt.state.sel != at), (Some(Group::Waiting), true));
+    let said = words(&mut rt);
+    assert!(said.contains("Merging #4 on GitHub") && said.contains("Undo. Merging #4"), "{said}");
+    for _ in 0..6 {
+        settled(&mut rt);
+    }
+    assert!(sent(&f).is_empty() && !f.0.join("SebastianV75_twoup-4/decision.json").exists(), "nothing leaves before its time");
+    send_all(&mut rt);
+    assert_eq!(sent(&f), [format!(r#"{MINE} {{"merge_method":"squash","sha":"8abb6d5e8866b2bf7c26886b873765e17d4b16c0"}}"#)]);
+    let said = words(&mut rt);
+    assert!(said.contains("Merged #4 on GitHub") && !said.contains("Undo"), "{said}");
+    assert_eq!((rt.state.status[at], reply(&f, "twoup", "4").as_str()), (Status::Merged, "merged"));
+    // It is too late, and it says so.
+    press(&mut rt, "z");
+    assert!(words(&mut rt).contains("It can't be undone here"));
+    assert_eq!(rt.state.status[at], Status::Merged);
+    // The list may still have it for a while, also after starting again.
+    let mut again = f.app();
+    again.hear(News::Inbox(f.inbox()));
+    let at = row(&again, 4);
+    assert_eq!(again.group(at), None);
+}
+
+#[test]
+fn undo_sends_nothing_with_the_key_the_card_or_the_page() {
+    for way in ["z", "undo-1", "take-back"] {
+        let f = Fake::new(&format!("o-undo-{way}"));
+        let mut rt = open(&f, 4);
+        let at = rt.state.sel;
+        press(&mut rt, "m");
+        if way == "take-back" {
+            rt.update(move |s, _| s.open(at));
+            settled(&mut rt);
+            assert_eq!(rt.state.steps(), (Step::Undo, None));
+        }
+        if way == "z" { press(&mut rt, "z") } else { rt.click(way) }
+        settled(&mut rt);
+        assert_eq!((rt.state.sel, rt.state.group(at), rt.state.outbox.orders.len()), (at, Some(Group::Decide), 0), "{way}");
+        assert!(words(&mut rt).contains("Nothing about #4 was sent"));
+        wait(&mut rt);
+        assert!(sent(&f).is_empty() && rt.state.outbox.orders.is_empty());
+    }
+}
+
+#[test]
+fn closing_the_window_sends_nothing_then_or_later() {
+    let f = Fake::new("o-close");
+    let mut rt = open(&f, 4);
+    press(&mut rt, "m");
+    settled(&mut rt);
+    rt.update(|s, _| s.outbox.close());
+    wait(&mut rt);
+    drop(rt);
+    // Closed for real this time, without being told.
+    let mut rt = open(&f, 4);
+    press(&mut rt, "m");
+    drop(rt);
+    let mut rt = open(&f, 4);
+    wait(&mut rt);
+    assert!(sent(&f).is_empty() && rt.state.outbox.orders.is_empty());
+    assert_eq!(rt.state.group(rt.state.sel), Some(Group::Decide));
+}
+
+#[test]
+fn a_pr_that_changed_is_never_decided() {
+    // What GitHub says when it is asked right before.
+    let cases: [(&str, &str, &str); 8] = [
+        ("8abb6d5e8866b2bf7c26886b873765e17d4b16c0", "abc123", "There are new commits"),
+        ("\"OPEN\"", "\"CLOSED\"", "It was closed"),
+        ("\"isDraft\": false", "\"isDraft\": true", "It's a draft now"),
+        ("\"MERGEABLE\"", "\"CONFLICTING\"", "It has conflicts now"),
+        ("\"SUCCESS\"", "\"FAILURE\"", "Checks fail now"),
+        ("\"baseRefName\": \"main\"", "\"baseRefName\": \"release\"", "It goes into release now"),
+        ("\"CLEAN\"", "\"BLOCKED\"", "The rules of main"),
+        ("\"viewer\": {\"login\": \"", "\"viewer\": {\"login\": \"other", "gh is signed in as other"),
+    ];
+    thread::scope(|t| {
+        for (i, (was, is, said)) in cases.into_iter().enumerate() {
+            t.spawn(move || {
+                let f = Fake::new(&format!("o-moved-{i}"));
+                let mut rt = open(&f, 4);
+                let at = rt.state.sel;
+                press(&mut rt, "m");
+                if is.contains("other") {
+                    let all = include_str!("fixtures/github/one-4.json").replacen("\"login\": \"SebastianV75\"", "\"login\": \"other\"", 1);
+                    f.set("one-4.json", &all);
+                } else {
+                    there(&f, 4, was, is);
+                }
+                send_all(&mut rt);
+                assert!(sent(&f).is_empty(), "{is}");
+                if is == "\"CLOSED\"" {
+                    assert_eq!(rt.state.group(at), None);
+                    assert!(words(&mut rt).contains(said));
+                } else {
+                    assert!(why(&rt, at).contains(said), "{is}: {}", why(&rt, at));
+                    assert_eq!(rt.state.tone(at) == crate::flow::Tone::Problem, !is.contains("true"), "{is}");
+                }
+            });
+        }
+    });
+}
+
+#[test]
+fn news_during_the_wait_takes_the_decision_back() {
+    let f = Fake::new("o-news");
+    let mut rt = open(&f, 4);
+    let at = rt.state.sel;
+    press(&mut rt, "m");
+    let mut i = f.inbox();
+    i.pulls[0].head_sha = "abc123".into();
+    rt.update(move |s, _| {
+        s.hear(News::Inbox(i.clone()));
+    });
+    settled(&mut rt);
+    assert!(why(&rt, at).contains("There are new commits"));
+    assert!(words(&mut rt).contains("#4: not merged. There are new commits"));
+    wait(&mut rt);
+    assert!(sent(&f).is_empty());
+    // "Show" opens it, with the reason on its page.
+    rt.click("show-1");
+    settled(&mut rt);
+    assert_eq!((rt.state.sel, rt.state.outbox.orders.len()), (at, 0));
+    assert!(rt.presented("came-back").is_some());
+}
+
+#[test]
+fn every_no_from_github_has_its_reason_and_can_be_tried_again() {
+    let cases = [
+        ("403", r#"{"message":"Resource not accessible by personal access token"}"#, "Your GitHub login isn't allowed to merge here"),
+        ("404", r#"{"message":"Not Found"}"#, "Your GitHub login isn't allowed to merge here"),
+        ("403", r#"{"message":"You have exceeded a secondary rate limit."}"#, "GitHub's limit is used up"),
+        ("405", r#"{"message":"At least 1 approving review is required by reviewers with write access."}"#, "GitHub said no: At least 1 approving review"),
+        ("409", r#"{"message":"Head branch was modified. Review and try the merge again."}"#, "There are new commits"),
+        ("401", r#"{"message":"Bad credentials"}"#, "Run gh auth login"),
+        ("lost", "{}", "GitHub gave no answer and doesn't show it"),
+        ("502", "{}", "GitHub gave no answer and doesn't show it"),
+    ];
+    thread::scope(|t| {
+        for (i, (how, body, said)) in cases.into_iter().enumerate() {
+            t.spawn(move || {
+                let f = Fake::new(&format!("o-no-{i}"));
+                f.set("write", how);
+                f.set("why", body);
+                let mut rt = open(&f, 4);
+                let at = rt.state.sel;
+                press(&mut rt, "m");
+                send_all(&mut rt);
+                assert!(why(&rt, at).contains(said), "{how}: {}", why(&rt, at));
+                assert_eq!((sent(&f).len(), rt.state.group(at)), (1, Some(Group::Decide)), "{how}");
+                assert_eq!(reply(&f, "SebastianV75/twoup", "4"), "SebastianV75/twoup #4 is not in the inbox");
+                // Once that is solved, deciding again works.
+                f.set("write", "");
+                rt.update(move |s, _| s.open(at));
+                settled(&mut rt);
+                press(&mut rt, "m");
+                send_all(&mut rt);
+                assert_eq!((sent(&f).len(), rt.state.status[at]), (2, Status::Merged), "{how}: {}", why(&rt, at));
+            });
+        }
+    });
+}
+
+#[test]
+fn an_answer_that_got_lost_is_looked_up_and_never_sent_twice() {
+    let f = Fake::new("o-cut");
+    f.set("write", "cut");
+    let mut rt = open(&f, 4);
+    let at = rt.state.sel;
+    press(&mut rt, "m");
+    send_all(&mut rt);
+    assert_eq!((sent(&f).len(), rt.state.status[at], reply(&f, "twoup", "4").as_str()), (1, Status::Merged, "merged"));
+
+    // Nobody can tell until the network is back. Deciding again finds out instead of sending.
+    for (number, key, line) in [(4, "m", MINE), (7, "a", THEIRS)] {
+        let f = Fake::new(&format!("o-gone-{number}"));
+        f.set("write", "gone");
+        let mut rt = open(&f, number);
+        let at = rt.state.sel;
+        press(&mut rt, key);
+        send_all(&mut rt);
+        assert!(why(&rt, at).starts_with("Not confirmed. The connection was lost while"), "{}", why(&rt, at));
+        assert!(rt.state.group(at).is_some());
+        f.set("mode", "");
+        rt.update(move |s, _| s.open(at));
+        settled(&mut rt);
+        press(&mut rt, key);
+        send_all(&mut rt);
+        assert_eq!((sent(&f).len(), rt.state.status[at]), (1, Status::Merged));
+        assert!(sent(&f)[0].starts_with(line) && why(&rt, at).is_empty());
+    }
+}
+
+#[test]
+fn without_network_nothing_is_sent() {
+    let f = Fake::new("o-offline");
+    let mut rt = open(&f, 4);
+    let at = rt.state.sel;
+    press(&mut rt, "m");
+    f.set("mode", "offline");
+    send_all(&mut rt);
+    assert!(why(&rt, at).contains("Can't reach GitHub, so nothing was sent"));
+    assert!(sent(&f).is_empty());
+}
+
+#[test]
+fn a_double_press_decides_once_and_never_the_next_one() {
+    let f = Fake::new("o-double");
+    let mut rt = open(&f, 7);
+    let at = rt.state.sel;
+    // Both would take the same key.
+    let mine = row(&rt.state, 4);
+    rt.key(KeyEvent::from(Key::Text("a".into())));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.sel, mine);
+    for k in ["a", "m"] {
+        rt.key(KeyEvent::from(Key::Text(k.into())));
+        rt.frame(1.0 / 60.0);
+    }
+    rt.click("merge");
+    rt.update(move |s, _| s.open(at));
+    settled(&mut rt);
+    press(&mut rt, "a");
+    assert_eq!(rt.state.outbox.orders.len(), 1);
+    send_all(&mut rt);
+    assert_eq!(sent(&f), [format!(r#"{THEIRS} {{"body":"","commit_id":"0000000000000000000000000000000000000007","event":"APPROVE"}}"#)]);
+}
+
+#[test]
+fn a_question_is_not_answered_by_a_double_press() {
+    let f = Fake::new("o-ask");
+    let mut rt = window(app(&f, 4, |p| p.ci = Ci::Fail), (960.0, 600.0));
+    let at = rt.state.sel;
+    for _ in 0..2 {
+        rt.key(KeyEvent::from(Key::Text("m".into())));
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(rt.state.confirming && rt.state.outbox.orders.is_empty());
+    assert!(words(&mut rt).contains("Checks fail. Merge anyway?"));
+    // Something else is wrong by now: that has to be asked too.
+    let mut i = f.inbox();
+    (i.pulls[0].ci, i.pulls[0].review) = (Ci::Fail, Review::Changes);
+    rt.update(move |s, _| {
+        s.hear(News::Inbox(i.clone()));
+    });
+    settled(&mut rt);
+    press(&mut rt, "m");
+    assert!(rt.state.confirming && rt.state.outbox.orders.is_empty());
+    assert!(words(&mut rt).contains("Checks fail. Changes requested. Merge anyway?"));
+    press(&mut rt, "m");
+    there(&f, 4, "\"SUCCESS\"", "\"FAILURE\"");
+    send_all(&mut rt);
+    assert_eq!((sent(&f).len(), rt.state.status[at]), (1, Status::Merged));
+}
+
+#[test]
+fn what_is_not_green_asks_and_conflicts_are_not_offered() {
+    let f = Fake::new("o-doubts");
+    let cases: [(fn(&mut Pull), &str); 5] = [
+        (|p| p.ci = Ci::Fail, "Checks fail"),
+        (|p| p.ci = Ci::Running, "Checks are running"),
+        (|p| p.ci = Ci::None, "No checks"),
+        (|p| p.review = Review::Changes, "Changes requested"),
+        (|p| p.fits = Fits::Unknown, "Conflicts not known yet"),
+    ];
+    for (change, said) in cases {
+        let mut s = app(&f, 4, change);
+        s.merge();
+        assert!(s.confirming && s.outbox.orders.is_empty(), "{said}");
+        assert_eq!(question(&s.doubts, 4).0, format!("{said}. Merge anyway?"));
+    }
+    // A warning in the comments, and what could not be read.
+    let mut s = app(&f, 4, |_| ());
+    let at = s.sel;
+    s.github.details.get_mut(&at).unwrap().head = None;
+    s.merge();
+    assert_eq!((s.confirming, s.doubts.as_slice()), (true, &[Doubt::Unread][..]));
+
+    for (change, said) in [(|p: &mut Pull| p.fits = Fits::Conflicts) as fn(&mut Pull), |p| p.draft = true, |p| p.review = Review::Needed].into_iter().zip(["conflicts", "draft", "review it"]) {
+        let mut rt = window(app(&f, 4, change), (1440.0, 900.0));
+        assert!(rt.presented("merge").is_none(), "{said}");
+        press(&mut rt, "m");
+        assert!(words(&mut rt).contains(said) && rt.state.outbox.orders.is_empty() && !rt.state.confirming);
+    }
+}
+
+#[test]
+fn both_provisional_rules_can_be_turned_around() {
+    let f = Fake::new("o-rules");
+    let mut rt = open(&f, 4);
+    let at = rt.state.sel;
+    assert_eq!((Rules::NOW.one_key, Rules::NOW.own_requests_there), (true, false));
+    // As it is: only the agent hears about it.
+    write_and_send(&mut rt, "Rename it");
+    send_all(&mut rt);
+    assert_eq!((sent(&f).len(), reply(&f, "twoup", "4").as_str()), (0, "changes\nRename it"));
+    rt.update(move |s, _| {
+        s.open(at);
+        s.decide_again();
+        s.outbox.rules = Rules { one_key: false, own_requests_there: true };
+    });
+    // The other way: it is a comment on GitHub too, and green asks as well.
+    press(&mut rt, "m");
+    assert!(rt.state.confirming && words(&mut rt).contains("Merge #4 on GitHub?"));
+    rt.key(KeyEvent::from(Key::Escape));
+    write_and_send(&mut rt, "Rename it");
+    send_all(&mut rt);
+    assert_eq!(sent(&f).len(), 1);
+    assert!(sent(&f)[0].contains(r#""event":"COMMENT""#) && sent(&f)[0].contains("Rename it"));
+    assert_eq!((rt.state.status[at], reply(&f, "twoup", "4").as_str()), (Status::Agent, "changes\nRename it"));
+}
+
+#[test]
+fn somebody_elses_pr_is_reviewed_on_github() {
+    let f = Fake::new("o-theirs");
+    let mut rt = open(&f, 7);
+    let at = rt.state.sel;
+    assert_eq!(rt.state.steps(), (Step::Fix, Some(Step::Approve)));
+    press(&mut rt, "m");
+    assert!(words(&mut rt).contains("Merging it is up to octocat") && rt.state.outbox.orders.is_empty());
+    press(&mut rt, "r");
+    assert!(words(&mut rt).contains("Goes to GitHub as a review by SebastianV75"));
+    rt.key(KeyEvent::from(Key::Escape));
+    write_and_send(&mut rt, "Say \"why\" & how\nplease");
+    // Taken back, the words are still there.
+    press(&mut rt, "z");
+    press(&mut rt, "r");
+    assert_eq!(rt.state.note.text.to_string(), "Say \"why\" & how\nplease");
+    rt.key(KeyEvent::from(Key::Escape));
+    write_and_send(&mut rt, "Say \"why\" & how\nplease");
+    f.set("write", "cut");
+    send_all(&mut rt);
+    assert_eq!(sent(&f).len(), 1, "{:?}", sent(&f));
+    assert!(sent(&f)[0].contains(r#""event":"REQUEST_CHANGES""#), "{:?}", sent(&f));
+    assert_eq!((rt.state.status[at], rt.state.worker(at)), (Status::Agent, "octocat"));
+    // Yours can't be approved.
+    let mine = row(&rt.state, 4);
+    rt.update(move |s, _| s.open(mine));
+    settled(&mut rt);
+    press(&mut rt, "a");
+    assert!(words(&mut rt).contains("Press M to merge it") && rt.state.outbox.orders.iter().all(|o| o.at != mine));
+}
+
+#[test]
+fn two_windows_send_it_once() {
+    let f = Fake::new("o-two");
+    f.set("slow", "0.2");
+    let (mut one, mut two) = (open(&f, 4), open(&f, 4));
+    let at = one.state.sel;
+    press(&mut one, "m");
+    press(&mut two, "m");
+    wait(&mut one);
+    wait(&mut two);
+    arrive(&mut one);
+    arrive(&mut two);
+    assert_eq!(sent(&f).len(), 1);
+    assert!(!f.0.join("overlap").exists());
+    assert_eq!((one.state.status[at], two.state.status[at]), (Status::Merged, Status::Merged));
+
+    // In one that is already open, the other one may have undone it: that sends nothing there.
+    let f = Fake::new("o-two-undo");
+    let (mut one, mut two) = (open(&f, 7), open(&f, 7));
+    press(&mut one, "a");
+    press(&mut two, "a");
+    press(&mut one, "z");
+    send_all(&mut two);
+    wait(&mut one);
+    assert_eq!(sent(&f).len(), 1);
+}
+
+#[test]
+fn the_countdown_waits_for_the_pointer_and_does_not_outlive_a_sleep() {
+    let mut o = Outbox::default();
+    let f = Fake::new("o-clock");
+    let mut s = app(&f, 4, |_| ());
+    s.merge();
+    o.orders.append(&mut s.outbox.orders);
+    o.tick(100.0, 1000, false);
+    assert_eq!(o.tick(103.5, 1003, false), (true, Some(104.0)));
+    assert_eq!(o.orders[0].seconds(), 7);
+    o.tick(104.0, 1004, true);
+    o.tick(120.0, 1020, true);
+    assert!(o.paused && o.orders[0].seconds() == 7);
+    o.tick(121.0, 1021, false);
+    o.tick(121.5, 1021, false);
+    assert_eq!(o.orders[0].seconds(), 6);
+    // The clock of the window may stand still while the computer sleeps.
+    o.tick(122.0, 9000, false);
+    assert!(matches!(&o.orders[0].stage, Stage::Failed(f) if f.why.contains("interrupted")));
+}
+
+#[test]
+fn every_state_passes_the_audit_and_fits() {
+    let options = rune::A11yAuditOptions::default().enable(rune::A11yAuditRule::DanglingControls);
+    let f = Fake::new("o-audit");
+    for (size, dark) in [((1440.0, 900.0), true), ((960.0, 600.0), true), ((960.0, 600.0), false)] {
+        let mut rt = Rt::new(app(&f, 4, |_| ()), crate::view::view, size, Env::new(dark, 1.0));
+        rt.state.dark = Some(dark);
+        rt.on_key = Some(crate::on_key);
+        rt.poll = Some(crate::poll);
+        settled(&mut rt);
+        press(&mut rt, "m");
+        press(&mut rt, "a");
+        assert_eq!(rt.state.outbox.orders.len(), 2);
+        let other = row(&rt.state, 6);
+        let failed = Failure { what: "Not merged", why: "GitHub said no: At least 1 approving review is required by reviewers with write access.".into() };
+        let stages = [Stage::Waiting, Stage::Sending, Stage::Sent("Merged #4 on GitHub".into()), Stage::Failed(failed.clone())];
+        for stage in stages {
+            for composing in [false, true] {
+                let (now, back) = (stage.clone(), failed.clone());
+                rt.update(move |s, _| {
+                    let at = s.outbox.orders[0].at;
+                    (s.outbox.orders[0].stage, s.outbox.orders[0].left) = (now.clone(), WAIT);
+                    s.outbox.orders[1].left = WAIT;
+                    if matches!(now, Stage::Failed(_)) {
+                        s.outbox.returned.insert(at, back.clone());
+                        s.outbox.orders[0].stage = now.clone();
+                        s.open(at);
+                    }
+                    if composing {
+                        s.open(other);
+                        s.start_request();
+                    } else {
+                        s.put_away();
+                    }
+                });
+                settled(&mut rt);
+                let at = format!("{stage:?} composing {composing} {size:?}");
+                let found = rt.a11y_audit_with(&options);
+                assert!(found.is_empty(), "{at}: {:?}", found.iter().map(|i| (&i.rule, &i.key, &i.detail)).collect::<Vec<_>>());
+                let ([x, y, w, h], _) = rt.presented("outbox").unwrap_or_else(|| panic!("no cards: {at}"));
+                assert!(x >= 0.0 && y >= 48.0 && x + w <= size.0 && y + h <= size.1, "{at}: {:?}", [x, y, w, h]);
+                if let Some(c) = rt.presented("composer").filter(|_| composing) {
+                    assert!(y + h <= c.0[1] + 0.5, "the cards cover the composer: {at}");
+                }
+            }
+        }
+    }
+}

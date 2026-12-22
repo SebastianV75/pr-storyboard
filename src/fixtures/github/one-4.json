@@ -1,0 +1,53 @@
+{
+ "data": {
+  "viewer": {
+   "login": "SebastianV75"
+  },
+  "repository": {
+   "viewerDefaultMergeMethod": "SQUASH",
+   "mergeCommitAllowed": true,
+   "squashMergeAllowed": true,
+   "rebaseMergeAllowed": false,
+   "pullRequest": {
+    "state": "OPEN",
+    "mergeStateStatus": "CLEAN",
+    "reviews": {
+     "nodes": [
+      REVIEWS
+     ]
+    },
+    "number": 4,
+    "title": "feat: polish the review flow and add capture zoom",
+    "bodyText": "What changes\nDecisions\n\nStray letters no longer approve or merge while a request is being written. Clicking the evidence took the focus off the note, and the next a or m decided the PR.\nHolding m, or ",
+    "url": "https://github.com/SebastianV75/twoup/pull/4",
+    "isDraft": false,
+    "createdAt": "2026-12-22T02:55:33Z",
+    "updatedAt": "2026-12-22T04:00:00Z",
+    "headRefOid": "8abb6d5e8866b2bf7c26886b873765e17d4b16c0",
+    "additions": 1473,
+    "deletions": 170,
+    "changedFiles": 2,
+    "mergeable": "MERGEABLE",
+    "reviewDecision": null,
+    "author": {
+     "login": "SebastianV75"
+    },
+    "repository": {
+     "nameWithOwner": "SebastianV75/twoup"
+    },
+    "commits": {
+     "nodes": [
+      {
+       "commit": {
+        "statusCheckRollup": {
+         "state": "SUCCESS"
+        }
+       }
+      }
+     ]
+    },
+    "baseRefName": "main"
+   }
+  }
+ }
+}

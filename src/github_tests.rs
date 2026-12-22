@@ -8,10 +8,10 @@ use rune::{Env, Key, KeyEvent, Runtime};
 use std::sync::Arc;
 
 /// A folder with a `gh` of its own, removed at the end.
-struct Fake(PathBuf);
+pub struct Fake(pub PathBuf);
 
 impl Fake {
-    fn new(name: &str) -> Fake {
+    pub fn new(name: &str) -> Fake {
         let d = env::temp_dir().join(format!("twoup-gh-{}-{name}", std::process::id()));
         fs::create_dir_all(&d).unwrap();
         let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/fixtures/github/gh");
@@ -20,11 +20,11 @@ impl Fake {
         Fake(d)
     }
 
-    fn gh(&self) -> Gh {
+    pub fn gh(&self) -> Gh {
         Gh::at(self.0.join("gh"))
     }
 
-    fn set(&self, name: &str, v: &str) {
+    pub fn set(&self, name: &str, v: &str) {
         fs::write(self.0.join(name), v).unwrap();
     }
 
@@ -33,15 +33,15 @@ impl Fake {
         self.set("files.json", &include_str!("fixtures/github/files.json").replace("8abb6d5e8866b2bf7c26886b873765e17d4b16c0", sha));
     }
 
-    fn calls(&self) -> Vec<String> {
+    pub fn calls(&self) -> Vec<String> {
         fs::read_to_string(self.0.join("calls")).unwrap_or_default().lines().map(str::to_owned).collect()
     }
 
-    fn inbox(&self) -> Inbox {
+    pub fn inbox(&self) -> Inbox {
         self.gh().inbox().unwrap().0
     }
 
-    fn app(&self) -> App {
+    pub fn app(&self) -> App {
         let mut s = App::new();
         s.root = self.0.clone();
         s
@@ -54,9 +54,9 @@ impl Drop for Fake {
     }
 }
 
-type Rt = Runtime<App>;
+pub type Rt = Runtime<App>;
 
-fn window(s: App, size: (f32, f32)) -> Rt {
+pub fn window(s: App, size: (f32, f32)) -> Rt {
     let mut rt = Runtime::new(s, view::view, size, Env::new(true, 1.0));
     rt.on_key = Some(crate::on_key);
     rt.poll = Some(poll);
@@ -64,23 +64,23 @@ fn window(s: App, size: (f32, f32)) -> Rt {
     rt
 }
 
-fn settled(rt: &mut Rt) {
+pub fn settled(rt: &mut Rt) {
     for _ in 0..60 {
         rt.frame(1.0 / 60.0);
     }
 }
 
-fn press(rt: &mut Rt, k: &str) {
+pub fn press(rt: &mut Rt, k: &str) {
     rt.key(KeyEvent::from(Key::Text(k.into())));
     settled(rt);
 }
 
-fn words(rt: &mut Rt) -> String {
+pub fn words(rt: &mut Rt) -> String {
     settled(rt);
     rt.accessibility_json().to_string()
 }
 
-fn row(s: &App, number: u32) -> usize {
+pub fn row(s: &App, number: u32) -> usize {
     (0..s.prs.len()).find(|&i| s.prs[i].id == number && s.on_github(i).is_some()).unwrap()
 }
 
@@ -90,7 +90,7 @@ fn facts(p: &Pr) -> String {
 }
 
 /// What the background would send after reading a PR.
-fn read_pull(fake: &Fake, p: &Pull) -> News {
+pub fn read_pull(fake: &Fake, p: &Pull) -> News {
     let mut k = Kept::default();
     fake.files_of(&p.head_sha);
     let (_, _, trouble) = k.refresh(&fake.gh(), p);
@@ -134,7 +134,7 @@ fn each_way_it_can_fail_has_its_own_words() {
     let http = |status: &str, more: &str, body: &str| judge(Some(1), &format!("HTTP/2.0 {status}\r\n{more}\r\n{body}"), "").unwrap_err();
     assert_eq!(http("401 Unauthorized", "", r#"{"message":"Bad credentials"}"#), Trouble::SignedOut);
     assert!(matches!(http("403 Forbidden", "Retry-After: 30\r\n", "{}"), Trouble::Limited(u) if u >= now() + 29));
-    assert_eq!(http("404 Not Found", "", r#"{"message":"Not Found"}"#), Trouble::Other("Not Found (404)".into()));
+    assert_eq!(http("404 Not Found", "", r#"{"message":"Not Found"}"#), Trouble::Refused(404, "Not Found".into()));
     assert!(matches!(http("502 Bad Gateway", "", "<html>"), Trouble::Other(_)));
 }
 
@@ -209,7 +209,7 @@ fn asking_again_sends_the_tags_and_only_takes_what_changed() {
 }
 
 #[test]
-fn github_is_only_ever_read() {
+fn looking_never_writes() {
     let fake = Fake::new("reads");
     let p = fake.inbox().pulls.remove(0);
     Kept::default().refresh(&fake.gh(), &p);
@@ -465,7 +465,7 @@ fn a_pr_without_findings_is_told_in_facts() {
 }
 
 #[test]
-fn a_real_pr_shows_its_code_and_cannot_be_decided_here() {
+fn a_real_pr_shows_its_code_and_offers_what_can_be_done() {
     let fake = Fake::new("page");
     let i = fake.inbox();
     for size in [(1440.0, 900.0), (960.0, 600.0)] {
@@ -481,18 +481,8 @@ fn a_real_pr_shows_its_code_and_cannot_be_decided_here() {
             s.hear(read_pull(&fake, &i.pulls[2]));
         });
         let said = words(&mut rt);
-        assert!(said.contains("Open on GitHub") && said.contains("Comments") && !said.contains("Approve") && !said.contains("Request changes") && !said.contains("Reading the code"), "{said}");
+        assert!(said.contains("Open on GitHub") && said.contains("Comments") && said.contains("Approve") && said.contains("Ask for a fix") && !said.contains("Reading the code"), "{said}");
         assert!(rt.presented("code").is_some());
-        for (k, why) in [("a", "Twoup only reads GitHub for now"), ("r", "This one isn't yours to change")] {
-            press(&mut rt, k);
-            assert!(words(&mut rt).contains(why));
-            assert_eq!((rt.state.status[at], rt.state.composing, rt.state.undo.is_some()), (Status::New, false, false));
-            rt.key(KeyEvent::from(Key::Escape));
-        }
-        // Yours: the key is the other one, and it is just as safe.
-        rt.update(|s, _| s.open(row(s, 4)));
-        press(&mut rt, "m");
-        assert_eq!((rt.state.pr().id, rt.state.status[rt.state.sel], rt.state.undo.is_some()), (4, Status::Ready, false));
         rt.update(move |s, _| s.open(at));
         press(&mut rt, "o");
         assert!(rt.state.problem.is_none());
@@ -529,10 +519,13 @@ fn evidence_joins_the_pr_it_is_about_whichever_comes_first() {
         assert_eq!(p.evidence.iter().map(Evidence::name).collect::<Vec<_>>(), ["Performance", "Code", "Checks", "Comments"]);
         assert_eq!(facts(p), "Checks pass. New measurements.");
 
-        // Approving the evidence tells the agent. The PR is still open, so it stays to be merged.
+        // It can't be merged yet, so approving is about the evidence and only tells the agent.
+        let mut i = fake.inbox();
+        i.pulls[0].draft = true;
+        s.hear(News::Inbox(i));
         s.open(at);
         s.merge();
-        assert_eq!(s.status[at], Status::Ready);
+        assert_eq!(s.status[at], Status::Decision);
         assert_eq!(s.undo.as_ref().unwrap().said, "Approved #4 here, not on GitHub");
         s.undo();
         assert_eq!(s.status[at], Status::New);
@@ -592,6 +585,9 @@ fn an_answer_goes_to_the_story_that_is_shown() {
     s.receive(now);
     let at = row(&s, 4);
     assert_eq!((s.stories.len(), s.story(at).unwrap().repo.as_str()), (2, "twoup"));
+    let mut i = fake.inbox();
+    i.pulls[0].draft = true;
+    s.hear(News::Inbox(i));
     s.open(at);
     // The folder of that name is the one it writes to.
     send(&fake, "twoup", "4");
@@ -690,15 +686,15 @@ fn each_state_has_its_group_its_reason_and_one_step() {
     let fake = Fake::new("states");
     type Case = (fn(&mut Pull), Group, Tone, &'static str, (Step, Option<Step>));
     let cases: [Case; 8] = [
-        (|_| (), Group::Decide, Tone::Good, "Checks pass.", (Step::Open, Some(Step::Request))),
-        (|p| p.ci = Ci::Running, Group::Waiting, Tone::Waiting, "Checks are running.", (Step::Open, Some(Step::Request))),
-        (|p| p.ci = Ci::Fail, Group::Decide, Tone::Problem, "Checks fail.", (Step::Fix, Some(Step::Open))),
+        (|_| (), Group::Decide, Tone::Good, "Checks pass.", (Step::Merge, Some(Step::Request))),
+        (|p| p.ci = Ci::Running, Group::Waiting, Tone::Waiting, "Checks are running.", (Step::Merge, Some(Step::Request))),
+        (|p| p.ci = Ci::Fail, Group::Decide, Tone::Problem, "Checks fail.", (Step::Fix, Some(Step::Merge))),
         (|p| p.fits = Fits::Conflicts, Group::Decide, Tone::Problem, "Has conflicts.", (Step::Fix, Some(Step::Open))),
         // A conflict doesn't go away when the checks end.
         (|p| (p.fits, p.ci) = (Fits::Conflicts, Ci::Running), Group::Decide, Tone::Problem, "Has conflicts.", (Step::Fix, Some(Step::Open))),
         (|p| (p.draft, p.ci) = (true, Ci::Fail), Group::Waiting, Tone::Waiting, "Draft.", (Step::Fix, Some(Step::Open))),
-        (|p| p.review = Review::Changes, Group::Decide, Tone::Problem, "Changes requested.", (Step::Fix, Some(Step::Open))),
-        (|p| p.mine = false, Group::Decide, Tone::Plain, "Checks pass.", (Step::Open, None)),
+        (|p| p.review = Review::Changes, Group::Decide, Tone::Problem, "Changes requested.", (Step::Fix, Some(Step::Merge))),
+        (|p| p.mine = false, Group::Decide, Tone::Plain, "Checks pass.", (Step::Approve, Some(Step::Request))),
     ];
     for (change, group, tone, why, steps) in cases {
         let (s, _) = with(&fake, 4, change);
@@ -707,8 +703,12 @@ fn each_state_has_its_group_its_reason_and_one_step() {
         let mut rt = window(s, (1440.0, 900.0));
         let said = words(&mut rt);
         assert!(said.contains(why) && said.contains("No captures.") && !said.contains("Does what you asked"));
-        let first = if steps.0 == Step::Fix { "Ask for a fix" } else { "Open on GitHub" };
-        assert!(said.contains(first), "{first} {why}");
+        let first = match steps.0 {
+            Step::Fix => "Ask for a fix",
+            Step::Merge => "Merge",
+            _ => "Approve",
+        };
+        assert!(said.contains(first) && said.contains("Open on GitHub"), "{first} {why}");
         assert_eq!(rt.presented("later").is_some(), group == Group::Decide);
     }
 }
@@ -922,14 +922,16 @@ fn a_warning_about_security_is_never_behind_a_tab() {
 fn approved_here(fake: &Fake) -> (App, Inbox, usize) {
     crate::cli::add(&["--repo", "twoup", "--pr", "4", "--title", "T", "--ask", "A", "--agent", "G", "--metric", "Load,2,1,ms"].map(String::from), &fake.0).unwrap();
     let mut s = fake.app();
-    let i = fake.inbox();
+    // A draft can't be merged, so yes is only about the evidence.
+    let mut i = fake.inbox();
+    i.pulls[0].draft = true;
     s.receive(inbox::load_all(&fake.0));
     s.hear(News::Inbox(i.clone()));
     let at = row(&s, 4);
     s.open(at);
     s.merge();
     s.open(at);
-    assert_eq!(s.status[at], Status::Ready);
+    assert_eq!(s.status[at], Status::Decision);
     (s, i, at)
 }
 
@@ -943,9 +945,11 @@ fn undo_gives_back_the_answer_there_was() {
     s.send();
     assert_eq!(reply(), "changes\nAgain");
     s.undo();
-    assert_eq!((reply().as_str(), s.status[at], s.asked[at].len()), ("approved", Status::Ready, 0));
+    assert_eq!((reply().as_str(), s.status[at], s.asked[at].len()), ("approved", Status::Decision, 0));
 
     // A push ends what was put off, and there is nothing left to undo.
+    i.pulls[0].draft = false;
+    s.hear(News::Inbox(i.clone()));
     s.postpone();
     assert!(s.undo.is_some());
     (i.pulls[0].head_sha, i.pulls[0].ci) = ("abc1".into(), Ci::Running);
