@@ -1,32 +1,133 @@
+<div align="center">
+
 <img src="assets/icon/twoup.svg" width="96" alt="">
 
 # Twoup
 
 **See what your agents changed.**
 
-A review inbox for pull requests written by parallel coding agents. Each PR becomes a short storyboard, so you can decide in seconds without reading the whole diff.
+A native review inbox for pull requests written by coding agents.<br>
+Before and after, side by side, so you can decide without reading the whole diff.
 
-Status: native desktop app. Agents can send it captures and measurements and read your answer. The other PRs on screen are samples, and nothing is connected to GitHub yet.
+[![CI](https://github.com/SebastianV75/twoup/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/SebastianV75/twoup/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Platforms: Linux and macOS](https://img.shields.io/badge/platforms-Linux%20%7C%20macOS-lightgrey.svg)
+
+[Install](#install) · [Connect your agent](#connect-your-agent) · [Shortcuts](#shortcuts) · [Roadmap](#roadmap) · [Contributing](CONTRIBUTING.md)
+
+</div>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/review-dark.webp">
+  <img src="docs/images/review-light.webp" alt="Twoup showing a sample pull request: the original request with its unmet part underlined, two findings, and a before and after slider with the same findings pinned on the page">
+</picture>
+
+<p align="center"><sub>One of the sample pull requests that come with the app.</sub></p>
+
+## Why Twoup
+
+Agents open pull requests faster than anyone can read them. A diff shows which lines moved, not whether the page looks right or the agent did what you asked.
+
+Twoup puts the result first. Your agent sends the captures and numbers, you compare them, and your answer goes back to the agent.
+
+- **See it, don't imagine it.** Drag a slider between before and after, flip them in place, or put them side by side. Zoom in up to 8× and both stay on the same spot.
+- **Find the change.** Twoup compares the two captures and outlines what differs. Agents can also label the parts that matter.
+- **Compare numbers too.** Load times, query counts, bundle size: each one with its before, its after and the difference.
+- **Keep your request in view.** What you asked for sits above the evidence, in your own words.
+- **Answer from the keyboard.** Approve, or ask for changes, and move to the next one.
+- **Any agent.** If it can run a command, it can use Twoup: Claude Code, Codex, Cursor or your own script.
+- **Private and native.** No account, no server, no telemetry. PRs stay in a folder on your machine. Written in Rust, without Electron.
+
+## What works today
+
+Twoup is young. This is what to expect before you install it.
+
+| | |
+| --- | --- |
+| **Works** | Agents send captures, marks and measurements. You approve or request changes, and they read your answer. |
+| **Samples only** | Findings, request against result, behavior timelines, code view and merging. The app opens with seven sample PRs that show where it is going. |
+| **Not yet** | Reading PRs from GitHub. Approving in Twoup tells your agent; it does not touch GitHub. |
 
 ## Install
 
-Downloads for Linux (x86_64, glibc 2.39 or newer) and macOS 13 or newer (Apple silicon and Intel) go on the [releases page](https://github.com/SebastianV75/twoup/releases).
+**Linux** (x86_64, glibc 2.39 or newer) and **macOS 13 or newer** (Apple silicon and Intel). Downloads go on the [releases page](https://github.com/SebastianV75/twoup/releases). If it is still empty, [build from source](#build-from-source).
 
-- **Linux.** Unpack the `.tar.gz` and run `./install.sh`. It adds the `twoup` command and a launcher entry. `./install.sh --uninstall` removes both.
-- **macOS.** Open the `.dmg` and drag the app to Applications. It isn't notarized, so the first time macOS blocks it: allow it in System Settings › Privacy & Security › Open Anyway. For the command that agents run:
+### Linux
 
-  ```sh
-  sudo mkdir -p /usr/local/bin
-  sudo ln -s "/Applications/Twoup.app/Contents/MacOS/twoup" /usr/local/bin/twoup
-  ```
-
-## Run it from source
+Unpack the `.tar.gz` and run the installer. It adds the `twoup` command and a launcher entry, for your user only.
 
 ```sh
-cargo run --release
+tar -xzf twoup-*-linux-x86_64.tar.gz
+cd twoup-*-linux-x86_64
+./install.sh
 ```
 
-It needs Rust 1.99.1, which `rustup` installs from `rust-toolchain.toml`. The first build compiles the UI framework and takes a few minutes.
+`./install.sh --uninstall` removes both and keeps your inbox.
+
+### macOS
+
+Open the `.dmg` and drag Twoup to Applications. It isn't notarized, so macOS blocks it the first time: allow it in System Settings › Privacy & Security › Open Anyway.
+
+Then add the command that agents run:
+
+```sh
+sudo mkdir -p /usr/local/bin
+sudo ln -s "/Applications/Twoup.app/Contents/MacOS/twoup" /usr/local/bin/twoup
+```
+
+### Build from source
+
+You need [`rustup`](https://rustup.rs), which installs the right Rust version by itself. The first build compiles the UI framework and takes a few minutes.
+
+```sh
+git clone https://github.com/SebastianV75/twoup.git
+cd twoup
+cargo install --locked --path .
+twoup
+```
+
+## Connect your agent
+
+**1. Teach it once.** In your project, add the instructions to the file your agent reads:
+
+```sh
+twoup guide >> AGENTS.md   # or CLAUDE.md
+```
+
+**2. It sends its work.** The agent runs this when it opens or updates a PR:
+
+```sh
+twoup add --repo harbor-web --pr 512 \
+  --title "Show the total on the pay button" \
+  --ask "Show the final total before people pay." --agent "Claude Code" \
+  --before http://localhost:3000/cart --after http://localhost:3001/cart \
+  --metric "Page load,840,310,ms"
+```
+
+**3. You decide.** The PR shows up in the window, with what changed already outlined:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/agent-dark.webp">
+  <img src="docs/images/agent-light.webp" alt="The pull request sent by that command: a cart page before and after, with an outline around the new total and pay button">
+</picture>
+
+**4. It reads your answer.**
+
+```sh
+twoup reply --repo harbor-web --pr 512 --wait 600
+```
+
+A few details:
+
+- **Captures.** `--before` and `--after` take a PNG the agent made, an HTML file, or a page address. For the last two the app takes the screenshot itself with an installed Chromium-based browser and an empty profile, so a page behind a login needs a PNG.
+- **What changed.** The two captures are compared and the parts that differ get an outline. An agent can name them instead with `--mark X,Y,W,H,LABEL`. If the captures look the same, both the agent and you are told.
+- **Your answer.** `reply` prints `waiting`, `approved`, or `changes` followed by your requests, one per line (further lines of the same request are indented). Approving records your opinion for the agent; it does not merge anything on GitHub. Running `add` again sends a new revision and asks you again.
+
+`twoup help` lists every option.
+
+Everything stays on this machine, in `~/.local/share/twoup/inbox` (or `TWOUP_DIR`). Delete a PR's folder to remove it. The theme you choose is remembered there too; until then, the app follows your system. The agent has to run on the same machine.
+
+## Shortcuts
 
 | Key | Action |
 | --- | --- |
@@ -44,104 +145,33 @@ It needs Rust 1.99.1, which `rustup` installs from `rust-toolchain.toml`. The fi
 | `z` | Undo the last merge or request, also after its notice is gone |
 | `[` | Show or hide the sidebar |
 
-## How agents send their work
+## Roadmap
 
-The same program is the window and the command agents run:
+Charts by load and behavior timelines are samples today. The goal is to fill them from real pull requests.
 
-```sh
-twoup add --repo harbor-web --pr 512 \
-  --title "Show the total on the pay button" \
-  --ask "Show the final total before people pay." --agent "Claude Code" \
-  --before http://localhost:3000/cart --after http://localhost:3001/cart \
-  --metric "Page load,840,310,ms"
-
-twoup reply --repo harbor-web --pr 512 --wait 600
-```
-
-- **Captures.** `--before` and `--after` take a PNG the agent made, an HTML file, or a page address. For the last two the app takes the screenshot itself with an installed Chromium-based browser and an empty profile, so a page behind a login needs a PNG.
-- **What changed.** The two captures are compared and the parts that differ get an outline. An agent can name them instead with `--mark X,Y,W,H,LABEL`. If the captures look the same, both the agent and you are told.
-- **Your answer.** `reply` prints `waiting`, `approved`, or `changes` followed by your requests, one per line (further lines of the same request are indented). Approving records your opinion for the agent; it does not merge anything on GitHub. Running `add` again sends a new revision and asks you again.
-
-`twoup guide` prints instructions to paste into `AGENTS.md` or `CLAUDE.md`, and `twoup help` lists every option. `cargo install --path .` puts the command on your `PATH`.
-
-Everything stays on this machine, in `~/.local/share/twoup/inbox` (or `TWOUP_DIR`). Delete a PR's folder to remove it. The agent has to run on the same machine.
-
-## Design
-
-- **Native and small.** Rust with [Rune](https://github.com/anomalyco/rune), pinned to one commit because the framework is young. No browser and no web server.
-- **Evidence first.** The largest thing on screen is a before and after: captures, measurements, a timeline of what the system does, or the code.
-- **It points at the spot.** Each finding has a number, and the same number sits on the pixel, metric, moment or line where it happens.
-- **Your own words.** The request is shown as you wrote it, with the unmet part underlined.
-- **Red means a problem, green an improvement.** The interface itself is neutral grey, in dark and light. [Linear](https://linear.app) is the reference.
-
-## Code
-
-| File | What it holds |
+| Performance | Behavior |
 | --- | --- |
-| `src/main.rs` | State, keyboard and the scenes used for screenshots |
-| `src/view.rs` | Window layout: sidebar, list and the open PR |
-| `src/evidence.rs` | Before/after panels and their pins |
-| `src/capture.rs` | Captures from agents, and drawn stand-ins for the samples |
-| `src/data.rs` | What a PR holds, and the samples |
-| `src/inbox.rs` | The folder shared with agents: stories, answers and watching for new ones |
-| `src/cli.rs` | The `add`, `reply` and `guide` commands |
-| `src/shoot.rs` | Taking screenshots and finding what changed |
-| `src/theme.rs`, `src/ui.rs` | Colors, type and shared controls |
+| <picture>  <source media="(prefers-color-scheme: dark)" srcset="docs/images/performance-dark.webp">  <img src="docs/images/performance-light.webp" alt="Sample performance view: a chart of response time by load, before and after, with a list of metrics"></picture> | <picture>  <source media="(prefers-color-scheme: dark)" srcset="docs/images/behavior-dark.webp">  <img src="docs/images/behavior-light.webp" alt="Sample behavior view: two timelines showing that a retry delivers the same event twice"></picture> |
 
-More detail: [performance](docs/PERFORMANCE.md) with measurements and budgets, an [accessibility audit](docs/ACCESSIBILITY.md) with its open findings, and the planned [review rules and test cases](docs/EVALS.md), which no code runs yet.
+1. **Real PRs, read-only.** Read PRs, checks and bot comments through your local `gh` login.
+2. **Push the answer.** Wake the agent that opened the PR, instead of waiting for it to ask.
+3. **Verdicts you can check.** Compare the request with the result and link each claim to code, scored against merged PRs with known problems.
 
-`cargo test` drives the window without a display. In a debug build, `cargo run -- --scene sessions --snap out.png --size 1440x900 --theme light` saves a picture, and `--list-scenes` lists the scenes.
+Later: a phone companion, the few diff lines behind each issue, a log of what the agent ran, and preview environments.
 
-GitHub Actions tests every pull request on Linux and macOS, and on `main` it also builds both downloads (`.github/workflows/ci.yml`). Changes that only touch documentation skip it. To release, raise `version` in `Cargo.toml` and `Cargo.lock` on `main`, then run `gh workflow run release.yml --ref main`: it publishes right away, with the files CI built from that commit. `scripts/package.sh` builds the download for the system you are on.
+## Learn more
 
-The logo is two frames: before in outline, after raised and solid. It is always black, white or grey. `assets/icon/twoup.png` is exported from the SVG next to it with `rsvg-convert`, and the macOS icon is made from that PNG.
+- [Concept](docs/CONCEPT.md): the four questions every PR should answer, and the research behind them.
+- [Performance](docs/PERFORMANCE.md): measurements, budgets and how to reproduce them.
+- [Accessibility](docs/ACCESSIBILITY.md): the audit, with the status of its findings.
+- [Review rules and test cases](docs/EVALS.md): the plan for verdicts, which no code runs yet.
 
-Fonts are Inter and IBM Plex Mono, under the SIL Open Font License 1.1 (`assets/fonts/`). `index.html` is the earlier web prototype, kept for reference.
+## Contributing
 
-## Concept
+Bug reports, ideas and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) covers the setup, the code and how to take a screenshot of a scene. To report a vulnerability, follow [SECURITY.md](SECURITY.md).
 
-Every PR answers four questions, in this order:
+## License
 
-1. **Did it do what I asked?** Each part of the request next to what the PR does, including missing work and work nobody asked for.
-2. **What does it touch?** Only user-facing, API, auth, database and infrastructure impact, plus whether it can be undone.
-3. **What is the proof?** Check results and before/after evidence. A missing screenshot on a visual change counts as an issue.
-4. **What now?** Merge, send it back to the agent, or pause.
+[MIT](LICENSE). The bundled fonts, Inter and IBM Plex Mono, are under the [SIL Open Font License 1.1](assets/fonts/).
 
-A PR is **Ready** only when every request is met, nothing unrequested was added, no risk is high, checks pass and expected evidence is attached. Anything else goes to **Needs decision**, with the worst issue as its headline. Nitpicks are counted and tucked away. Broken requests, risky changes and failing checks are never hidden.
-
-## Market gap
-
-Agents write more code than people can review. The tools either show the raw diff or add another bot that comments on lines. Twoup is a decision screen instead: request vs result, blast radius, evidence and a one-click way back to the agent.
-
-### Signals on X
-
-Collected on 2026-12-21. Quotes and numbers are transcribed from research notes; post links were not recorded, so check them before quoting publicly.
-
-| Signal | Source | What it means here |
-| --- | --- | --- |
-| "I got so tired of dumb code review agents flooding every PR with verbose comments about things nobody cares about." The author cares about architectural impact, not class names. | @JorgeCastilloPr, Dec 9, 86 likes | Hide nitpicks, lead with impact |
-| "Agents write more code than any of us can review. We often end up skimming the PR/diff and pushing. Current review methods do not prove the code is correct or does what we asked." Latent Space reportedly ranked this trend #2 for 2026. | @Dekrov_Dev, Dec 21; @alexlavaee, Oct 21 | Request vs result comes first |
-| Interest in "mission control" for parallel agents around the Antigravity Mobile launch | Several posts, Dec 21 | One inbox for every agent; phone later |
-| Merged PRs and agent traces used as evals for review quality and specs | @BHolmesDev, Dec 18, 891 likes | Past PRs can test our verdicts |
-| JFrog report of about 5,000 fake skills on `skills.sh` spreading malware | @psoheil, Dec 21 | Show what an agent ran and touched |
-| Demand for a branch or draft mode before agents affect production data | @Klehmann79, Dec 21 | Make irreversible changes obvious |
-
-### Wider trends (web, 2026)
-
-- Review is moving from the diff alone to its effect on modules, APIs and auth outside the diff.
-- Screenshots and previews are moving next to the change.
-- Work from many agents is moving into one inbox that can send instructions back to the branch or worktree.
-
-## Next iterations
-
-1. **Real PRs, read-only.** The app reads PRs, checks and bot comments through the local `gh` login. Tests whether the storyboard holds up on real work.
-2. **Push the answer.** Agents read the answer when they ask for it. Next is waking the agent session or worktree that opened the PR.
-3. **Verdict engine and evals.** Generate request vs result and blast radius from the prompt and diff, linking each claim to code. Score it against merged PRs with known problems.
-
-Later: a phone companion to review and answer away from the desk, the few diff lines behind each issue, a log of commands and skills the agent used, preview environments, and draft mode for data changes.
-
-## Open questions
-
-- Where does the original request come from: PR body, linked issue or agent session?
-- What does a wrong "Ready" cost, and how is it caught?
-- Should risk zones be configured per repository?
+Built with [Rune](https://github.com/anomalyco/rune).

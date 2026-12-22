@@ -45,11 +45,11 @@ The differences between columns are smaller than the spread between runs (`0.94�
 
 **Tall captures still cost memory.** With the `4000` pt height limit of pull request #4, walking captures drawn `4000` pt tall peaks at `370.7 MiB` `[353.6–388.0]` and settles at `162.9 MiB`, against `217.2 MiB` for `2880×1800` in that same build. That was measured without the launch fix above. This branch keeps the `640` pt limit.
 
-To repeat the walk, point `PR_STORYBOARD_DIR` at an inbox with 20 PRs and sample `/proc/$PID/status` every 20 ms:
+To repeat the walk, point `TWOUP_DIR` at an inbox with 20 PRs and sample `/proc/$PID/status` every 20 ms:
 
 ```sh
 # /tmp/walk.json: [{"t": 1.0, "type": "type", "text": "jjjjjjjjjjjjjjjjjjj", "every": 0.4}]
-PR_STORYBOARD_DIR=/tmp/twenty-prs ./target/release/pr-storyboard \
+TWOUP_DIR=/tmp/twenty-prs ./target/release/twoup \
   --script /tmp/walk.json --frames 1200 --fps 120 --size 1440x900 --scale 1 --realtime
 ```
 
@@ -216,7 +216,7 @@ CARGO_PROFILE_RELEASE_LTO=off cargo test --release perf_ -- --ignored --nocaptur
 
 1. **Global `opt-level = "s"` without per-crate overrides**: Shrunk the binary further to `33.81 MiB` (`-0.75 MiB` more than the hybrid profile), but regressed `shoot::open 2880×1800` from `15.9 ms` to `25.2 ms` (+58%), blocking PNG pair decode from `30.1 ms` to `45.3 ms` (+50%), and 5,000-line diff first frame from `9.86 ms` to `19.59 ms` (+99%) because `rune-deflate`, `rune-codecs`, `rune-image`, `rune-text`, `rune-text-raster`, and `rune-highlights` lost SIMD/unrolling. Solved with per-package `opt-level = 3` overrides on those 6 crates while keeping `opt-level = "s"` globally.
 2. **`HashMap` / `HashSet` indexing inside `App::receive` for 200 stories**: Replacing the linear `self.stories.iter().position(...)` scan with a `HashMap<(u32, &'static str), usize>` regressed `inbox_200_receive_noop` from `0.040 ms` to `0.047 ms` (`0.052 ms` when cloning `String` keys) because hashing and allocating a 200-entry map costs more than scanning 200 contiguous `u32` PR IDs in L1 cache. Reverted.
-3. **Dropping `rune/devtools` from `Cargo.toml`**: Saved `1.14 MB` in release (`39.54 MiB` vs `40.63 MiB` before `-Os`), but broke `README.md`'s debug `--scene` / `--snap` / `--list-scenes` workflow because Rune gates debug CLI flags on `all(debug_assertions, feature = "devtools")`. Kept `devtools` enabled (in release builds without `tooling`, Rune already compiles out CLI flag parsing).
+3. **Dropping `rune/devtools` from `Cargo.toml`**: Saved `1.14 MB` in release (`39.54 MiB` vs `40.63 MiB` before `-Os`), but broke `CONTRIBUTING.md`'s debug `--scene` / `--snap` / `--list-scenes` workflow because Rune gates debug CLI flags on `all(debug_assertions, feature = "devtools")`. Kept `devtools` enabled (in release builds without `tooling`, Rune already compiles out CLI flag parsing).
 4. **Relying on `App::shots` drop alone without `file_resized`**: Dropping old `Image` handles in `App::shots` still allowed walking 20 PRs of `2880×1800` captures to peak at `631.4 MiB` `VmHWM` (`840.7 MiB` in headless `Runtime`) because full-size mip pyramids (`52.73 MiB/pair`) exceeded the `1024 px` shelf atlas cap and stayed alive across Rune's 90-frame unshown grace period. Resizing to `[1040, 640] * scale` + `with_gpu_only(true)` cut peak RSS 4.3–7.2×.
 
 ---

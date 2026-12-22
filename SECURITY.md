@@ -1,0 +1,7 @@
+# Security
+
+Please don't open a public issue for a vulnerability. [Report it privately](https://github.com/SebastianV75/twoup/security/advisories/new) instead, with the steps to reproduce it and the version or commit you used.
+
+Fixes go into the latest release only.
+
+Worth knowing when you look for problems: Twoup reads files that agents write to a local folder, and opens the addresses they pass to `--before` and `--after` in an installed browser with an empty profile.

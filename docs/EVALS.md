@@ -8,7 +8,7 @@ Each PR storyboard presents four evidence views alongside the original request:
 3. **Behavior timelines** — ordered runtime and agent-action sequences.
 4. **Code notes** — file/line anchors tying claims to the diff.
 
-## Research Signals (`README.md`)
+## Research Signals ([`CONCEPT.md`](CONCEPT.md))
 
 | Signal | Source | Constraint in This Rubric |
 | --- | --- | --- |
