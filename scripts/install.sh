@@ -2,7 +2,7 @@
 # Installs Twoup on Linux for this user: the command in ~/.local/bin and an entry in the
 # app launcher. Run it from the unpacked release.
 #
-#   ./install.sh
+#   ./install.sh               (also updates an installed copy)
 #   ./install.sh --uninstall   (keeps the inbox in ~/.local/share/twoup)
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -24,6 +24,11 @@ if [[ "${1:-}" == --uninstall ]]; then
     exit 0
 fi
 
+if ! "$here/twoup" help > /dev/null; then
+    echo "Twoup does not run on this system, so nothing was installed. It needs x86_64 Linux with glibc 2.39 or newer." >&2
+    exit 1
+fi
+
 mkdir -p "$bin_dir" "$apps" "$(dirname "$icon")"
 install -m 644 "$here/twoup.svg" "$icon"
 install -m 755 "$here/twoup" "$bin_dir/twoup"
@@ -41,4 +46,9 @@ DESKTOP
 refresh
 
 echo "Installed: $bin_dir/twoup"
-case ":$PATH:" in *":$bin_dir:"*) ;; *) echo "Note: $bin_dir is not on your PATH." ;; esac
+case ":$PATH:" in *":$bin_dir:"*) ;; *)
+    echo "Note: $bin_dir is not on your PATH yet, so your terminal won't find twoup."
+    echo "Sign out and back in. If that is not enough, add this line to your shell's startup file:"
+    echo "  export PATH=\"$bin_dir:\$PATH\""
+    ;;
+esac

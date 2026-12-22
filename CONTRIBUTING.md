@@ -58,13 +58,13 @@ The logo is two frames: before in outline, after raised and solid. It is always 
 
 ## Release
 
-For maintainers. Raise `version` in `Cargo.toml` and `Cargo.lock` on `main`, then run:
+For maintainers. Raise `version` in `Cargo.toml` and `Cargo.lock` and add a `## <version>` section to `CHANGELOG.md` on `main`. That section becomes the release notes. Then run:
 
 ```sh
 gh workflow run release.yml --ref main
 ```
 
-It publishes right away, with no draft step, using the files CI built from that commit. `scripts/package.sh` builds the download for the system you are on.
+It publishes right away, with no draft step, using the files CI built from that commit. `scripts/package.sh` builds the download for the system you are on, with the license texts that `scripts/licenses.py` collects. That script stops on a license nobody has checked yet.
 
 GitHub Actions tests every pull request on Linux and macOS, and on `main` it also builds both downloads (`.github/workflows/ci.yml`). Changes that only touch documentation skip it.
 

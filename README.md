@@ -54,7 +54,7 @@ Twoup is young. This is what to expect before you install it.
 
 ### Linux
 
-Unpack the `.tar.gz` and run the installer. It adds the `twoup` command and a launcher entry, for your user only.
+Unpack the `.tar.gz` and run the installer. It adds the `twoup` command and a launcher entry, for your user only. If your terminal does not find `twoup` afterwards, sign out and back in.
 
 ```sh
 tar -xzf twoup-*-linux-x86_64.tar.gz
@@ -62,11 +62,13 @@ cd twoup-*-linux-x86_64
 ./install.sh
 ```
 
-`./install.sh --uninstall` removes both and keeps your inbox.
+To update, do the same with the newer download. `./install.sh --uninstall` removes both and keeps your inbox.
+
+To check a download first, get the `.sha256` file next to it and run `sha256sum -c twoup-*.sha256` (`shasum -a 256 -c` on macOS).
 
 ### macOS
 
-Open the `.dmg` and drag Twoup to Applications. It isn't notarized, so macOS blocks it the first time: allow it in System Settings › Privacy & Security › Open Anyway.
+Open the `.dmg` and drag Twoup to Applications. To update, replace the app with the newer one. It isn't notarized, so macOS blocks it the first time: allow it in System Settings › Privacy & Security › Open Anyway.
 
 Then add the command that agents run:
 

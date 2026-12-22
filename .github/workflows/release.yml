@@ -1,7 +1,7 @@
 # Manual release. Nothing triggers this automatically.
 #
-# Bump `version` in Cargo.toml (and Cargo.lock) on main first, then run it from the repository's
-# Actions tab ("Release" > "Run workflow", branch main) or with:
+# Bump `version` in Cargo.toml (and Cargo.lock) and add its section to CHANGELOG.md on main first,
+# then run it from the repository's Actions tab ("Release" > "Run workflow", branch main) or with:
 #
 #   gh workflow run release.yml --ref main
 #   gh workflow run release.yml --ref main -f notes="$(cat notes.md)"
@@ -16,7 +16,7 @@ on:
   workflow_dispatch:
     inputs:
       notes:
-        description: "Release notes (Markdown). Empty: generate them from the merged PRs."
+        description: "Release notes (Markdown). Empty: this version's section of CHANGELOG.md."
         type: string
         required: false
         default: ""
@@ -42,6 +42,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       run: ${{ steps.downloads.outputs.run }}
+      notes: ${{ steps.notes.outputs.notes }}
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -77,6 +78,22 @@ jobs:
             fi
           done
           echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Choose the notes
+        id: notes
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          if [[ -z "${NOTES//[[:space:]]/}" ]]; then
+            NOTES=$(awk -v v="$VERSION" '/^## / { on = ($2 == v); next } on' CHANGELOG.md)
+          fi
+          if [[ -z "${NOTES//[[:space:]]/}" ]]; then
+            echo "::error::CHANGELOG.md has no notes under '## $VERSION'."
+            exit 1
+          fi
+          end="end-$RANDOM$RANDOM$RANDOM"
+          printf 'notes<<%s\n%s\n%s\n' "$end" "$NOTES" "$end" >> "$GITHUB_OUTPUT"
 
       # Only a push to main of this exact commit counts, never a pull request's run.
       - name: Find the downloads CI built from this commit
@@ -121,7 +138,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       VERSION: ${{ needs.version.outputs.version }}
-      NOTES: ${{ inputs.notes }}
+      NOTES: ${{ needs.version.outputs.notes }}
     steps:
       - name: Get the downloads
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -142,16 +159,11 @@ jobs:
 
       - name: Create the release
         run: |
-          if [[ -n "${NOTES//[[:space:]]/}" ]]; then
-            printf '%s\n' "$NOTES" > notes.md
-            notes=(--notes-file notes.md)
-          else
-            notes=(--generate-notes)
-          fi
+          printf '%s\n' "$NOTES" > notes.md
           # With assets, gh creates a draft, uploads the files and only then publishes it, so a
           # half-uploaded release is never visible.
           gh release create "v$VERSION" dist/* \
             --target "$GITHUB_SHA" \
             --title "Twoup $VERSION" \
             --latest \
-            "${notes[@]}"
+            --notes-file notes.md
