@@ -1,0 +1,22 @@
+---
+interface Props {
+  code: string;
+  label: string;
+}
+const { code, label } = Astro.props;
+---
+
+<div class="flex min-w-0 items-start rounded-lg bg-raised">
+  <pre
+    class="min-w-0 flex-1 overflow-x-auto py-4 pl-4 font-mono text-[13px]/6"
+    tabindex="0"
+    role="region"
+    aria-label={label}><code>{code}</code></pre>
+  <button
+    type="button"
+    data-copy={code}
+    class="m-2 h-8 shrink-0 min-w-16 cursor-pointer rounded-md px-2.5 text-[13px] text-soft hover:text-foreground"
+    aria-label={`Copy: ${label}`}
+    hidden>Copy</button
+  >
+</div>

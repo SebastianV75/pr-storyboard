@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- Two frames: before in outline, after raised and solid. -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#17181a"/>
+  <rect x="104" y="104" width="816" height="816" rx="181" fill="none" stroke="#fff" stroke-opacity=".12" stroke-width="8"/>
+  <g transform="translate(248.500 246.500) scale(22)">
+    <rect x="3" y="8.750" width="7.250" height="12.500" rx="2" fill="none" stroke="#f4f5f6" stroke-width="1.750"/>
+    <rect x="12.750" y="2" width="9" height="14.250" rx="2.750" fill="#f4f5f6"/>
+  </g>
+</svg>

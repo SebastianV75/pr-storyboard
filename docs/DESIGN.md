@@ -1,0 +1,23 @@
+# Twoup design
+
+## Direction
+
+**Cuarto oscuro** is the approved first direction for Twoup. Twoup is a focused review tool for developers to inspect evidence from agent-written pull requests and decide what to do. Its brand should feel like precise review software, not a generic AI product or a marketing dashboard.
+
+## Visual system
+
+- Keep the interface neutral, with dark and light themes. Dark anchors: `#0A0A0A` ground, `#121212` panel, `#242422` raised surface, `#F2F2EF` text. Light anchors: `#F2F2EF` ground, `#FFFFFF` panel, `#E8E8E4` raised surface, `#171817` text.
+- Amber `#FFB020` is the signature seam between before and after. Use it sparingly for the comparison boundary and its slider handle.
+- Keep semantic red for problems (`#F2655C`) and green for improvements (`#58B884`). Do not use either as general decoration.
+- Keep Inter for readable interface text and IBM Plex Mono for repository names, PR numbers, measurements, and compact labels. Inter Tight may be used for large display copy where bundled and available.
+- Preserve the existing two-panel icon. The amber seam can inform the slider, but should not add ornamental marks to the icon.
+
+## Voice
+
+Use direct, compact language for developers. Lead with evidence and the decision it supports. Current direction: **“Two captures. One decision.”** A product headline can say: **“Your agents ship fast. Twoup shows you what they shipped.”** Avoid “AI-powered”, hype, and claims that Twoup approves or merges directly with GitHub.
+
+## Avoid
+
+Generic SaaS dashboards, gradients, robot imagery, sparkle motifs, decorative terminal chrome, and green or purple as broad brand colors.
+
+This direction is approved as a starting point for the 2:00 AM and 5:00 AM routines. Refine it with Sebastian before treating it as final.
