@@ -42,10 +42,20 @@ fn open(f: &Fake, number: u32) -> Rt {
     window(app(f, number, |_| ()), (1440.0, 900.0))
 }
 
-/// Lets the countdown run out.
+/// Longer than any countdown, to see that nothing happens.
 fn wait(rt: &mut Rt) {
     for _ in 0..11 {
         settled(rt);
+    }
+}
+
+/// Lets the countdown run out, and no longer: what it says afterwards is only up for a while.
+fn leave(rt: &mut Rt) {
+    for _ in 0..11 * 60 {
+        if !rt.state.outbox.orders.iter().any(|o| o.stage == Stage::Waiting) {
+            return;
+        }
+        rt.frame(1.0 / 60.0);
     }
 }
 
@@ -60,7 +70,7 @@ fn arrive(rt: &mut Rt) {
 }
 
 fn send_all(rt: &mut Rt) {
-    wait(rt);
+    leave(rt);
     arrive(rt);
 }
 
@@ -448,8 +458,8 @@ fn two_windows_send_it_once() {
     let at = one.state.sel;
     press(&mut one, "m");
     press(&mut two, "m");
-    wait(&mut one);
-    wait(&mut two);
+    leave(&mut one);
+    leave(&mut two);
     arrive(&mut one);
     arrive(&mut two);
     assert_eq!(sent(&f).len(), 1);
