@@ -1,0 +1,165 @@
+import assert from "node:assert/strict";
+import { after, before, describe, test } from "node:test";
+import AxeBuilder from "@axe-core/playwright";
+import { open } from "./browser.mjs";
+
+let site;
+before(async () => {
+  site = await open();
+});
+after(() => site?.close());
+
+async function visit(options, run) {
+  const context = await site.browser.newContext({ reducedMotion: "reduce", ...options });
+  const page = await context.newPage();
+  page.setDefaultTimeout(5000);
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+  await page.goto(site.url, { waitUntil: "networkidle" });
+  await run(page);
+  assert.deepEqual(errors, []);
+  await context.close();
+}
+
+const seam = (page) =>
+  page.locator("[data-hero]").evaluate((e) => parseFloat(getComputedStyle(e).getPropertyValue("--split")));
+const focused = (page) =>
+  page.evaluate(
+    () => document.activeElement?.textContent || document.activeElement?.getAttribute("aria-label"),
+  );
+
+async function tabTo(page, name) {
+  for (let i = 0; i < 40; i++) {
+    await page.keyboard.press("Tab");
+    if ((await focused(page))?.startsWith(name)) return;
+  }
+  assert.fail(`Tab never reached ${name}`);
+}
+
+describe("site", { concurrency: 4 }, () => {
+  test("the demo works with only the keyboard", async () => {
+    await visit({}, async (page) => {
+      await tabTo(page, "Divider");
+      await page.keyboard.press("ArrowRight");
+      assert.equal(await seam(page), 54);
+      await page.keyboard.press("End");
+      assert.equal(await seam(page), 100);
+      await page.keyboard.press("b");
+      assert.equal(await seam(page), 0);
+
+      await page.keyboard.press("End");
+      await tabTo(page, "2It adds a PDF");
+      await page.keyboard.press("Enter");
+      assert.ok((await seam(page)) < 86, "the finding is uncovered");
+
+      await tabTo(page, "Request changes");
+      await page.keyboard.press("Enter");
+      await page.waitForFunction(() => document.activeElement?.tagName === "TEXTAREA");
+      await page.keyboard.type("Rename the button.\nKeep it short, abn r z.");
+      await page.keyboard.press("Shift+Tab");
+      await page.keyboard.press("Space");
+      await page.keyboard.press("Control+Enter");
+      const answer = page.getByLabel("What the agent reads");
+      await answer.waitFor();
+      const text = await answer.innerText();
+      assert.match(text, /changes\nApply the active invoice filters/);
+      assert.match(text, /Rename the button\.\n {2}Keep it short/);
+      assert.doesNotMatch(text, /Remove the PDF export/);
+
+      await page.keyboard.press("z");
+      await page.waitForFunction(() => document.activeElement?.textContent?.startsWith("Request changes"));
+      await page.keyboard.press("a");
+      await answer.waitFor();
+      assert.match(await answer.innerText(), /approved/);
+    });
+  });
+
+  test("Escape leaves the request and gives focus back", async () => {
+    await visit({}, async (page) => {
+      await tabTo(page, "Request changes");
+      await page.keyboard.press("r");
+      await page.waitForFunction(() => document.activeElement?.tagName === "TEXTAREA");
+      await page.keyboard.press("Escape");
+      await page.waitForFunction(() => document.activeElement?.textContent?.startsWith("Request changes"));
+    });
+  });
+
+  test("letters do nothing outside the demo", async () => {
+    await visit({}, async (page) => {
+      await page.keyboard.press("a");
+      assert.equal(await page.getByLabel("What the agent reads").count(), 0);
+    });
+  });
+
+  test("the seam follows the mouse", async () => {
+    await visit({ viewport: { width: 1440, height: 1200 } }, async (page) => {
+      const box = await page.locator("[data-stage]").boundingBox();
+      const y = box.y + 200;
+      await page.mouse.move(box.x + box.width / 2, y);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width / 4, y, { steps: 4 });
+      await page.mouse.up();
+      assert.ok(Math.abs((await seam(page)) - 25) < 1);
+      await page.mouse.move(box.x + box.width / 2, y);
+      assert.ok(Math.abs((await seam(page)) - 25) < 1, "it stays when the button is up");
+    });
+  });
+
+  test("on touch, sideways moves the seam and up or down scrolls", async () => {
+    await visit({ viewport: { width: 360, height: 740 }, hasTouch: true, isMobile: true }, async (page) => {
+      const stage = page.locator("[data-stage]");
+      await stage.scrollIntoViewIfNeeded();
+      const cdp = await page.context().newCDPSession(page);
+      const swipe = async (dx, dy) => {
+        const box = await stage.boundingBox();
+        const [x, y] = [box.x + box.width / 2, box.y + 120];
+        const send = (type, p) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: p });
+        await send("touchStart", [{ x, y }]);
+        for (let i = 1; i <= 10; i++) {
+          await send("touchMove", [{ x: x + (dx * i) / 10, y: y + (dy * i) / 10 }]);
+          await page.waitForTimeout(16);
+        }
+        await send("touchEnd", []);
+        await page.waitForTimeout(100);
+      };
+      await swipe(-100, 0);
+      const moved = await seam(page);
+      assert.ok(moved < 30, `sideways: ${moved}`);
+      const top = await page.evaluate(() => scrollY);
+      await swipe(0, -100);
+      assert.ok((await page.evaluate(() => scrollY)) > top + 40, "the page scrolls");
+      assert.ok(Math.abs((await seam(page)) - moved) < 3, "the seam stays");
+    });
+  });
+
+  for (const width of [360, 768, 1440]) {
+    for (const colorScheme of ["light", "dark"]) {
+      test(`no accessibility problems at ${width}, ${colorScheme}`, async () => {
+        await visit({ viewport: { width, height: 900 }, colorScheme }, async (page) => {
+          const check = async (when) => {
+            const { violations } = await new AxeBuilder({ page })
+              .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa", "best-practice"])
+              .analyze();
+            assert.deepEqual(
+              violations.map(
+                (v) => `${when}: ${v.id}: ${v.nodes.map((n) => n.html.slice(0, 160)).join(" | ")}`,
+              ),
+              [],
+            );
+          };
+          assert.equal(
+            await page.evaluate(() => document.documentElement.scrollWidth),
+            width,
+            "no sideways scroll",
+          );
+          await check("start");
+          await page.getByRole("button", { name: "Request changes" }).click();
+          await check("compose");
+          await page.getByRole("button", { name: "Send", exact: true }).click();
+          await check("answer");
+        });
+      });
+    }
+  }
+});
