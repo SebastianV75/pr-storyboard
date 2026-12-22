@@ -34,9 +34,9 @@ Twoup puts the result first. Your agent sends the captures and numbers, you comp
 - **Find the change.** Twoup compares the two captures and outlines what differs. Agents can also label the parts that matter.
 - **Compare numbers too.** Load times, query counts, bundle size: each one with its before, its after and the difference.
 - **Keep your request in view.** What you asked for sits above the evidence, in your own words.
-- **Answer from the keyboard.** Approve, or ask for changes, and move to the next one.
+- **Decide from the keyboard.** Merge, approve or ask for changes, with ten seconds to undo, and move to the next one.
 - **Any agent.** If it can run a command, it can use Twoup: Claude Code, Codex, Cursor or your own script.
-- **Private and native.** No account, no server, no telemetry. PRs stay in a folder on your machine. Written in Rust, without Electron.
+- **Private and native.** No account, no server, no telemetry. What agents send stays in a folder on your machine. Written in Rust, without Electron.
 
 ## What works today
 
@@ -44,9 +44,9 @@ Twoup is young. This is what to expect before you install it.
 
 | | |
 | --- | --- |
-| **Works** | Agents send captures, marks and measurements. You approve or request changes, and they read your answer. Your open GitHub PRs, and the ones waiting for your review, are sorted into what needs you and what can wait, each with its reason and its next step. |
-| **Samples only** | Findings, request against result, behavior timelines and merging. Without GitHub, the app opens with seven sample PRs that show where it is going. |
-| **Not yet** | Writing to GitHub. Approving or asking for a fix in Twoup tells your agent; it does not touch GitHub. |
+| **Works** | Agents send captures, marks and measurements. You approve or request changes, and they read your answer. Your open GitHub PRs, and the ones waiting for your review, are sorted into what needs you and what can wait, each with its reason and its next step. You merge your own and review the others from the window. |
+| **Samples only** | Findings, request against result and behavior timelines. Without GitHub, the app opens with seven sample PRs that show where it is going. |
+| **Not yet** | Asking for changes on your own PR reaches your agent, not GitHub. Captures are not published there either. |
 
 ## Install
 
@@ -123,7 +123,7 @@ A few details:
 
 - **Captures.** `--before` and `--after` take a PNG the agent made, an HTML file, or a page address. For the last two the app takes the screenshot itself with an installed Chromium-based browser and an empty profile, so a page behind a login needs a PNG.
 - **What changed.** The two captures are compared and the parts that differ get an outline. An agent can name them instead with `--mark X,Y,W,H,LABEL`. If the captures look the same, both the agent and you are told.
-- **Your answer.** `reply` prints `waiting`, `approved`, or `changes` followed by your requests, one per line (further lines of the same request are indented). Approving records your opinion for the agent; it does not merge anything on GitHub. Running `add` again sends a new revision and asks you again.
+- **Your answer.** `reply` prints `waiting`, `approved`, `merged`, or `changes` followed by your requests, one per line (further lines of the same request are indented). `merged` means you merged it on GitHub from Twoup; after `approved` it is still open there. Running `add` again sends a new revision and asks you again.
 
 `twoup help` lists every option.
 
@@ -131,10 +131,14 @@ Everything stays on this machine, in `~/.local/share/twoup/inbox` (or `TWOUP_DIR
 
 ## Your GitHub pull requests
 
-Install [GitHub CLI](https://cli.github.com) and sign in once with `gh auth login`. Twoup then lists your open PRs and the ones waiting for your review. `gh` keeps the login: Twoup never sees a token, and it only reads. The samples go away once your PRs are there.
+Install [GitHub CLI](https://cli.github.com) and sign in once with `gh auth login`. Twoup then lists your open PRs and the ones waiting for your review. `gh` keeps the login: Twoup never sees a token. The only things it writes to GitHub are the decisions you take in the window. The samples go away once your PRs are there.
 
 - **To decide.** PRs you can act on now. Each one opens with a sentence of facts, such as "Checks fail: lint. Has conflicts. No captures.", and one main button. Code, checks and comments open when you ask for them; failing checks and security warnings are always in sight.
 - **Waiting.** Drafts, PRs whose checks are running, the ones your agent is working on and the ones you postponed. It is folded; `w` opens it.
+- **Merge.** `m` merges your own PR, with your default way of merging in that repository. If checks fail, are running or are missing, changes were requested, there is a security warning, or part of the PR could not be read, it says so and asks first. A PR with conflicts, a draft, or one that still needs a review can't be merged from here.
+- **Approve or request changes.** On somebody else's PR, `a` and `r` send your review to GitHub.
+- **Ten seconds to undo.** What goes to GitHub waits ten seconds, with its Undo in sight. The countdown stops while the pointer is on it. Closing the window during that time sends nothing, then or later. After it is sent, Twoup can't undo it.
+- **Only what you saw.** Right before sending, Twoup reads the PR again. If there are new commits, or a new reason not to merge, nothing is sent and the PR says why. If the connection drops while sending, Twoup looks at GitHub to find out what happened instead of sending it again.
 - **Ask for a fix.** For your own PR with conflicts, failing checks or requested changes, the request is already written. It stays on this machine, where your agent reads it with `twoup reply`, and the PR waits until there are new commits.
 - **What changed.** A PR you already looked at says what is new since then. One you are reading stays open while others come and go; it only leaves if it is closed on GitHub.
 - **Postpone.** `h` puts a PR off for a day, or until it has new commits. Press it again on that PR, under Waiting, to bring it back.
@@ -156,12 +160,12 @@ Install [GitHub CLI](https://cli.github.com) and sign in once with `gh auth logi
 | `1` to `9` | Open or close a kind of evidence, in the order shown: interface, performance, behavior, code, checks, comments |
 | `r` | Request changes or ask for a fix, prefilled with what is wrong |
 | `Ctrl` + `Enter` (`⌘` + `Enter` on macOS) | Send the request |
-| `a` | Approve a PR an agent sent |
-| `m` | Merge a sample PR (asks first if there are findings) |
+| `a` | Approve somebody else's PR on GitHub, or the evidence an agent sent |
+| `m` | Merge your own PR on GitHub (asks first unless everything is green) |
 | `o` | Open the PR on GitHub |
 | `h` | Postpone the PR until tomorrow, or bring it back |
 | `w` | Show or hide what is waiting |
-| `z` | Undo the last answer or postponement, also after its notice is gone |
+| `z` | Undo the last answer or postponement, also after its notice is gone. What goes to GitHub, only until it is sent |
 | `[` | Show or hide the repositories |
 
 ## Roadmap
@@ -172,9 +176,8 @@ Charts by load and behavior timelines are samples today. The goal is to fill the
 | --- | --- |
 | <picture>  <source media="(prefers-color-scheme: dark)" srcset="docs/images/performance-dark.webp">  <img src="docs/images/performance-light.webp" alt="Sample performance view: a chart of response time by load, before and after, with a list of metrics"></picture> | <picture>  <source media="(prefers-color-scheme: dark)" srcset="docs/images/behavior-dark.webp">  <img src="docs/images/behavior-light.webp" alt="Sample behavior view: two timelines showing that a retry delivers the same event twice"></picture> |
 
-1. **Decide on GitHub.** Merge or approve with one key, with time to undo.
-2. **Push the answer.** Wake the agent that opened the PR, instead of waiting for it to ask.
-3. **Verdicts you can check.** Compare the request with the result and link each claim to code, scored against merged PRs with known problems.
+1. **Push the answer.** Wake the agent that opened the PR, instead of waiting for it to ask.
+2. **Verdicts you can check.** Compare the request with the result and link each claim to code, scored against merged PRs with known problems.
 
 Later: a phone companion, the few diff lines behind each issue, a log of what the agent ran, and preview environments.
 

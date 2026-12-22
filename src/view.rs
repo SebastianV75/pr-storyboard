@@ -1325,7 +1325,7 @@ fn composer(s: &App, t: &Theme, k: &Kit, w: f32) -> El {
     // Where it goes, before it goes.
     let who = if s.story(s.sel).is_some() { p.agent } else { "Your agent" };
     let login = s.github.inbox.as_ref().map_or("you", |i| &i.login);
-    let goes = if s.asks_there() { format!("Goes to GitHub as a review by {login}, 10 seconds after you send it") } else { format!("Stays on this machine, not on GitHub. {who} reads it with twoup reply") };
+    let goes = if s.asks_there() { format!("Goes to GitHub as a review by {login}, 10 s after you send it") } else { format!("Stays on this machine, not on GitHub. {who} reads it with twoup reply") };
     let reads = (p.added.is_some() && s.problem.is_none()).then(|| text(goes).key("send-where").font(SMALL).color(t.text_2).wrap().min_w(0.0).shrink());
     let field = TextArea::new(&s.note)
         .plain()

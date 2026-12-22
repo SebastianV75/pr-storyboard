@@ -19,14 +19,17 @@ The first version of Twoup: a native review inbox for pull requests written by c
 - `twoup reply` gives the agent your answer, and can wait for it.
 - `twoup guide` prints the instructions to paste into `AGENTS.md` or `CLAUDE.md`.
 
-**GitHub, read-only**
+**GitHub**
 
 - With [GitHub CLI](https://cli.github.com) signed in, your open pull requests and the ones waiting for your review show up with their code, checks and comments. What was read last is kept for when you are offline.
+- They are sorted into what needs you and what can wait, each with its reason and one main button. Ask your agent for a fix with the request already written, postpone a pull request until tomorrow, and see what changed since you last looked.
+- Merge your own pull requests, and approve or request changes on the others, on GitHub. Each decision waits ten seconds, so you can undo it; closing the window during that time cancels it.
+- Right before sending, the pull request is read again: a decision about commits you haven't seen is never sent. Merging asks first when checks aren't green, changes were requested or there is a security warning.
 
 **Know before you install**
 
-- Twoup does not write to GitHub. Approving tells your agent; it does not approve or merge the pull request.
-- Findings, request against result, behavior timelines and merging only work in the sample pull requests, which the app shows while GitHub is not connected.
+- A merge or a review can't be undone from Twoup once it is sent. Requesting changes on your own pull request only tells your agent; it is not posted on GitHub.
+- Findings, request against result and behavior timelines only work in the sample pull requests, which the app shows while GitHub is not connected.
 - Linux: x86_64 with glibc 2.39 or newer. Unpack the `.tar.gz` and run `./install.sh`.
 - macOS: 13 or newer, Apple silicon and Intel. The app is not notarized, so macOS blocks it the first time: allow it in System Settings › Privacy & Security › Open Anyway. Automated tests pass on macOS, but nobody has tried the window or this first launch by hand on a Mac.
 - Each download has a `.sha256` file to check it with.

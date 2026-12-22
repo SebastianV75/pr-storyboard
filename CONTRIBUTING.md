@@ -10,7 +10,7 @@ cd twoup
 cargo run
 ```
 
-`rustup` installs the pinned Rust version from `rust-toolchain.toml`. The first build compiles the UI framework and takes a few minutes. Set `TWOUP_DIR` to another folder to try things without touching your own inbox, and `TWOUP_GH=off` to see the samples instead of your own PRs.
+`rustup` installs the pinned Rust version from `rust-toolchain.toml`. The first build compiles the UI framework and takes a few minutes. Set `TWOUP_DIR` to another folder to try things without touching your own inbox, and `TWOUP_GH=off` to see the samples instead of your own PRs. With your own PRs on screen, merging and reviewing are real. Tests use a stand-in for `gh` (`src/fixtures/github/gh`) and never reach GitHub.
 
 ## Before you open a pull request
 
@@ -39,7 +39,8 @@ cargo run -- --list-scenes
 | `src/capture.rs` | Captures from agents, and drawn stand-ins for the samples |
 | `src/data.rs` | What a PR holds, and the samples |
 | `src/inbox.rs` | The folder shared with agents: stories, answers and watching for new ones |
-| `src/github.rs` | Reading PRs through `gh`, and what is kept of them on disk |
+| `src/github.rs` | Reading PRs and sending decisions through `gh`, and what is kept on disk |
+| `src/outbox.rs` | Decisions on their way to GitHub: the wait, the last look before sending, and what went wrong. Its `Rules` hold what could work another way |
 | `src/cli.rs` | The `add`, `reply` and `guide` commands |
 | `src/shoot.rs` | Taking screenshots and finding what changed |
 | `src/theme.rs`, `src/ui.rs` | Colors, type and shared controls |
