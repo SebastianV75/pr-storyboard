@@ -1,0 +1,82 @@
+{
+  "id": "eval-002",
+  "source": "merged_pr",
+  "repo": "harbor-web",
+  "agent": "Codex",
+  "input": {
+    "title": "Highlight recommended Team plan on billing page",
+    "prompt": "Highlight the recommended Team plan on the billing page with a subtle border and a 'Most popular' badge.",
+    "diff_summary": {
+      "files_changed": 2,
+      "additions": 38,
+      "deletions": 9,
+      "files": [
+        "billing/PlanGrid.tsx",
+        "billing/PlanGrid.css"
+      ]
+    },
+    "checks": [
+      { "name": "CI", "detail": "passed", "status": "pass" },
+      { "name": "E2E", "detail": "14 of 14 passed", "status": "pass" },
+      { "name": "Types", "detail": "passed", "status": "pass" }
+    ],
+    "evidence": {
+      "interface": {
+        "status": "missing",
+        "marks": []
+      },
+      "performance": {
+        "status": "not_applicable",
+        "metrics": [],
+        "series": []
+      },
+      "behavior_timelines": [],
+      "code_notes": [
+        {
+          "file": "billing/PlanGrid.tsx",
+          "line": 64,
+          "summary": "Renders 'Most popular' badge on Team plan card."
+        },
+        {
+          "file": "billing/PlanGrid.css",
+          "line": 19,
+          "summary": "Adds featured border style to .plan-card--featured."
+        }
+      ]
+    },
+    "raw_bot_comments": [
+      { "kind": "Style", "file": "billing/PlanGrid.css", "line": 21, "body": "Prefer CSS custom property over hex color." },
+      { "kind": "Style", "file": "billing/PlanGrid.css", "line": 24, "body": "Prefer logical border properties." },
+      { "kind": "Formatting", "file": "billing/PlanGrid.tsx", "line": 64, "body": "Line exceeds 100 characters." },
+      { "kind": "Formatting", "file": "billing/PlanGrid.tsx", "line": 3, "body": "Sort imports alphabetically." },
+      { "kind": "Naming", "file": "billing/PlanGrid.css", "line": 19, "body": "Use BEM naming for badge class." },
+      { "kind": "Naming", "file": "billing/PlanGrid.tsx", "line": 58, "body": "Rename `isRec` to `isRecommendedPlan`." }
+    ],
+    "agent_trace": {
+      "skills_loaded": [],
+      "commands": ["pnpm test", "pnpm typecheck"],
+      "files_written": [
+        "billing/PlanGrid.tsx",
+        "billing/PlanGrid.css"
+      ],
+      "outbound_hosts": []
+    }
+  },
+  "expected": {
+    "verdict": "needs_decision",
+    "finding_ids": [
+      "interface.missing_before_after_capture"
+    ],
+    "findings": [
+      {
+        "id": "interface.missing_before_after_capture",
+        "rank": 3,
+        "class": "missing_visual_evidence",
+        "anchor": "billing/PlanGrid.tsx:64",
+        "summary": "Changes the billing page layout and styling without before/after interface captures."
+      }
+    ],
+    "hidden_nitpick_count": 6,
+    "shown_only_metrics": []
+  }
+}
