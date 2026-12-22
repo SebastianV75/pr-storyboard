@@ -12,8 +12,8 @@ const chrome = [
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
 ].find((p) => p && existsSync(p));
 
-export async function serve() {
-  const server = spawn(process.execPath, ["node_modules/astro/bin/astro.mjs", "preview", "--port", "0"], {
+export async function serve(command = "preview") {
+  const server = spawn(process.execPath, ["node_modules/astro/bin/astro.mjs", command, "--port", "0"], {
     cwd: fileURLToPath(new URL("..", import.meta.url)),
     env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0" },
   });
@@ -26,14 +26,14 @@ export async function serve() {
     };
     server.stdout.on("data", hear);
     server.stderr.on("data", hear);
-    server.on("exit", () => fail(new Error(`astro preview stopped:\n${said}`)));
+    server.on("exit", () => fail(new Error(`astro ${command} stopped:\n${said}`)));
   });
   return { url, stop: () => server.kill() };
 }
 
-export async function open(options) {
+export async function open(options, command) {
   if (!chrome) throw new Error("No Chrome or Chromium found. Set CHROME to its path.");
-  const server = await serve();
+  const server = await serve(command);
   let browser;
   const close = async () => {
     try {
