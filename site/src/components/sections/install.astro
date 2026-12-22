@@ -1,0 +1,60 @@
+---
+import CommandBlock from "@/components/twoup/command-block.astro";
+import Section from "@/components/twoup/section.astro";
+import SectionHeading from "@/components/twoup/section-heading.astro";
+import TextLink from "@/components/twoup/text-link.astro";
+import { buttonVariants } from "@/components/ui/button";
+import { downloads, release as published, repo } from "@/config";
+
+/** The reference page passes one, to show the section as it will be with a release. */
+interface Props {
+  release?: typeof published;
+}
+const { release = published } = Astro.props;
+const files = release && downloads(release.version);
+
+// The commands of the README.
+const build = `git clone ${repo}.git
+cd twoup
+cargo install --locked --path .
+twoup`;
+const guide = "twoup guide >> AGENTS.md";
+---
+
+<Section id="install">
+  <div class="grid gap-x-gutter gap-y-stack md:col-span-2 lg:grid-cols-5">
+    <div class="lg:col-span-2">
+      <SectionHeading>{release ? "Install" : "Build it from source"}</SectionHeading>
+      <p class="mt-4 max-w-text-narrow text-pretty text-soft">
+        For Linux (x86_64, glibc 2.39 or newer) and macOS 13 or newer (Apple silicon and Intel).
+      </p>
+    </div>
+    <div class="grid min-w-0 max-w-text content-start gap-4 lg:col-span-3 lg:max-w-none">
+      {
+        files ? (
+          <>
+            <div class="flex flex-wrap gap-2">
+              <a href={files.linux} class={buttonVariants({ size: "lg", className: "pointer-coarse:h-11" })}>Linux .tar.gz</a>
+              <a href={files.macos} class={buttonVariants({ size: "lg", className: "pointer-coarse:h-11" })}>macOS .dmg</a>
+            </div>
+            <p class="text-pretty text-soft">
+              On Linux, unpack it and run <code class="type-data whitespace-nowrap">./install.sh</code>. The macOS app isn’t notarized, so the first time you have to allow it in System Settings, and the <code class="type-data">twoup</code> command takes one more step. <TextLink href={`${repo}#install`}>Install steps</TextLink>
+            </p>
+            <p class="text-pretty text-soft">
+              Or build it from source, with <TextLink href="https://rustup.rs">rustup</TextLink>:
+            </p>
+          </>
+        ) : (
+          <p class="text-pretty text-soft">
+            There is no download yet. You need <TextLink href="https://rustup.rs">rustup</TextLink>, and the first build takes a few minutes.
+          </p>
+        )
+      }
+      <CommandBlock code={build} label="Commands to build Twoup from source" />
+      <p class="mt-4 text-pretty text-soft">
+        Then teach your agent, once. In your project, add the instructions to the file it reads. If that is <code class="type-data">CLAUDE.md</code>, use that name.
+      </p>
+      <CommandBlock code={guide} label="Command that adds the instructions to AGENTS.md" />
+    </div>
+  </div>
+</Section>
