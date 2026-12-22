@@ -33,7 +33,7 @@ const LOOK: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 1000 })
 const LIMIT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 30 });
 
 /// What came of telling the agent.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
     /// It can still be undone.
@@ -75,7 +75,7 @@ impl State {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Note {
     answer: Decision,
     /// Seconds since 1970.
@@ -92,14 +92,11 @@ fn notes(dir: &Path) -> Vec<Note> {
 fn edit<T>(dir: &Path, change: impl FnOnce(&mut Vec<Note>) -> T) -> io::Result<T> {
     let _lock = turn(dir.parent().unwrap_or(dir))?;
     let mut v = notes(dir);
-    let was = v.len();
-    let states: Vec<_> = v.iter().map(|n| (n.due, n.state.clone())).collect();
+    let was = v.clone();
     let out = change(&mut v);
-    if v.is_empty() {
-        if was > 0 {
-            fs::remove_file(dir.join(FILE))?;
-        }
-    } else if v.len() != was || v.iter().zip(&states).any(|(n, (due, s))| (n.due, &n.state) != (*due, s)) {
+    if v.is_empty() && !was.is_empty() {
+        fs::remove_file(dir.join(FILE))?;
+    } else if v != was {
         keep(dir, FILE, &v)?;
     }
     Ok(out)

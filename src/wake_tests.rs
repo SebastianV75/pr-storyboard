@@ -263,9 +263,11 @@ fn a_worktree_is_known_by_its_main_checkout() {
     let main = main.canonicalize().unwrap();
     assert_eq!(folders(&f.0, "shop"), [main.clone(), tree.clone()]);
     for i in 0..9 {
-        learn(&f.0, "Ana/Shop", &tree.join(i.to_string())).unwrap();
+        let deep = tree.join(i.to_string());
+        fs::create_dir(&deep).unwrap();
+        learn(&f.0, "Ana/Shop", &deep).unwrap();
     }
-    assert_eq!((folders(&f.0, "ana/shop").len(), &folders(&f.0, "ana/shop")[1..].contains(&main)), (FOLDERS, &true));
+    assert_eq!((folders(&f.0, "ana/shop").len(), &folders(&f.0, "ana/shop")[0]), (FOLDERS, &main));
     assert!(folders(&f.0, "bob/shop").is_empty());
 }
 
