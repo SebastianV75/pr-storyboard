@@ -336,7 +336,7 @@ impl<'a> Reader<'a> {
         if one_of(name, &["video", "canvas", "object", "embed", "iframe"]) {
             // Something is seen there, and it isn't known what.
             self.picture("", None);
-        } else if !name.eq_ignore_ascii_case("body") && attr(attrs, "style").is_some_and(|s| s.contains("url(")) {
+        } else if !one_of(name, &["body", "img"]) && attr(attrs, "style").is_some_and(|s| s.contains("url(")) {
             // A picture too, behind whatever is in it.
             self.picture("", None);
         }
@@ -370,35 +370,45 @@ impl<'a> Reader<'a> {
         let names = alt.map(|a| clean(&plain(start(a, LABEL * 8)), LABEL * 2)).filter(|a| !a.is_empty()).into_iter().collect();
         self.page.shots.push(Shot { data, names, over: String::new(), heading: self.heading.clone(), part: self.part, code: false });
         // The words over it, in whatever it is wrapped in.
+        let mut over = Vec::new();
+        let mut named = false;
         for f in self.open.iter_mut().rev() {
             f.pictures = true;
+            if named {
+                // Too far to name it, but it can say what it is of.
+                if !f.text.is_empty() {
+                    over.push(clean(&f.text, LABEL * 4));
+                    f.text.clear();
+                }
+                continue;
+            }
             let mut said = clean(&f.text, usize::MAX);
             let first = !f.bare && !f.vague && f.named.is_empty();
             // Nothing before the first one can be about another, so what is right over it is its name.
             if let Some(near) = f.text.lines().rev().map(|l| clean(l, usize::MAX)).find(|l| !l.is_empty()).filter(|l| first && matches!(say(l), Say::Side(..))) {
-                let over = said.strip_suffix(near.as_str()).unwrap_or(&said);
-                self.page.shots[at].over = clean(over, LABEL * 4);
+                over.push(clean(said.strip_suffix(near.as_str()).unwrap_or(&said), LABEL * 4));
                 said = near;
             }
             f.text.clear();
             if said.is_empty() {
                 // One that isn't shown says nothing about how the ones before it are named.
                 f.bare |= first || !gone;
-                if one_of(f.name, &["figure", "td", "th", "li"]) {
-                    break;
-                }
+                named = one_of(f.name, &["figure", "td", "th", "li"]);
                 continue;
             }
             let short = said.chars().count() <= LABEL;
-            f.vague |= first && !(short && matches!(say(&said), Say::Side(..)));
+            let side = short && matches!(say(&said), Say::Side(..));
+            f.vague |= first && !side;
+            if !side {
+                over.push(clean(&said, LABEL * 4));
+            }
             if short {
                 f.named.push((at, said));
             }
-            break;
+            named = true;
         }
-        for f in &mut self.open {
-            f.pictures = true;
-        }
+        over.retain(|o| !o.is_empty());
+        self.page.shots[at].over = over.join(" ");
     }
 
     fn close(&mut self, name: &str) {
@@ -583,7 +593,7 @@ pub fn markdown(body: &str) -> String {
         let head = (1..=6).contains(&level) && l[level..].starts_with([' ', '\t']);
         out.push_str(if head { "<h2>" } else { "<div>" });
         let mut rest = if head { l[level..].trim() } else { line };
-        while let Some(i) = rest.find("![") {
+        while let Some(i) = rest.find("![").filter(|_| out.len() <= most) {
             let after = &rest[i + 2..];
             // A description this long is not one, and looking further would take forever on a hostile line.
             let near = start(after, LABEL * 8);

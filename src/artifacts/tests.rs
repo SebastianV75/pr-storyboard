@@ -186,6 +186,17 @@ fn what_else_is_said_of_the_two_has_to_agree() {
     none("d-named", "<section><p>Login</p><p>Before: phone</p><img src='{0}'></section><section><p>Settings</p><p>After: phone</p><img src='{1}'></section>");
     none("d-rests", "<figure><figcaption>Before: mobile</figcaption><img alt='Before: login' src='{0}'></figure><figure><figcaption>After: mobile</figcaption><img alt='After: settings' src='{1}'></figure>");
     none("d-alts", "<figure><figcaption>Before</figcaption><img alt='Login' src='{0}'></figure><figure><figcaption>After</figcaption><img alt='Settings' src='{1}'></figure>");
+    // However far the words are from the picture.
+    let cards = |a: &str, b: &str, wrap: fn(&str, &str) -> String| format!("<section><p>{a}</p>{}</section><section><p>{b}</p>{}</section>", wrap("Before", "{0}"), wrap("After", "{1}"));
+    let div = |side: &str, src: &str| format!("<div><p>{side}</p><img src='{src}'></div>");
+    let fig = |side: &str, src: &str| format!("<figure><img src='{src}'><figcaption>{side}</figcaption></figure>");
+    none("d-div", &cards("Login", "Settings", div));
+    none("d-fig", &cards("Login", "Settings", fig));
+    none("d-loose", &format!("<p>Login</p>{}<p>Settings</p>{}", fig("Before", "{0}"), fig("After", "{1}")));
+    none("d-alt", "<img alt=Before src='{0}'><p>Settings</p><img alt=After src='{1}'>");
+    is(&seen("d-div-same", &cards("Login", "Login", div)), &[("", true)]);
+    is(&seen("d-over-both", &format!("<section><p>Login</p><div>{}{}</div></section>", div("Before", "{0}"), fig("After", "{1}"))), &[("", true)]);
+    is(&seen("d-styled", "<img alt=Before style='background:url(x)' src='{0}'><img alt=After style='background:url(x)' src='{1}'>"), &[("", true)]);
     is(&seen("d-same", "<figure><figcaption>Before</figcaption><img alt='Login' src='{0}'></figure><figure><figcaption>After</figcaption><img alt='Login' src='{1}'></figure>"), &[("Login", true)]);
     is(&seen("d-cards-same", "<section><p>Login</p><p>Before</p><img src='{0}'></section><section><p>Login</p><p>After</p><img src='{1}'></section>"), &[("", true)]);
 }
@@ -214,7 +225,7 @@ fn a_table_doesnt_name_a_picture_with_its_lines() {
 #[test]
 fn a_text_of_nothing_doesnt_grow() {
     assert!(page::markdown(&"\n".repeat(1 << 20)).is_empty());
-    for bad in ["a\n", "```\n&\n```\n", "![](&)", "#  \n"] {
+    for bad in ["a\n", "```\n&\n```\n", "![](&)", "![]", "#  \n"] {
         let body = bad.repeat((4 << 20) / bad.len());
         assert!(page::markdown(&body).len() < 6 * body.len(), "{bad}");
     }
