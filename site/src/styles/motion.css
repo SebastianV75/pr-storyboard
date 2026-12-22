@@ -90,6 +90,47 @@
   }
 }
 
+/* What answers an action. */
+
+/* Buttons give under the finger. */
+@utility press {
+  transition-property: color, background-color, border-color, outline-color, scale;
+  transition-duration: 150ms, 150ms, 150ms, 150ms, var(--time-press);
+  transition-timing-function: var(--ease-out);
+  @media (prefers-reduced-motion: no-preference) {
+    &:active {
+      scale: 0.97;
+    }
+  }
+}
+
+/* The underline of a link grows from the left under a mouse. With reduced motion it only fades in. */
+@utility link-line {
+  position: relative;
+  &::after {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    bottom: 0;
+    height: 1px;
+    background: currentColor;
+    opacity: 0;
+    transition: opacity var(--time-state) var(--ease-out);
+    @media (prefers-reduced-motion: no-preference) {
+      opacity: 1;
+      scale: 0 1;
+      transform-origin: left;
+      transition-property: scale;
+    }
+  }
+  @media (hover: hover) and (pointer: fine) {
+    &:hover::after {
+      opacity: 1;
+      scale: 1;
+    }
+  }
+}
+
 /* The column of a digit: 0 to 9, and an empty row for a place the number doesn't use. */
 @utility digits {
   transform: translateY(calc(var(--at) * 100% / -11));

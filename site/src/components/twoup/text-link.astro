@@ -1,7 +1,8 @@
 ---
+/** A link inside a sentence. It stays on one line, so its words are few. */
 interface Props {
   href: string;
 }
 ---
 
-<a href={Astro.props.href} class="underline decoration-line decoration-1 underline-offset-4 hover:decoration-current"><slot /></a>
+<a href={Astro.props.href} class="link-line whitespace-nowrap underline decoration-line decoration-1 underline-offset-4 after:bottom-0.5 active:text-foreground"><slot /></a>
