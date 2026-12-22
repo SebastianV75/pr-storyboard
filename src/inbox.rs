@@ -177,6 +177,14 @@ fn put<T: Serialize>(dir: &Path, name: &str, v: &T, firmly: bool) -> io::Result<
     done
 }
 
+/// Waits until no other window has `name`. The system lets go of it if Twoup ends halfway.
+pub fn lock(dir: &Path, name: &str) -> io::Result<fs::File> {
+    fs::create_dir_all(dir)?;
+    let f = fs::File::options().create(true).truncate(false).write(true).open(dir.join(name))?;
+    f.lock()?;
+    Ok(f)
+}
+
 pub fn read<T: for<'a> Deserialize<'a>>(path: &Path) -> Option<T> {
     serde_json::from_slice(&fs::read(path).ok()?).ok()
 }

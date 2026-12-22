@@ -152,6 +152,20 @@ fn undo_sends_nothing_with_the_key_the_card_or_the_page() {
 }
 
 #[test]
+fn a_merge_can_be_undone_with_the_updates_open() {
+    let f = Fake::new("o-undo-updates");
+    let mut rt = open(&f, 4);
+    press(&mut rt, "m");
+    rt.update(|s, _| s.updates.open = true);
+    settled(&mut rt);
+    press(&mut rt, "z");
+    assert!(!rt.state.updates.open && rt.state.outbox.orders.is_empty());
+    assert!(words(&mut rt).contains("Nothing about #4 was sent"));
+    wait(&mut rt);
+    assert!(sent(&f).is_empty());
+}
+
+#[test]
 fn closing_the_window_sends_nothing_then_or_later() {
     let f = Fake::new("o-close");
     let mut rt = open(&f, 4);

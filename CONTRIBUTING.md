@@ -19,6 +19,10 @@ cargo run
 - For a visual change, attach before and after pictures in dark and light.
 - Keep one topic per pull request, and use [conventional commits](https://www.conventionalcommits.org) (`fix: …`, `feat: …`, `docs: …`).
 
+### Test an update
+
+`scripts/test-update.py` updates a real copy on Linux: it builds this version and a made-up newer one, installs the first in a temporary home, serves the second from your machine and works the window from "Check for updates" to the restart. Run it when you touch `src/update.rs`, `src/update_view.rs` or `scripts/install.sh`. It needs a GPU driver, so GitHub Actions doesn't run it.
+
 ### Take a picture of a scene
 
 Debug builds can save the window as a PNG:
@@ -45,6 +49,8 @@ cargo run -- --list-scenes
 | `src/wire.rs` | What a window and the service say to each other, and its limits |
 | `src/journal.rs` | What the service remembers about each decision, so none is sent twice |
 | `src/link.rs` | Finding the service, starting it or replacing an older one |
+| `src/update.rs` | Finding a newer version, downloading it, checking it and putting it in place |
+| `src/update_view.rs` | When the app looks for updates, the panel about them and the restart |
 | `src/cli.rs` | The `add`, `reply` and `guide` commands |
 | `src/shoot.rs` | Taking screenshots and finding what changed |
 | `src/theme.rs`, `src/ui.rs` | Colors, type and shared controls |
@@ -71,6 +77,8 @@ gh workflow run release.yml --ref main
 ```
 
 It publishes right away, with no draft step, using the files CI built from that commit. `scripts/package.sh` builds the download for the system you are on, with the license texts that `scripts/licenses.py` collects. That script stops on a license nobody has checked yet.
+
+Installed copies update themselves from the release marked as latest. They count on the tag being `v<version>`, on the file names and `.sha256` files that `scripts/package.sh` makes, and on `twoup --version` printing `twoup <version>`: changing any of them leaves those copies without updates. On Linux only the program is replaced, so a new icon or launcher entry reaches people when they run `install.sh`. Only builds from `scripts/package.sh` replace themselves (`TWOUP_RELEASE`).
 
 GitHub Actions tests every pull request on Linux and macOS, and on `main` it also builds both downloads (`.github/workflows/ci.yml`). Changes that only touch documentation or the website skip it; the website has its own checks (`.github/workflows/site.yml`).
 

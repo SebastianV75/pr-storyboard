@@ -16,6 +16,8 @@ mod service;
 mod shoot;
 mod theme;
 mod ui;
+mod update;
+mod update_view;
 mod view;
 mod wire;
 
@@ -35,6 +37,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, UNIX_EPOCH};
+use update::Stuck;
+use update_view::Phase;
 
 /// How much larger than fitted a capture can be seen.
 const ZOOMS: [f32; 7] = [1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0];
@@ -114,6 +118,10 @@ pub struct Undo {
 
 /// The repository, the commit and the branch it goes into, and the revision of its evidence.
 type Version = (Option<[String; 3]>, u32);
+
+/// A request left unfinished when the app restarted to update: each finding by its title, whether it
+/// was ticked, and what was written.
+type Left = (Vec<(String, bool)>, String);
 
 pub struct App {
     /// The samples, then what agents sent and what is on GitHub, in the order it came. A PR keeps
@@ -196,6 +204,7 @@ pub struct App {
     warned: Vec<github::Warning>,
     /// Decisions on their way to GitHub.
     pub outbox: Outbox,
+    pub updates: update_view::Updates,
     /// No decision is taken before this moment: it would be the end of a double press, or about
     /// something that changed under the finger.
     pub calm: f64,
@@ -283,6 +292,7 @@ impl App {
             doubts: Vec::new(),
             warned: Vec::new(),
             outbox: Outbox::default(),
+            updates: update_view::Updates::default(),
             calm: 0.0,
             undo_calm: 0.0,
             asking: Version::default(),
@@ -973,6 +983,47 @@ impl App {
         }
     }
 
+    /// Writes down the requests left unfinished, for the version that opens next.
+    fn keep_drafts(&self) -> std::io::Result<()> {
+        let mine: Vec<_> = self.drafts.iter().filter(|(at, _)| self.status[**at] != Status::Agent).collect();
+        if mine.is_empty() {
+            return Ok(());
+        }
+        let _lock = inbox::lock(&self.root, "drafts.lock")?;
+        let mut all = self.drafts_there();
+        for (at, (include, note)) in mine {
+            let p = &self.prs[*at];
+            // Opened and closed here without a word: what another window wrote is worth more.
+            if note.trim().is_empty() && all.contains_key(&p.key()) {
+                continue;
+            }
+            let ticked = p.findings.iter().map(|f| f.title.to_string()).zip(include.iter().copied()).collect();
+            all.insert(p.key(), (ticked, note.clone()));
+        }
+        inbox::keep(&self.root, "drafts.json", &all)
+    }
+
+    fn drafts_there(&self) -> HashMap<String, Left> {
+        inbox::read(&self.root.join("drafts.json")).unwrap_or_default()
+    }
+
+    /// The one for the open PR, which from here on is in the composer. It is looked up when it is
+    /// needed: another window may have opened it, or written a newer one.
+    fn take_draft(&self) -> Option<(Vec<bool>, String)> {
+        let (at, key) = (self.root.join("drafts.json"), self.pr().key());
+        if !at.exists() {
+            return None;
+        }
+        let _lock = inbox::lock(&self.root, "drafts.lock").ok()?;
+        let mut all = self.drafts_there();
+        let (ticked, note) = all.remove(&key)?;
+        // If it can't be changed, it only offers the same words again another day.
+        let _ = if all.is_empty() { std::fs::remove_file(at) } else { inbox::keep(&self.root, "drafts.json", &all) };
+        // By name: there may be others since. A new one starts ticked, as always.
+        let include = self.pr().findings.iter().map(|f| ticked.iter().find(|(t, _)| t == f.title).is_none_or(|(_, on)| *on)).collect();
+        Some((include, note))
+    }
+
     fn load_shots(&mut self) {
         // Drop the previous PR's handles first so their buffers are free before decoding the next.
         (self.shots, self.sharp) = ([None, None], [None, None]);
@@ -1279,7 +1330,7 @@ impl App {
             self.composing = true;
             self.confirming = false;
             self.asking = self.version();
-            let (include, note) = self.drafts.remove(&self.sel).unwrap_or_default();
+            let (include, note) = self.drafts.remove(&self.sel).or_else(|| self.take_draft()).unwrap_or_default();
             let known = self.on_github(self.sel).map(|g| flow::fix(g, &self.failed(self.sel)));
             let note = if note.trim().is_empty() { known.unwrap_or_default() } else { note };
             let n = self.pr().findings.len();
@@ -1459,12 +1510,25 @@ fn diff_of(p: &Pr) -> DiffState {
 }
 
 fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    // It covers what the shortcuts are about.
+    if s.updates.open {
+        // Except a decision that is about to leave: there are only seconds to take it back.
+        let z = matches!(&ev.key, Key::Text(k) if k.eq_ignore_ascii_case("z"));
+        let plain = !(ev.is_command_chord() || ev.mods.alt || ev.mods.logo || tx.key_repeat());
+        if z && plain && !s.composing && s.outbox.last_waiting().is_some() {
+            s.updates.open = false;
+            tx.motion(motion::SNAPPY);
+            view::undo(s, tx);
+            return true;
+        }
+        return false;
+    }
     if ev.key == Key::Escape {
         let notice = s.notice && s.undo.is_some();
         let had = s.composing || s.confirming || notice || s.problem.is_some();
-        let had = had || s.news.is_some();
+        let had = had || s.news.is_some() || s.updates.said.is_some();
         view::leave_toast(s, tx);
-        (s.problem, s.news) = (None, None);
+        (s.problem, s.news, s.updates.said) = (None, None, None);
         if s.composing || s.confirming {
             view::cancel(s, tx);
         } else {
@@ -1527,6 +1591,7 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             "h" => view::postpone(s, tx),
             "w" => view::toggle_waiting(s, tx),
             "z" => view::undo(s, tx),
+            "u" => update_view::show(s, tx),
             "[" => view::toggle_sidebar(s, tx),
             "n" => {
                 let n = s.pr().findings.len();
@@ -1555,6 +1620,7 @@ fn setup(s: &mut App, wake: Waker) {
     s.prefs = Some(s.root.clone());
     s.dark = inbox::theme(&s.root).or(s.dark);
     s.known = inbox::seen(&s.root);
+    update_view::setup(s, wake.clone());
     if !github::off() {
         // Until it is known whether there is anything real to show, no samples to take away again.
         s.github.connecting = github::find().is_some();
@@ -1595,7 +1661,8 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     // Last, so a story that just came in is counted.
     let aged = refresh_ages(s, tx);
     let looked = notice_look(s, clock, tx);
-    late || arrived || sent || closed || aged || looked
+    let updated = update_view::poll(s, tx);
+    late || arrived || sent || closed || aged || looked || updated
 }
 
 /// Counts down what waits to be sent, and takes in how the rest went.
@@ -1842,6 +1909,19 @@ fn main() {
                 s.open(6);
                 s.point(1);
             }),
+            ("update-checking", |s| update_view::picture(s, Phase::Checking)),
+            ("update-current", |s| update_view::picture(s, Phase::Current)),
+            ("update-none", |s| update_view::picture(s, Phase::NoReleases)),
+            ("update-found", |s| update_view::picture(s, Phase::Found(None))),
+            ("update-notice", |s| {
+                update_view::picture(s, Phase::Found(None));
+                s.updates.open = false;
+            }),
+            ("update-stuck", |s| update_view::picture(s, Phase::Found(Some(Stuck::Folder("/usr/local/bin".into()))))),
+            ("update-downloading", |s| update_view::picture(s, Phase::Getting(update::Step::Download(0.45)))),
+            ("update-ready", |s| update_view::picture(s, Phase::Ready)),
+            ("update-offline", |s| update_view::picture(s, Phase::Failed { installing: false, why: update::Trouble::Offline })),
+            ("update-failed", |s| update_view::picture(s, Phase::Failed { installing: true, why: update::Trouble::Damaged })),
             ("compose", |s| {
                 s.composing = true;
                 s.include = vec![true, false];

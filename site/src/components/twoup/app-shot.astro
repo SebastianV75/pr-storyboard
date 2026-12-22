@@ -1,0 +1,37 @@
+---
+/** One set of files per theme, and a tighter crop for phones. */
+export interface Shot {
+  crop: string;
+  small: string;
+  mid: string;
+  large: string;
+}
+interface Props {
+  light: Shot;
+  dark: Shot;
+  alt: string;
+}
+const { light, dark, alt } = Astro.props;
+---
+
+{
+  [
+    { ...light, theme: "dark:hidden" },
+    { ...dark, theme: "hidden dark:block" },
+  ].map((s) => (
+    <picture class={s.theme}>
+      <source media="(max-width: 639px)" srcset={s.crop} width="632" height="640" />
+      <img
+        src={s.mid}
+        srcset={`${s.small} 800w, ${s.mid} 1200w, ${s.large} 2000w`}
+        sizes="(min-width: 1248px) 1200px, 100vw"
+        width="2000"
+        height="1112"
+        loading="lazy"
+        decoding="async"
+        class="h-auto w-full rounded-frame border border-line"
+        alt={alt}
+      />
+    </picture>
+  ))
+}
