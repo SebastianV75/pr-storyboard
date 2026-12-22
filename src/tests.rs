@@ -1275,6 +1275,7 @@ fn every_row_shows_its_before_and_after_and_lets_go_of_what_left() {
 fn the_shortcuts_are_all_on_their_panel_and_none_acts_under_it() {
     let mut rt = start_at((960.0, 600.0));
     press(&mut rt, "?");
+    rt.repeat_key(KeyEvent::from(Key::Text("?".into())));
     let found = rt.a11y_audit_with(&rune::A11yAuditOptions::default().enable(rune::A11yAuditRule::DanglingControls));
     assert!(found.is_empty(), "{found:#?}");
     let [x, y, w, h] = rect(&rt, "keys-panel");
