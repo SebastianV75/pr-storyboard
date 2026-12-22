@@ -3,7 +3,7 @@
 
 /* Without scripts nothing sets the class, so the system decides. */
 @custom-variant dark {
-  &:is(.dark *) {
+  &:is(.dark, .dark *) {
     @slot;
   }
   @media (scripting: none) and (prefers-color-scheme: dark) {
@@ -37,25 +37,31 @@
    theme they are the darker ones the app uses, which can be read on white. */
 :root {
   color-scheme: light;
-  --background: light-dark(#f2f2ef, #0a0a0a);
-  --panel: light-dark(#ffffff, #121212);
-  --raised: light-dark(#e8e8e4, #242422);
-  --foreground: light-dark(#171817, #f2f2ef);
-  --soft: light-dark(#575854, #a3a39d);
-  --line: light-dark(#d6d6d1, #2b2b29);
-  --bad: light-dark(#c43129, #f2655c);
-  --on-bad: light-dark(#ffffff, #171817);
-  --good: light-dark(#1b7646, #58b884);
+  --background: #f2f2ef;
+  --panel: #ffffff;
+  --raised: #e8e8e4;
+  --foreground: #171817;
+  --soft: #575854;
+  --line: #d6d6d1;
+  --bad: #c43129;
+  --on-bad: #ffffff;
+  --good: #1b7646;
   --seam: #ffb020;
-  --ring: light-dark(#0060df, #5aa7ff);
-  --input: light-dark(#858680, #73736e);
-}
-.dark {
-  color-scheme: dark;
-}
-@media (scripting: none) {
-  :root {
-    color-scheme: light dark;
+  --ring: #0060df;
+  --input: #858680;
+  @variant dark {
+    color-scheme: dark;
+    --background: #0a0a0a;
+    --panel: #121212;
+    --raised: #242422;
+    --foreground: #f2f2ef;
+    --soft: #a3a39d;
+    --line: #2b2b29;
+    --bad: #f2655c;
+    --on-bad: #171817;
+    --good: #58b884;
+    --ring: #5aa7ff;
+    --input: #73736e;
   }
 }
 
