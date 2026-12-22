@@ -1,5 +1,5 @@
 //! Colours and type. Neutral surfaces; red marks a problem, green an improvement, nothing else
-//! gets a hue.
+//! gets a hue. Amber is only where before meets after.
 
 use rune::Color;
 use rune::tok::TextStyle;
@@ -25,6 +25,8 @@ pub struct Theme {
     pub red: Color,
     pub red_soft: Color,
     pub green: Color,
+    /// Where before meets after, and nothing else.
+    pub seam: Color,
     pub button: Color,
     pub button_hover: Color,
     pub on_button: Color,
@@ -37,44 +39,47 @@ pub fn theme(dark: bool) -> Theme {
     if dark {
         Theme {
             dark,
-            ground: c(0x08090a),
-            panel: c(0x0f1011),
-            raised: c(0x151618),
-            popover: c(0x1c1d20),
-            line: c(0x1f2023),
-            line_strong: c(0x2e3034),
-            hover: c(0x17181a),
-            active: c(0x1e2023),
-            text: c(0xf4f5f6),
-            text_2: c(0xb0b4bb),
-            text_3: c(0x8b909a),
+            ground: c(0x0a0a0a),
+            panel: c(0x121212),
+            raised: c(0x242422),
+            popover: c(0x2a2a28),
+            line: c(0x2a2a28),
+            line_strong: c(0x3d3d3a),
+            hover: c(0x1b1b1a),
+            active: c(0x272725),
+            text: c(0xf2f2ef),
+            text_2: c(0xb9b9b3),
+            text_3: c(0x9c9c95),
             red: c(0xf2655c),
             red_soft: c(0xf2655c).alpha(0.13),
             green: c(0x58b884),
-            button: c(0xe9eaec),
+            seam: c(0xffb020),
+            button: c(0xf2f2ef),
             button_hover: Color::WHITE,
-            on_button: c(0x0f1011),
+            on_button: c(0x121212),
             ring: c(0x5aa7ff),
         }
     } else {
         Theme {
             dark,
-            ground: c(0xf3f3f4),
+            ground: c(0xf2f2ef),
             panel: c(0xffffff),
-            raised: c(0xfafafb),
+            raised: c(0xe8e8e4),
             popover: c(0xffffff),
-            line: c(0xe7e8ea),
-            line_strong: c(0xd3d5d9),
-            hover: c(0xf5f5f6),
-            active: c(0xececee),
-            text: c(0x17181a),
-            text_2: c(0x4a4e56),
-            text_3: c(0x61656d),
-            red: c(0xc43129),
-            red_soft: c(0xc43129).alpha(0.09),
+            line: c(0xdcdcd7),
+            line_strong: c(0xc8c8c2),
+            hover: c(0xf5f5f2),
+            active: c(0xebebe7),
+            text: c(0x171817),
+            text_2: c(0x474845),
+            text_3: c(0x5c5d58),
+            // Darker than on black, so they can be read.
+            red: c(0xb92c25),
+            red_soft: c(0xb92c25).alpha(0.09),
             green: c(0x1b7646),
-            button: c(0x1b1c1f),
-            button_hover: c(0x33353a),
+            seam: c(0xffb020),
+            button: c(0x171817),
+            button_hover: c(0x33342f),
             on_button: Color::WHITE,
             ring: c(0x0060df),
         }
@@ -101,3 +106,5 @@ pub const SMALL: TextStyle = TextStyle::new(12.0, 400.0).lh(16.0).features(NUM);
 pub const SMALL_MEDIUM: TextStyle = TextStyle::new(12.0, 500.0).lh(16.0).features(NUM);
 pub const NUMBER: TextStyle = TextStyle::new(13.0, 500.0).lh(19.0).features(NUM);
 pub const MONO: TextStyle = TextStyle::new(11.5, 400.0).lh(16.0).mono();
+/// Repositories and numbers of pull requests, next to words of [`BODY`].
+pub const MONO_BODY: TextStyle = TextStyle::new(12.5, 400.0).lh(19.0).mono();

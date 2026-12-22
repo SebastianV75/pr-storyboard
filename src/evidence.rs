@@ -407,7 +407,7 @@ fn compare(s: &App, t: &Theme, c: Capture, room: f32) -> El {
         .size(30.0, 30.0)
         .radius(15.0)
         .center()
-        .fill(Color::WHITE)
+        .fill(t.seam)
         .shadow(2.0, 8.0, Color::BLACK.alpha(0.28))
         // The frame clips its own ring, and this is the part the arrows move. It is on the page, so
         // it keeps the light theme's blue.
@@ -451,7 +451,7 @@ fn compare(s: &App, t: &Theme, c: Capture, room: f32) -> El {
                 s.split = to;
             }
         })
-        .child(rider(el().key("seam").absolute(from + x - 1.0, 0.0).size(2.0, vh).fill(Color::srgb(0x23282d).alpha(if closed { 0.0 } else { 1.0 }))))
+        .child(rider(el().key("seam").absolute(from + x - 1.0, 0.0).size(2.0, vh).fill(t.seam.alpha(if closed { 0.0 } else { 1.0 }))))
         .child(rider(grip));
     // The names ride along with the divider, so each stays on its own side of it.
     let low = vh.min(640.0) - 34.0;

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Builds the release download for the system it runs on, in dist/, with its checksum:
 #
-#   Linux   twoup-<version>-linux-x86_64.tar.gz   (binary, icon and install.sh)
+#   Linux   twoup-<version>-linux-x86_64.tar.gz   (binary, icon, install.sh and licenses)
 #   macOS   twoup-<version>-macos-universal.dmg   (app for Apple silicon and Intel)
 #
-# GitHub Actions runs this same script. Usage: scripts/package.sh
+# GitHub Actions runs this same script. It needs python3 for the licenses. Usage: scripts/package.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -23,7 +23,8 @@ Linux)
     name="$bin-$version-linux-$(uname -m)"
     cargo build --release --locked
     mkdir "$stage/$name"
-    cp "target/release/$bin" scripts/install.sh assets/icon/twoup.svg "$stage/$name/"
+    cp "target/release/$bin" scripts/install.sh assets/icon/twoup.svg LICENSE "$stage/$name/"
+    scripts/licenses.py "$stage/$name/licenses" "$(uname -m)-unknown-linux-gnu"
     "$stage/$name/$bin" help > /dev/null
     file="$name.tar.gz"
     tar -C "$stage" -czf "dist/$file" "$name"
@@ -49,6 +50,8 @@ Darwin)
     done
     iconutil -c icns "$iconset" -o "$contents/Resources/$bin.icns"
     lipo -create "${slices[@]}" -output "$contents/MacOS/$bin"
+    cp LICENSE "$contents/Resources/"
+    scripts/licenses.py "$contents/Resources/licenses" "${targets[@]}"
     cat > "$contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

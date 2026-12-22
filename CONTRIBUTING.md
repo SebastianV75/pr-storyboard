@@ -33,7 +33,8 @@ cargo run -- --list-scenes
 | File | What it holds |
 | --- | --- |
 | `src/main.rs` | State, keyboard and the scenes used for screenshots |
-| `src/view.rs` | Window layout: sidebar, list and the open PR |
+| `src/view.rs` | Window layout: list, repositories and the open PR |
+| `src/flow.rs` | What each PR asks of a person: its group, the facts said about it, its next step and what changed since the last look |
 | `src/evidence.rs` | Before/after panels and their pins |
 | `src/capture.rs` | Captures from agents, and drawn stand-ins for the samples |
 | `src/data.rs` | What a PR holds, and the samples |
@@ -58,13 +59,13 @@ The logo is two frames: before in outline, after raised and solid. It is always 
 
 ## Release
 
-For maintainers. Raise `version` in `Cargo.toml` and `Cargo.lock` on `main`, then run:
+For maintainers. Raise `version` in `Cargo.toml` and `Cargo.lock` and add a `## <version>` section to `CHANGELOG.md` on `main`. That section becomes the release notes. Then run:
 
 ```sh
 gh workflow run release.yml --ref main
 ```
 
-It publishes right away, with no draft step, using the files CI built from that commit. `scripts/package.sh` builds the download for the system you are on.
+It publishes right away, with no draft step, using the files CI built from that commit. `scripts/package.sh` builds the download for the system you are on, with the license texts that `scripts/licenses.py` collects. That script stops on a license nobody has checked yet.
 
 GitHub Actions tests every pull request on Linux and macOS, and on `main` it also builds both downloads (`.github/workflows/ci.yml`). Changes that only touch documentation skip it.
 
