@@ -1,0 +1,39 @@
+---
+interface Props {
+  code: string;
+  label: string;
+}
+const { code, label } = Astro.props;
+// A browser may break a line after any hyphen. These parts stay whole: --repo, --pr 482.
+const parts = code.split(/(--[\w-]+(?: \d+)?)/);
+---
+
+<div class="flex min-w-0 items-start self-start rounded-block bg-raised">
+  {/* Long lines wrap, so a phone shows the whole command. Copying keeps it as it was written. */}
+  <pre class="min-w-0 flex-1 p-4 type-code wrap-break-word whitespace-pre-wrap"><code>{parts.map((part) => (part.startsWith("--") ? <span class="whitespace-nowrap">{part}</span> : part))}</code></pre>
+  <button
+    type="button"
+    data-copy={code}
+    class="my-2 mr-2 h-8 shrink-0 min-w-16 cursor-pointer rounded-control px-2.5 type-action text-soft hover:text-foreground"
+    aria-label={`Copy: ${label}`}
+    hidden>Copy</button
+  >
+  <span class="sr-only" role="status"></span>
+</div>
+
+<script>
+  for (const b of document.querySelectorAll<HTMLButtonElement>("[data-copy]")) {
+    if (!navigator.clipboard) break;
+    const said = b.nextElementSibling!;
+    b.hidden = false;
+    b.addEventListener("click", async () => {
+      const ok = await navigator.clipboard.writeText(b.dataset.copy!).then(() => true, () => false);
+      b.textContent = ok ? "Copied" : "Failed";
+      said.textContent = ok ? "Copied" : "Could not copy";
+      setTimeout(() => {
+        b.textContent = "Copy";
+        said.textContent = "";
+      }, 1600);
+    });
+  }
+</script>
