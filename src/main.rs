@@ -15,7 +15,7 @@ mod view;
 use data::{Capture, Evidence, PRS, Pr, Spot, Status};
 use inbox::{Story, Verdict};
 use rune::tok::motion;
-use rune::{App as RuneApp, AppSpec, Image, ImageCache, Key, KeyEvent, TextEdit, Tx, Waker};
+use rune::{App as RuneApp, AppSpec, Image, ImageCache, ImageLimits, Key, KeyEvent, SurfaceFit, TextEdit, Tx, Waker};
 use rune_kit::Kit;
 use rune_kit::diff::{Annotation, DiffMode, DiffState, FileDiff, LineRef, Side};
 use std::cell::{Cell, RefCell};
@@ -80,6 +80,8 @@ pub struct App {
     pub sidebar: Option<bool>,
     /// Whether the last frame drew the sidebar, so a toggle always changes what is on screen.
     pub sidebar_shown: Cell<bool>,
+    /// Last observed window scale factor, used to decode captures at display resolution.
+    pub scale: Cell<f32>,
     pub list_cache: RefCell<ListCache>,
     pub kits: [Kit; 2],
 }
@@ -99,7 +101,7 @@ impl App {
             stories: Vec::new(),
             root: inbox::root(),
             arrivals: None,
-            images: ImageCache::new(Arc::new(|| {})),
+            images: ImageCache::new(Arc::new(|| {})).with_default_limits(ImageLimits::default().with_gpu_only(true)),
             shots: [None, None],
             problem: None,
             status,
@@ -121,6 +123,7 @@ impl App {
             dark: None,
             sidebar: None,
             sidebar_shown: Cell::new(true),
+            scale: Cell::new(2.0),
             list_cache: RefCell::new(ListCache::default()),
             kits: [theme::kit(false), theme::kit(true)],
         };
@@ -305,11 +308,15 @@ impl App {
     }
 
     fn load_shots(&mut self) {
+        // Drop the previous PR's handles first so their buffers are free before decoding the next.
+        self.shots = [None, None];
         let shots = self.pr().evidence.iter().find_map(|e| match e {
             Evidence::Interface(Capture::Shots(s)) => Some(*s),
             _ => None,
         });
-        let load = |(path, size): &(PathBuf, [u32; 2])| self.images.file(path, size[0].max(size[1]) as f32, 1.0);
+        let scale = self.scale.get().clamp(1.0, 4.0);
+        // Captures never render wider than 1040 pt or taller than 640 pt (`evidence::compare`).
+        let load = |(path, _): &(PathBuf, [u32; 2])| self.images.file_resized(path, [1040.0, 640.0], scale, SurfaceFit::Fit);
         self.shots = shots.map_or([None, None], |s| [s.before.as_ref().map(load), Some(load(&s.after))]);
     }
 
@@ -553,7 +560,7 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// Opens on what agents already sent, then listens for more.
 fn setup(s: &mut App, wake: Waker) {
-    s.images = ImageCache::new(wake.clone());
+    s.images = ImageCache::new(wake.clone()).with_default_limits(ImageLimits::default().with_gpu_only(true));
     let fresh = s.stories.is_empty();
     s.receive(inbox::load_all(&s.root));
     if fresh

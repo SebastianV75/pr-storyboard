@@ -18,6 +18,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let t = theme(dark);
     let k = &s.kits[dark as usize];
     let (w, _) = cx.window_size();
+    s.scale.set(cx.env().scale);
     let side = s.sidebar.unwrap_or(w >= 1200.0);
     s.sidebar_shown.set(side);
     let detail_w = w - if side { SIDEBAR } else { 8.0 } - 8.0 - LIST;
