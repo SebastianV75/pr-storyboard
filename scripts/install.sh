@@ -30,7 +30,7 @@ cat > "$desktop" <<DESKTOP
 Type=Application
 Name=PR Storyboard
 Comment=Review pull requests written by agents
-Exec="$bin_dir/pr-storyboard"
+Exec="${bin_dir//%/%%}/pr-storyboard"
 Terminal=false
 Categories=Development;
 DESKTOP
