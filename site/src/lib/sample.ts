@@ -67,7 +67,7 @@ export const added = (revision: Revision) =>
   `Added ${pr.repo} #${pr.id}, revision ${revision}. ${parts[revision].length} parts changed.`;
 
 /** The diff of revision 1, from the sample in src/data.rs, with little context. */
-export const diff: readonly (readonly ["file" | "same" | "added" | "removed", string])[] = [
+export const diff: readonly (readonly ["file" | "gap" | "same" | "added" | "removed", string])[] = [
   ["file", "api/invoices/export.ts"],
   ["added", "import { toCsv } from '../csv'"],
   ["same", ""],
@@ -85,6 +85,7 @@ export const diff: readonly (readonly ["file" | "same" | "added" | "removed", st
   ["file", "invoices/Toolbar.tsx"],
   ["removed", "export function Toolbar({ filters }: Props) {"],
   ["added", "export function Toolbar({ filters, can }: Props) {"],
+  ["gap", "  …"],
   ["added", "      {can('billing') && ("],
   ["added", "        <>"],
   ["added", "          <ExportCsv />"],

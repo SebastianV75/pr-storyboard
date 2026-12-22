@@ -16,12 +16,12 @@ export function Diff({ className }: { className?: string }) {
             key={i}
             className={cn(
               "block px-page",
-              kind === "file" && "text-diff-soft",
+              (kind === "file" || kind === "gap") && "text-diff-soft",
               kind === "added" && "bg-diff-added",
               kind === "removed" && "bg-diff-removed",
             )}
           >
-            {kind === "file" ? text : `${sign[kind]} ${text}`}
+            {kind === "file" || kind === "gap" ? text : `${sign[kind]} ${text}`}
           </span>
         ))}
       </code>
