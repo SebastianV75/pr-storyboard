@@ -104,6 +104,8 @@ const NUM: &str = "\"tnum\" 1, \"cv11\" 1";
 const SANS: &str = "\"cv11\" 1";
 pub const TITLE: TextStyle = TextStyle::new(22.0, 600.0).lh(28.0).tracking(-0.35).features(SANS);
 pub const LEAD: TextStyle = TextStyle::new(14.5, 400.0).lh(22.0).tracking(-0.08).features(SANS);
+/// What a panel over the window is about.
+pub const HEAD: TextStyle = TextStyle::new(14.5, 600.0).lh(22.0).tracking(-0.08).features(SANS);
 pub const BODY: TextStyle = TextStyle::new(13.0, 400.0).lh(19.0).features(SANS);
 pub const MEDIUM: TextStyle = TextStyle::new(13.0, 500.0).lh(19.0).features(SANS);
 pub const SMALL: TextStyle = TextStyle::new(12.0, 400.0).lh(16.0).features(NUM);

@@ -280,8 +280,8 @@ fn decide_again(s: &mut App, tx: &mut Tx) {
 /// Closes the notice that is up. Undo stays on `z`.
 fn dismiss(s: &mut App, tx: &mut Tx) {
     leave_toast(s, tx);
-    if s.problem.take().is_none() && s.news.take().is_none() {
-        s.notice = false;
+    if s.problem.take().is_none() && s.news.take().is_none() && !std::mem::take(&mut s.notice) {
+        s.updates.said = None;
     }
 }
 
@@ -400,7 +400,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     if let Some(m) = s.menu {
         body = body.child(repos_menu(s, &t, m));
     }
-    body.children(crate::keys::panel(s, &t))
+    body.children(crate::keys::panel(s, &t)).children(crate::update_view::panel(s, &t))
 }
 
 /// Lists and tabs jump to the one whose name starts with what is typed. Here letters are the app's
@@ -490,6 +490,7 @@ fn sidebar(s: &App, t: &Theme, w: f32, h: f32) -> El {
             under(t).child(col().w_full().gap(10.0).px(10.0).pt(10.0).pb(if stuck { 14.0 } else { 10.0 }).child(said).children(ways_out(s, t)))
         }))
         .children((waiting > 0 || s.waiting_open).then(|| waiting_part(s, t, waiting, small, h)))
+        .children(crate::update_view::notice(s, t))
         .child(foot(s, t))
 }
 
@@ -520,7 +521,7 @@ fn foot(s: &App, t: &Theme) -> El {
             s.problem = Some(format!("The theme will not be remembered: {e}"));
         }
     });
-    under(t).child(row().w_full().h(44.0).pl(10.0).pr(2.0).gap(2.0).items_center().child(text(said.unwrap_or_default()).key("source").font(SMALL).color(t.text_3).truncate().min_w(0.0).grow(1.0)).children(hide).child(keys).child(theme))
+    under(t).child(row().w_full().h(44.0).pl(10.0).pr(2.0).gap(2.0).items_center().child(text(said.unwrap_or_default()).key("source").font(SMALL).color(t.text_3).truncate().min_w(0.0).grow(1.0)).children(hide).child(keys).child(crate::update_view::button_for(t)).child(theme))
 }
 
 /// Rows `from..from + count` of the list, drawn only where they are seen.
@@ -979,8 +980,8 @@ fn detail(s: &App, t: &Theme, k: &Kit, w: f32, inner: f32) -> El {
 }
 
 fn toast(s: &App, t: &Theme, room: f32) -> Option<El> {
-    let said = s.problem.as_ref().or(s.news.as_ref()).or(s.undo.as_ref().filter(|_| s.notice).map(|u| &u.said))?;
-    let undo = (s.problem.is_none() && s.news.is_none()).then(|| button(t, "undo", "Undo", Some("Z"), false).on_press(undo));
+    let said = s.problem.as_ref().or(s.news.as_ref()).or(s.undo.as_ref().filter(|_| s.notice).map(|u| &u.said)).or(s.updates.said.as_ref())?;
+    let undo = (s.problem.is_none() && s.news.is_none() && s.notice && s.undo.is_some()).then(|| button(t, "undo", "Undo", Some("Z"), false).on_press(undo));
     Some(
         row().key("toast").role("status").live_region(LiveRegion::Polite).on_hover_change(|s: &mut App, over, _| s.held = over).transition(Transition::offset(0.0, 12.0).combined(Transition::opacity())).transition_motion(motion::SETTLE, motion::SNAP_EXIT).child(
             row()

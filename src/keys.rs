@@ -11,7 +11,7 @@ pub const KEYS: [(&str, &[(&[&str], &str)]); 4] = [
     ("Look", &[(&["j", "k"], "Next or previous pull request"), (&["n"], "Next finding or change"), (&["1", "9"], "Open or close a kind of evidence"), (&["o"], "Open it on GitHub")]),
     ("Compare", &[(&["b"], "Flip before and after"), (&["s"], "Slider or side by side"), (&["+", "-", "0"], "Zoom in, out or fit"), (&["Shift", "arrows"], "Move a zoomed capture")]),
     ("Decide", &[(&["m"], "Merge yours"), (&["a"], "Approve somebody else's"), (&["r"], "Request changes"), (&[SEND, "Enter"], "Send the request"), (&["h"], "Postpone until tomorrow"), (&["z"], "Undo")]),
-    ("Window", &[(&["w"], "Show what is waiting"), (&["["], "Show or hide the sidebar"), (&["?"], "These shortcuts")]),
+    ("Window", &[(&["w"], "Show what is waiting"), (&["["], "Show or hide the sidebar"), (&["u"], "Check for updates"), (&["?"], "These shortcuts")]),
 ];
 
 const SEND: &str = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl" };

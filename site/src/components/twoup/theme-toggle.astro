@@ -1,0 +1,17 @@
+---
+interface Props {
+  class?: string;
+}
+---
+
+<button type="button" data-theme class:list={["press grid size-11 cursor-pointer place-items-center rounded-control text-soft hover:text-foreground", Astro.props.class]} aria-label="Switch between light and dark" hidden>
+  <svg viewBox="0 0 16 16" class="size-4" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.5"></circle><path d="M8 1.75a6.25 6.25 0 0 1 0 12.5z" fill="currentColor"></path></svg>
+</button>
+
+<script>
+  // `flipTheme` comes from layouts/page.astro.
+  for (const flip of document.querySelectorAll<HTMLButtonElement>("[data-theme]")) {
+    flip.hidden = false;
+    flip.addEventListener("click", () => (window as unknown as { flipTheme(): void }).flipTheme());
+  }
+</script>
