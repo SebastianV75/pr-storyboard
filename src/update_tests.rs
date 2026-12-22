@@ -644,6 +644,43 @@ fn what_was_being_written_is_there_after_the_restart() {
 }
 
 #[test]
+fn a_window_keeps_what_another_was_writing() {
+    let w = World::new("drafts-two");
+    let mut one = w.window();
+    let kept = serde_json::json!({ "of/another#1": [[true], "Theirs"] });
+    fs::write(w.dir.join("inbox/drafts.json"), kept.to_string()).unwrap();
+    press(&mut one, Key::Text("r".into()));
+    one.update(|s, _| s.note = rune::TextEdit::new("Mine"));
+    one.update(|s, _| {
+        s.put_away();
+        s.keep_drafts().unwrap();
+    });
+    let there = || fs::read_to_string(w.dir.join("inbox/drafts.json")).unwrap();
+    assert!(there().contains("Theirs") && there().contains("Mine"));
+    // Opening its own takes only that one.
+    let mut again = w.window();
+    press(&mut again, Key::Text("r".into()));
+    assert_eq!(again.state.note.text.to_string(), "Mine");
+    assert!(there().contains("Theirs") && !there().contains("Mine"));
+}
+
+#[test]
+fn a_choice_that_could_not_be_kept_counts_while_it_is_open() {
+    let w = World::new("unsaved");
+    w.publish("0.1.0");
+    let mut rt = w.window();
+    press(&mut rt, Key::Text("u".into()));
+    wait(&mut rt);
+    let place = rt.state.updates.dir.replace("/dev/null/no".into());
+    click(&mut rt, "update-auto");
+    assert!(rt.state.problem.is_some());
+    rt.state.updates.dir = place;
+    press(&mut rt, Key::Text("u".into()));
+    wait(&mut rt);
+    assert!(!rt.state.updates.auto);
+}
+
+#[test]
 fn the_new_version_says_it_was_updated_once() {
     let w = World::new("said");
     let this = Version::this();

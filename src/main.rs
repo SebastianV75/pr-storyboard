@@ -981,20 +981,30 @@ impl App {
     /// Writes down the requests left unfinished, for the version that opens next.
     fn keep_drafts(&mut self) -> std::io::Result<()> {
         let mine = self.drafts.iter().filter(|(at, _)| self.status[**at] != Status::Agent).map(|(at, d)| (self.prs[*at].key(), d.clone()));
+        // Another window may have left its own there since.
+        self.left.extend(self.drafts_there());
         self.left.extend(mine);
         if self.left.is_empty() { Ok(()) } else { inbox::keep(&self.root, "drafts.json", &self.left) }
     }
 
     /// Takes them back. Each stays written down until it is opened.
     fn take_drafts(&mut self) {
-        self.left = inbox::read(&self.root.join("drafts.json")).unwrap_or_default();
+        self.left = self.drafts_there();
+    }
+
+    fn drafts_there(&self) -> HashMap<String, (Vec<bool>, String)> {
+        inbox::read(&self.root.join("drafts.json")).unwrap_or_default()
     }
 
     /// The one for the open PR, which from here on is in the composer.
     fn take_draft(&mut self) -> Option<(Vec<bool>, String)> {
-        let left = self.left.remove(&self.pr().key())?;
+        let key = self.pr().key();
+        let left = self.left.remove(&key)?;
+        // Those of another window stay.
+        let mut rest = self.drafts_there();
+        rest.remove(&key);
         // If it can't be changed, it only offers the same words again another day.
-        let _ = if self.left.is_empty() { std::fs::remove_file(self.root.join("drafts.json")) } else { inbox::keep(&self.root, "drafts.json", &self.left) };
+        let _ = if rest.is_empty() { std::fs::remove_file(self.root.join("drafts.json")) } else { inbox::keep(&self.root, "drafts.json", &rest) };
         Some(left)
     }
 

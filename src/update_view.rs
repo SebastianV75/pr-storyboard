@@ -70,6 +70,8 @@ pub struct Updates {
     pub said: Option<String>,
     /// Where new versions come from, and what they replace. Unset in pictures and in most tests.
     pub from: Option<(Source, Place)>,
+    /// The last choice made here could not be written down, so what is there is older.
+    unsaved: bool,
     /// Where the choices are kept.
     dir: Option<PathBuf>,
     looked: u64,
@@ -93,6 +95,7 @@ impl Default for Updates {
             this: Version::this(),
             said: None,
             from: None,
+            unsaved: false,
             dir: None,
             looked: 0,
             due: 0,
@@ -114,6 +117,9 @@ impl Updates {
 
     /// Another window may have turned it on or off since. Only pressing it here changes it.
     fn choice(&mut self) {
+        if self.unsaved {
+            return;
+        }
         if let Some(k) = self.dir.as_ref().and_then(|d| inbox::read::<Kept>(&d.join("updates.json"))) {
             self.auto = k.auto;
         }
@@ -435,7 +441,9 @@ fn toggle_auto(s: &mut App) {
     let u = &mut s.updates;
     u.auto = !u.auto;
     u.due = (u.looked + DAY).max(inbox::now() + SOON);
-    if let Err(e) = u.keep() {
+    let kept = u.keep();
+    u.unsaved = kept.is_err();
+    if let Err(e) = kept {
         u.open = false;
         s.problem = Some(format!("This choice will not be remembered: {e}"));
     }

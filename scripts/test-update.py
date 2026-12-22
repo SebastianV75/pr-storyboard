@@ -190,6 +190,8 @@ def main():
         assert process.poll() is None, "it restarted without being asked"
         assert sorted(p.name for p in app.parent.iterdir()) == ["twoup"], "something was left next to the app"
         kept = {f: f.read_bytes() for f in inbox.rglob("*") if f.name in ("story.json", "decision.json")}
+        # A press right after it finishes is taken for one that was meant for "Cancel".
+        time.sleep(1)
         try:
             w.tap("update-go")
         except SystemExit:
