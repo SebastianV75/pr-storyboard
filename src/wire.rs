@@ -108,7 +108,8 @@ pub enum Up {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Order {
     /// For the agent, in the folder of a pull request. Nothing takes the last one back.
-    Answer { repo: String, pr: u32, decision: Option<Decision> },
+    /// Counts only for the `revision` that was looked at.
+    Answer { repo: String, pr: u32, revision: u32, decision: Option<Decision> },
     /// For GitHub. Its ten seconds are over.
     Send(Box<Job>),
 }
@@ -184,8 +185,8 @@ pub enum Frame<T> {
     Said(T),
     #[cfg_attr(not(test), expect(dead_code, reason = "only a window reads captures, and none does yet"))]
     Piece(Vec<u8>),
-    /// Something a newer side says that this one doesn't know. It can be ignored.
-    Unknown,
+    /// Something a newer side says that this one doesn't know.
+    Unknown(Vec<u8>),
 }
 
 const JSON: u8 = b'j';
@@ -225,8 +226,8 @@ pub fn read<T: DeserializeOwned>(from: &mut impl Read, most: usize) -> io::Resul
     }
     match head[4] {
         BYTES => Ok(Frame::Piece(v)),
-        JSON => Ok(serde_json::from_slice(&v).map_or(Frame::Unknown, Frame::Said)),
-        _ => Ok(Frame::Unknown),
+        JSON => Ok(serde_json::from_slice(&v).map_or_else(|_| Frame::Unknown(v), Frame::Said)),
+        _ => Ok(Frame::Unknown(v)),
     }
 }
 
@@ -273,7 +274,7 @@ mod tests {
 
     #[test]
     fn a_frame_that_is_too_long_or_cut_short_is_an_error() {
-        let get = |v: &[u8]| read::<Up>(&mut &*v, UP).map(|f| matches!(f, Frame::Unknown)).map_err(|e| e.kind());
+        let get = |v: &[u8]| read::<Up>(&mut &*v, UP).map(|f| matches!(f, Frame::Unknown(_))).map_err(|e| e.kind());
         assert_eq!(get(&[0xff, 0xff, 0xff, 0xff, JSON]), Err(ErrorKind::InvalidData));
         assert_eq!(get(&frame(BYTES, &vec![0; PIECE + 1])), Err(ErrorKind::InvalidData));
         assert_eq!(get(&frame(JSON, b"\"Ping\"")[..8]), Err(ErrorKind::UnexpectedEof));

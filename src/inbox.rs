@@ -7,6 +7,8 @@ use crate::flow::Seen;
 use crate::wire::Inbox;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::fs::File;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -149,12 +151,30 @@ thread_local! {
 }
 
 pub fn keep<T: Serialize>(dir: &Path, name: &str, v: &T) -> io::Result<()> {
+    put(dir, name, v, false)
+}
+
+/// The same, for what has to be there after a power cut too.
+pub fn keep_firmly<T: Serialize>(dir: &Path, name: &str, v: &T) -> io::Result<()> {
+    put(dir, name, v, true)?;
+    File::open(dir)?.sync_all()
+}
+
+fn put<T: Serialize>(dir: &Path, name: &str, v: &T, firmly: bool) -> io::Result<()> {
     // Two threads may be writing the same file.
     static TURN: AtomicU64 = AtomicU64::new(0);
     let tmp = dir.join(format!(".{name}.{}.{}", std::process::id(), TURN.fetch_add(1, Ordering::Relaxed)));
-    fs::write(&tmp, serde_json::to_vec_pretty(v)?)?;
+    let v = serde_json::to_vec_pretty(v)?;
+    let done = File::create(&tmp).and_then(|mut f| {
+        f.write_all(&v)?;
+        if firmly { f.sync_all() } else { Ok(()) }
+    });
     // Readers see the old file or the new one, never half of it.
-    fs::rename(tmp, dir.join(name))
+    let done = done.and_then(|()| fs::rename(&tmp, dir.join(name)));
+    if done.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    done
 }
 
 pub fn read<T: for<'a> Deserialize<'a>>(path: &Path) -> Option<T> {
@@ -203,6 +223,11 @@ impl Story {
 
     pub fn load(root: &Path, repo: &str, pr: u32) -> Option<Story> {
         read(&folder(root, repo, pr).join("story.json"))
+    }
+
+    /// A number too large to be one can't be told to a window, and would take the other stories with it.
+    fn finite(&self) -> bool {
+        self.metrics.iter().flat_map(|m| [m.before, m.after]).chain(self.regions.iter().flat_map(|r| r.rect)).all(f32::is_finite)
     }
 
     pub fn decision(&self, root: &Path) -> Option<Decision> {
@@ -320,7 +345,7 @@ fn stamps(root: &Path, files: &[&str], buf: &mut PathBuf) -> (u64, u64, usize) {
 
 /// Every story with its answer, and the answers about pull requests nobody sent evidence for.
 pub fn everything(root: &Path) -> Inbox {
-    let stories: Vec<_> = load_all(root).into_iter().map(|s| (s.decision(root), s)).map(|(d, s)| (s, d)).collect();
+    let stories: Vec<_> = load_all(root).into_iter().filter(Story::finite).map(|s| (s.decision(root), s)).map(|(d, s)| (s, d)).collect();
     let mut asked: Vec<(u32, Decision)> = Vec::new();
     for e in fs::read_dir(root).into_iter().flatten().flatten() {
         let name = e.file_name();

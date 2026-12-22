@@ -15,13 +15,16 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Sender, channel};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 /// How long the service stays after its last window left.
 const IDLE: Duration = Duration::from_secs(30);
+/// More decisions than anybody takes while the first one is being sent.
+const QUEUE: usize = 32;
 /// How long the first line may take.
 const FIRST: Duration = Duration::from_secs(10);
 /// How long a window may take to read the last things it is told.
@@ -101,6 +104,38 @@ struct Waiting {
     /// It ends once what was said to it is written.
     last: bool,
     over: bool,
+}
+
+/// The pull request a window asked for last. The ones before it aren't on screen anymore.
+#[derive(Default)]
+struct Wanted {
+    /// Whether there will be no more, and the last one.
+    last: Mutex<(bool, Option<Pull>)>,
+    bell: Condvar,
+}
+
+impl Wanted {
+    fn put(&self, p: Option<Pull>) {
+        let mut l = lock(&self.last);
+        *l = (p.is_none(), p);
+        self.bell.notify_one();
+    }
+
+    fn next(&self, wait: Duration) -> Result<Pull, RecvTimeoutError> {
+        let (mut l, _) = self.bell.wait_timeout_while(lock(&self.last), wait, |l| !l.0 && l.1.is_none()).unwrap_or_else(PoisonError::into_inner);
+        if l.0 { Err(RecvTimeoutError::Disconnected) } else { l.1.take().ok_or(RecvTimeoutError::Timeout) }
+    }
+}
+
+/// Reads until a moment, however slowly it comes.
+struct Until<'a>(&'a UnixStream, Instant);
+
+impl Read for Until<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = self.1.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()).ok_or(ErrorKind::TimedOut)?;
+        self.0.set_read_timeout(Some(left))?;
+        self.0.read(buf)
+    }
 }
 
 impl Out {
@@ -313,9 +348,8 @@ impl Service {
 
     /// Talks with whoever is at the other end, until one of the two leaves.
     pub fn serve(self: &Arc<Self>, stream: UnixStream) -> io::Result<()> {
-        stream.set_read_timeout(Some(FIRST))?;
         stream.set_write_timeout(Some(Duration::from_secs(60)))?;
-        let hello = Hello::read(&mut &stream)?;
+        let hello = Hello::read(&mut Until(&stream, Instant::now() + FIRST))?;
         (&stream).write_all(Hello::new(&[]).line().as_bytes())?;
         let word = |i: usize| hello.rest.get(i).map(String::as_str);
         // Any version can ask for this.
@@ -335,11 +369,11 @@ impl Service {
                 out.end();
             }
         });
-        let (want, wanted) = channel::<Pull>();
+        let want = Arc::new(Wanted::default());
         if self.hub != Hub::Off {
-            let (find, dir, out) = (self.find.clone(), self.root.join("github"), out.clone());
+            let (find, dir, out, want) = (self.find.clone(), self.root.join("github"), out.clone(), want.clone());
             thread::spawn(move || {
-                github::watch_open(&dir, || find(), &wanted, |p, kept, trouble| {
+                github::watch_open(&dir, || find(), |wait| want.next(wait), |p, kept, trouble| {
                     let v = |kept, trouble| Down::Open { pull: Box::new(p.clone()), kept, trouble };
                     match wire::pack(&v(kept.map(|k| Box::new(k.clone())), trouble), DOWN) {
                         Ok(f) => out.say(&Arc::new(f)),
@@ -351,6 +385,7 @@ impl Service {
         }
         let end = self.listen(&stream, beat, id, turn, &out, &want);
         out.end();
+        want.put(None);
         self.leave(turn);
         let _ = writer.join();
         end
@@ -404,14 +439,16 @@ impl Service {
         self.bell.notify_all();
     }
 
-    fn listen(&self, stream: &UnixStream, beat: bool, id: &str, turn: u64, out: &Out, want: &Sender<Pull>) -> io::Result<()> {
+    fn listen(&self, stream: &UnixStream, beat: bool, id: &str, turn: u64, out: &Out, want: &Wanted) -> io::Result<()> {
         let mut from = io::BufReader::new(stream);
         let mut last = SystemTime::now();
         loop {
             let said = match wire::read(&mut from, UP)? {
                 Frame::Said(v) => v,
                 Frame::Piece(_) => return Err(ErrorKind::InvalidData.into()),
-                Frame::Unknown => continue,
+                // Whoever decided it would wait for an answer that never comes. This way it asks.
+                Frame::Unknown(v) if v.starts_with(b"{\"Do\"") => return Err(ErrorKind::InvalidData.into()),
+                Frame::Unknown(_) => continue,
             };
             // The read doesn't notice that this computer slept, and what it gets then is from before.
             let now = SystemTime::now();
@@ -421,7 +458,7 @@ impl Service {
             last = now;
             match said {
                 Up::Ping => out.tell(&Down::Pong),
-                Up::Want(p) => _ = want.send(*p),
+                Up::Want(p) => want.put(Some(*p)),
                 Up::Look(look) => {
                     let mut st = lock(&self.state);
                     let was = most(&st);
@@ -450,6 +487,10 @@ impl Service {
 
     fn mark(&self, turn: u64, key: String, seen: crate::flow::Seen) {
         let _turn = lock(&self.seen);
+        // From a connection that another one took the place of, which may have said something later.
+        if !lock(&self.state).windows.iter().any(|w| w.turn == turn) {
+            return;
+        }
         let mut all = HashMap::from([(key.clone(), seen.clone())]);
         // Without it, everything looks as new again the next time. There is nothing to do about it.
         let _ = inbox::keep_seen(&self.root, &key, &mut all);
@@ -480,25 +521,30 @@ impl Service {
             Order::Send(job) => (job.repo().to_owned(), job.number(), Some(job.act().clone())),
         };
         let told = |fate| Told { id: id.clone(), repo, number, act, fate };
-        if st.closing {
-            let told = told(Fate::Never("Twoup was being updated. Try again".into()));
-            let _ = journal.add(window, told.clone());
+        let no = match () {
+            _ if st.closing => Some("Twoup was being updated. Try again"),
+            _ if st.sending >= QUEUE => Some("There are too many waiting to be sent. Try again"),
+            _ => None,
+        };
+        if let Some(why) = no {
+            let told = told(Fate::Never(why.into()));
+            let _ = journal.add(window, vec![told.clone()]);
             out.tell(&Down::Fate(told));
             return Ok(());
         }
         match order {
-            Order::Answer { repo, pr, decision } => {
-                let done = inbox::answer(&inbox::folder(&self.root, &repo, pr), decision.as_ref()).map_err(|e| e.to_string());
-                let told = told(Fate::Kept(done));
-                let _ = journal.add(window, told.clone());
+            Order::Answer { repo, pr, revision, decision } => {
+                let told = told(Fate::Kept(self.answer(&repo, pr, revision, decision.as_ref())));
+                let _ = journal.add(window, vec![told.clone()]);
                 drop((journal, st));
                 self.refresh();
                 out.tell(&Down::Fate(told));
             }
             Order::Send(job) => {
                 let told = told(Fate::Sending);
-                if let Err(e) = journal.add(window, told.clone()) {
-                    out.tell(&Down::Fate(Told { fate: Fate::Never(format!("It could not be written down first: {e}")), ..told }));
+                if journal.add(window, vec![told.clone()]).is_err() {
+                    // It now says that this one was never sent, and why.
+                    out.tell(&Down::Fate(journal.of(&id).cloned().unwrap_or(told)));
                     return Ok(());
                 }
                 st.sending += 1;
@@ -509,6 +555,22 @@ impl Service {
         Ok(())
     }
 
+    /// Writes an answer for the agent, or takes it back. A window that is behind can't replace what was said
+    /// about a newer revision.
+    fn answer(&self, repo: &str, pr: u32, revision: u32, decision: Option<&inbox::Decision>) -> Result<(), String> {
+        let dir = inbox::folder(&self.root, repo, pr);
+        let now = Story::load(&self.root, repo, pr).map_or(0, |s| s.revision);
+        let there = inbox::read::<inbox::Decision>(&dir.join("decision.json")).map(|d| d.revision);
+        let old = match decision {
+            Some(d) => d.revision != revision || revision != now,
+            None => there.is_some_and(|r| r != revision),
+        };
+        if old {
+            return Err("this pull request changed in the meantime. Look at it again".into());
+        }
+        inbox::answer(&dir, decision).map_err(|e| e.to_string())
+    }
+
     /// Says what came of each one. One that never came is written down as such: it can't come later.
     fn ask(&self, window: &str, turn: u64, out: &Out, ids: Vec<String>) {
         let st = lock(&self.state);
@@ -516,12 +578,18 @@ impl Service {
             return;
         }
         let mut journal = lock(&self.journal);
-        for id in ids.into_iter().take(64) {
-            let told = journal.of(&id).cloned().unwrap_or_else(|| {
-                let told = Told { id, repo: String::new(), number: 0, act: None, fate: Fate::Never(String::new()) };
-                let _ = journal.add(window, told.clone());
-                told
-            });
+        let mut new: Vec<Told> = Vec::new();
+        for id in ids.into_iter().filter(|id| id.len() <= 80).take(64) {
+            if let Some(told) = journal.of(&id) {
+                out.tell(&Down::Fate(told.clone()));
+            } else if !new.iter().any(|t| t.id == id) {
+                new.push(Told { id, repo: String::new(), number: 0, act: None, fate: journal.unknown() });
+            }
+        }
+        if !new.is_empty() {
+            let _ = journal.add(window, new.clone());
+        }
+        for told in new {
             out.tell(&Down::Fate(told));
         }
     }
@@ -589,20 +657,31 @@ pub fn run(root: &Path) -> io::Result<()> {
     thread::spawn({
         let service = service.clone();
         move || {
+            let here = Arc::new(AtomicUsize::new(0));
             for stream in listener.incoming() {
                 let Ok(stream) = stream else {
                     // Too many open files, most likely. It passes.
                     thread::sleep(Duration::from_millis(100));
                     continue;
                 };
-                let service = service.clone();
-                thread::spawn(move || service.serve(stream));
+                // Also counts the ones that haven't said yet what they want.
+                if here.load(Ordering::Relaxed) >= 2 * WINDOWS {
+                    continue;
+                }
+                here.fetch_add(1, Ordering::Relaxed);
+                let (service, here) = (service.clone(), here.clone());
+                thread::spawn(move || {
+                    let _ = service.serve(stream);
+                    here.fetch_sub(1, Ordering::Relaxed);
+                });
             }
         }
     });
     // Tests don't have half a minute.
     let idle = std::env::var("TWOUP_IDLE_MS").ok().filter(|_| cfg!(debug_assertions)).and_then(|v| v.parse().ok());
     service.rest(idle.map_or(IDLE, Duration::from_millis));
+    // The lock goes with the process: until then a thread of this one could still write something.
+    std::mem::forget(alone);
     fs::remove_file(&at)
 }
 

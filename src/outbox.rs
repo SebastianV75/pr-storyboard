@@ -9,11 +9,11 @@ use rune::Waker;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::fs::{self, File};
+use std::fs::{self, File, TryLockError};
 use std::path::Path;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How deciding works, for what could reasonably be otherwise. Change it here and nowhere else.
 #[derive(Clone, Copy, Debug)]
@@ -33,6 +33,8 @@ impl Rules {
 pub const WAIT: f64 = 10.0;
 /// Seconds it says that it arrived.
 const SAID: f64 = 6.0;
+/// How long one waits for another that is being sent.
+const TURN: Duration = Duration::from_secs(180);
 /// How many can be on their way at once. Each has its own Undo on screen.
 const MOST: usize = 4;
 /// The most a tick takes off the countdown. If the window stalls, the time it wasn't drawing doesn't count.
@@ -576,16 +578,24 @@ fn plain(job: &Job, why: String) -> Failure {
 }
 
 /// One window at a time, from looking until the answer is written: the next one then sees that it is
-/// done already. The system lets go of it if Twoup ends halfway.
+/// done already. If Twoup ends halfway, the system lets go of it once `gh` has ended too.
 fn lock(root: &Path) -> std::io::Result<File> {
     fs::create_dir_all(root)?;
-    let f = File::options().create(true).truncate(false).write(true).open(root.join("outbox.lock"))?;
-    f.lock()?;
-    Ok(f)
+    let f = File::options().create(true).truncate(false).read(true).write(true).open(root.join("outbox.lock"))?;
+    let start = Instant::now();
+    loop {
+        match f.try_lock() {
+            Ok(()) => return Ok(f),
+            // A `gh` that hangs without anybody to end it can't hold everything up forever.
+            Err(TryLockError::WouldBlock) if start.elapsed() < TURN => thread::sleep(Duration::from_millis(20)),
+            Err(TryLockError::WouldBlock) => return Err(std::io::Error::other("another one is still being sent")),
+            Err(TryLockError::Error(e)) => return Err(e),
+        }
+    }
 }
 
 fn deliver(gh: &Gh, root: &Path, job: &Job, last: &mut Option<Now>) -> Result<String, Failure> {
-    let _lock = lock(root).map_err(|e| not(job, format!("Twoup could not make sure that no other window sends it too: {e}.")))?;
+    let hold = lock(root).map_err(|e| not(job, format!("Twoup could not make sure that no other window sends it too: {e}.")))?;
     let p = &job.pull;
     fn look<'a>(gh: &Gh, job: &Job, last: &'a mut Option<Now>) -> Result<&'a Now, Trouble> {
         Ok(last.insert(gh.now(&job.pull, &job.login)?))
@@ -612,10 +622,10 @@ fn deliver(gh: &Gh, root: &Path, job: &Job, last: &mut Option<Now>) -> Result<St
     }
     let method = last.as_ref().map_or("merge", |n| n.method);
     let sent = match &job.act {
-        Act::Merge => gh.merge(p, method),
-        Act::Approve => gh.review(p, "APPROVE", ""),
+        Act::Merge => gh.merge(p, method, &hold),
+        Act::Approve => gh.review(p, "APPROVE", "", &hold),
         // GitHub doesn't let anyone request changes on their own.
-        Act::Request(_) => gh.review(p, if p.mine { "COMMENT" } else { "REQUEST_CHANGES" }, &body(job)),
+        Act::Request(_) => gh.review(p, if p.mine { "COMMENT" } else { "REQUEST_CHANGES" }, &body(job), &hold),
     };
     match sent {
         Ok(()) => return Ok(written(root, job)),
