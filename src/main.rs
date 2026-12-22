@@ -1575,7 +1575,8 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.keys {
         // It covers what they are about, so none of them may act.
         let done = ev.key == Key::Escape || matches!(&ev.key, Key::Text(k) if k == "?");
-        if done {
+        // Held down it would open and close, over and over.
+        if done && !tx.key_repeat() {
             keys::close(s, tx);
         }
         return done;
@@ -1727,7 +1728,7 @@ fn send_orders(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     }
     let (rows, cards) = (s.list_fingerprint(), s.outbox.orders.len());
     let done = s.take_sent();
-    let (ticked, next) = s.outbox.tick(clock, inbox::now(), s.outbox.held || tx.focus_visible() && tx.focus_within("outbox"));
+    let (ticked, next) = s.outbox.tick(clock, inbox::now(), s.outbox.held || s.keys || tx.focus_visible() && tx.focus_within("outbox"));
     match next {
         Some(due) => tx.wake_at_key(OUTBOX_WAKE, due),
         None => tx.cancel_wake(OUTBOX_WAKE),
@@ -1780,7 +1781,7 @@ fn close_notice(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
         tx.wake_at_key(NOTICE_WAKE, due);
         return false;
     }
-    if s.held || tx.focus_within("toast") {
+    if s.held || s.keys || tx.focus_within("toast") {
         s.notice_due = Some(clock + NOTICE_AGAIN);
         tx.wake_at_key(NOTICE_WAKE, clock + NOTICE_AGAIN);
         return false;

@@ -978,3 +978,17 @@ fn a_refused_second_try_says_nothing_about_the_first() {
     send_all(&mut rt);
     assert!(why(&rt, at).starts_with("Not confirmed") && why(&rt, at).contains("may have arrived"), "{}", why(&rt, at));
 }
+
+#[test]
+fn the_countdown_waits_while_the_shortcuts_cover_it() {
+    let f = Fake::new("under-keys");
+    let mut rt = open(&f, 4);
+    press(&mut rt, "m");
+    assert_eq!(rt.state.outbox.orders.len(), 1);
+    press(&mut rt, "?");
+    wait(&mut rt);
+    assert_eq!((rt.state.outbox.orders[0].stage.clone(), sent(&f).len()), (Stage::Waiting, 0), "undo can't be reached, so its time must not run");
+    press(&mut rt, "?");
+    send_all(&mut rt);
+    assert_eq!(sent(&f).len(), 1);
+}
