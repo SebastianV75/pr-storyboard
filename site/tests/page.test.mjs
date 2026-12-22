@@ -139,7 +139,8 @@ describe("page", { concurrency: 4 }, () => {
           if (width < 900) await buttons.nth(i).tap();
           else await buttons.nth(i).click();
           await page.waitForFunction((t) => navigator.clipboard.readText().then((c) => c === t), text);
-          if (width < 900) assert.ok((await buttons.nth(i).boundingBox()).height >= 44);
+          // Its own height: a button that was just tapped is still a little smaller on screen.
+          if (width < 900) assert.equal(await buttons.nth(i).evaluate((e) => e.offsetHeight), 44);
         }
       });
     });
