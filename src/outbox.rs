@@ -6,7 +6,7 @@ use crate::github::{Ci, Fits, Gh, Now, Pull, Review, State, Trouble};
 use crate::inbox::{self, Decision, Verdict};
 use crate::{App, flow};
 use rune::Waker;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -161,6 +161,12 @@ pub struct Failure {
     pub why: String,
 }
 
+impl Failure {
+    pub fn unsure(&self) -> bool {
+        self.what == UNSURE
+    }
+}
+
 /// Neither done nor not done: it was sent, and nobody could tell what came of it.
 const UNSURE: &str = "Not confirmed";
 
@@ -205,6 +211,7 @@ pub struct Done {
     end: Result<String, Failure>,
     /// The pull request as it was last read, and whether it is still open.
     now: Option<(Pull, State)>,
+    alarm: bool,
 }
 
 /// The window's side of [`watch`].
@@ -219,6 +226,8 @@ pub struct Outbox {
     pub orders: Vec<Order>,
     /// Why the last decision on a pull request came back, until there is another one.
     pub returned: HashMap<usize, Failure>,
+    /// Where a security warning was found right before merging. It may not be among the comments here.
+    alarms: HashSet<usize>,
     pub line: Option<Line>,
     /// The pointer is on one of them: none of them is sent meanwhile.
     pub held: bool,
@@ -231,7 +240,7 @@ pub struct Outbox {
 
 impl Default for Outbox {
     fn default() -> Outbox {
-        Outbox { rules: Rules::NOW, orders: Vec::new(), returned: HashMap::new(), line: None, held: false, paused: false, left: None, next: 0 }
+        Outbox { rules: Rules::NOW, orders: Vec::new(), returned: HashMap::new(), alarms: HashSet::new(), line: None, held: false, paused: false, left: None, next: 0 }
     }
 }
 
@@ -326,7 +335,7 @@ impl App {
         let Some(g) = self.on_github(at) else { return Vec::new() };
         let d = self.github.details.get(&at);
         let mut v = doubts(g);
-        v.extend(d.is_some_and(|d| d.notes.iter().any(|n| n.alarm)).then_some(Doubt::Alarm));
+        v.extend((self.outbox.alarms.contains(&at) || d.is_some_and(|d| d.notes.iter().any(|n| n.alarm))).then_some(Doubt::Alarm));
         let read = d.is_some_and(|d| d.trouble.is_none() && (g.files == 0 || d.head.as_ref() == Some(&g.head_sha)));
         v.extend((!read).then_some(Doubt::Unread));
         v
@@ -382,7 +391,7 @@ impl App {
         self.come_back(o.at);
         let n = o.job.pull.number;
         self.news = Some(match &o.job.before {
-            Some(f) if f.what == UNSURE => format!("Undone. The earlier try for #{n} may have arrived"),
+            Some(f) if f.unsure() => format!("Undone. The earlier try for #{n} may have arrived"),
             _ => format!("Undone. Nothing about #{n} was sent to GitHub"),
         });
         self.outbox.returned.extend(o.job.before.map(|f| (o.at, f)));
@@ -404,6 +413,7 @@ impl App {
             let revision = self.story(o.at).map_or(0, |s| s.revision);
             let why = match self.on_github(o.at) {
                 None => "It's no longer in your GitHub list: it was closed, or it isn't waiting for you anymore.",
+                Some(g) if !g.same(&o.job.pull) => "It's no longer in your GitHub list. Another repository has one with its number.",
                 Some(g) if g.head_sha != o.job.pull.head_sha => PUSHED,
                 Some(_) if revision != o.job.answer.revision => "The agent sent new evidence. Look at it first.",
                 Some(_) if o.job.act == Act::Merge && !o.job.accepted.contains(&Doubt::Alarm) && self.doubts(o.at).contains(&Doubt::Alarm) => "There is a security warning now. Look at it first.",
@@ -421,6 +431,11 @@ impl App {
             let Some(i) = self.outbox.orders.iter().position(|o| o.id() == d.id) else { continue };
             let (at, job) = (self.outbox.orders[i].at, self.outbox.orders[i].job.clone());
             let sent = d.end.is_ok();
+            // An agent that left the owner out may have its evidence with another repository by now.
+            let same = self.on_github(at).is_none_or(|g| g.same(&job.pull));
+            if d.alarm {
+                self.outbox.alarms.insert(at);
+            }
             match d.end {
                 Ok(said) => {
                     self.outbox.left = Some(format!("{said}. It can't be undone here"));
@@ -430,7 +445,9 @@ impl App {
                 Err(f) => {
                     self.outbox.left = None;
                     self.outbox.orders[i].stage = Stage::Failed(f.clone());
-                    self.outbox.returned.insert(at, f);
+                    if same {
+                        self.outbox.returned.insert(at, f);
+                    }
                 }
             }
             // Nobody else knows it sooner than who just asked.
@@ -445,8 +462,9 @@ impl App {
                 }
                 self.outbox.returned.extend(back.filter(|_| open).map(|f| (at, f)));
             }
-            // Unless there are new commits already, which nobody decided about.
-            if sent && !crate::stale(&job.answer, self.on_github(at)) {
+            // Unless there are new commits or new evidence already, which nobody decided about.
+            let revision = self.story(at).map_or(0, |s| s.revision);
+            if sent && same && revision == job.answer.revision && !crate::stale(&job.answer, self.on_github(at)) {
                 // Also when the answer could not be written: it is true on GitHub.
                 self.status[at] = crate::standing(true, Some(&job.answer), self.on_github(at));
                 self.asked[at] = job.answer.requests;
@@ -476,7 +494,8 @@ pub fn watch(root: &Path, gh: impl Fn() -> Option<Gh> + Send + 'static, wake: Wa
                 Some(gh) => deliver(&gh, &root, &job, &mut now),
                 None => Err(not(&job, Trouble::Missing.say() + ".")),
             };
-            if tell.send(Done { id: job.id, end, now: now.map(|n: Now| (n.pull, n.state)) }).is_err() {
+            let alarm = now.as_ref().is_some_and(|n| n.alarm);
+            if tell.send(Done { id: job.id, end, alarm, now: now.map(|n: Now| (n.pull, n.state)) }).is_err() {
                 return;
             }
             wake();
@@ -488,7 +507,7 @@ pub fn watch(root: &Path, gh: impl Fn() -> Option<Gh> + Send + 'static, wake: Wa
 /// It came back before being sent. That says nothing about one that was sent before and got lost.
 fn not(job: &Job, why: String) -> Failure {
     match &job.before {
-        Some(f) if f.what == UNSURE => Failure { what: UNSURE, why: format!("{why} An earlier try may have arrived.") },
+        Some(f) if f.unsure() => Failure { what: UNSURE, why: format!("{why} An earlier try may have arrived.") },
         _ => plain(job, why),
     }
 }
@@ -590,11 +609,15 @@ fn refusal(job: &Job, now: &Now) -> Option<String> {
     if is.head_sha != was.head_sha {
         return Some(PUSHED.into());
     }
+    // The same commits are other changes there.
+    if !was.base.is_empty() && is.base != was.base {
+        return Some(format!("It goes into {} now, not into {}.", is.base, was.base));
+    }
     if job.act != Act::Merge {
         return None;
     }
-    if !was.base.is_empty() && is.base != was.base {
-        return Some(format!("It goes into {} now, not into {}.", is.base, was.base));
+    if now.alarm && !job.accepted.contains(&Doubt::Alarm) {
+        return Some("There is a security warning now. Look at it first.".into());
     }
     if is.draft {
         return Some("It's a draft now.".into());
@@ -622,7 +645,7 @@ fn body(job: &Job) -> String {
 /// Writes the answer down for the agent, now that GitHub has it.
 fn written(job: &Job) -> String {
     let said = job.act.done(job.pull.number);
-    match inbox::answer(&job.dir, Some(&job.answer)) {
+    match inbox::answer_late(&job.dir, &job.answer) {
         Ok(()) => said,
         Err(e) => format!("{said}, but your agent can't read it: {e}"),
     }

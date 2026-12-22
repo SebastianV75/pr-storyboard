@@ -98,6 +98,11 @@ pub fn answer(dir: &Path, d: Option<&Decision>) -> io::Result<()> {
     }
 }
 
+/// The same for one that comes back from GitHub: it may be late, and then a newer answer stays.
+pub fn answer_late(dir: &Path, d: &Decision) -> io::Result<()> {
+    if read::<Decision>(&dir.join("decision.json")).is_some_and(|now| now.revision > d.revision) { Ok(()) } else { answer(dir, Some(d)) }
+}
+
 /// The request made about a pull request nobody sent evidence for. An agent may leave the owner out,
 /// as long as only one repository can be meant.
 pub fn asked(root: &Path, repo: &str, pr: u32) -> Option<Decision> {

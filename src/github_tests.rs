@@ -918,6 +918,19 @@ fn a_warning_about_security_is_never_behind_a_tab() {
     assert!(found.is_empty(), "{:?}", found.iter().map(|i| (&i.rule, &i.key, &i.detail)).collect::<Vec<_>>());
 }
 
+#[test]
+fn a_gh_that_stops_reading_does_not_hold_up_the_rest() {
+    let f = Fake::new("deaf");
+    let bin = f.0.join("deaf");
+    fs::write(&bin, "#!/bin/sh\nexec sleep 60\n").unwrap();
+    fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let gh = Gh { bin };
+    let p = f.inbox().pulls.remove(0);
+    let start = std::time::Instant::now();
+    assert_eq!(gh.review(&p, "COMMENT", &"x".repeat(1 << 20)), Err(Trouble::Offline));
+    assert!(start.elapsed() < LIMIT * 3);
+}
+
 /// Your PR 4, with evidence from an agent that was approved.
 fn approved_here(fake: &Fake) -> (App, Inbox, usize) {
     crate::cli::add(&["--repo", "twoup", "--pr", "4", "--title", "T", "--ask", "A", "--agent", "G", "--metric", "Load,2,1,ms"].map(String::from), &fake.0).unwrap();

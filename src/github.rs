@@ -22,7 +22,7 @@ use std::{env, fs, thread};
 
 /// Apps opened from Finder or a launcher don't get the shell's `PATH`.
 const PLACES: &[&str] = &["/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/opt/local/bin/gh", "/home/linuxbrew/.linuxbrew/bin/gh", "/usr/bin/gh"];
-const LIMIT: Duration = Duration::from_secs(30);
+const LIMIT: Duration = Duration::from_secs(if cfg!(test) { 8 } else { 30 });
 /// Seconds between two looks at GitHub: the least, and the most when nothing changes.
 const SOON: u64 = 60;
 const LATE: u64 = 900;
@@ -80,6 +80,9 @@ query($owner: String!, $name: String!, $number: Int!, $me: String!) {
     fields!(),
     "
       reviews(last: 30, author: $me) { nodes { state body commit { oid } } }
+      said: reviews(last: 100) { nodes { author { login } body } }
+      comments(last: 100) { nodes { author { login } body } }
+      reviewThreads(last: 50) { nodes { comments(last: 20) { nodes { author { login } body } } } }
     }
   }
 }"
@@ -317,6 +320,8 @@ pub struct Now {
     pub method: &'static str,
     /// Your last review that says something, by its state, its words and its commit.
     pub review: Option<(String, String, String)>,
+    /// Somebody warns about security in the latest comments.
+    pub alarm: bool,
 }
 
 /// An answer to one request.
@@ -377,6 +382,7 @@ impl Gh {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| if e.kind() == ErrorKind::NotFound { Trouble::Missing } else { Trouble::Other(format!("gh did not start: {e}")) })?;
+        let start = Instant::now();
         // Read while it runs: a long answer fills the pipe and it would wait forever.
         let drain = |from: Option<Box<dyn Read + Send>>| {
             thread::spawn(move || {
@@ -388,10 +394,11 @@ impl Gh {
         let out = drain(child.stdout.take().map(|o| Box::new(o) as _));
         let err = drain(child.stderr.take().map(|o| Box::new(o) as _));
         if let (Some(mut to), Some(body)) = (child.stdin.take(), body) {
-            // If it ended without reading this, what it printed says why.
-            let _ = to.write_all(body.to_string().as_bytes());
+            // On its own, or a gh that stopped reading would outlast the limit. If it ended without
+            // reading this, what it printed says why.
+            let body = body.to_string();
+            thread::spawn(move || to.write_all(body.as_bytes()));
         }
-        let start = Instant::now();
         let code = loop {
             match child.try_wait() {
                 Ok(Some(s)) => break s.code(),
@@ -569,7 +576,14 @@ fn one(body: &str) -> Result<Now, Trouble> {
     let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
     let said = |r: &&Value| r["state"] != "PENDING" && (r["state"] != "COMMENTED" || !text(&r["body"]).is_empty());
     let last = p["reviews"]["nodes"].as_array().and_then(|r| r.iter().rev().find(said));
+    let list = |v: &Value| v["nodes"].as_array().cloned().unwrap_or_default();
+    let threads = list(&p["reviewThreads"]).iter().flat_map(|t| list(&t["comments"])).collect();
+    let alarm = [list(&p["said"]), list(&p["comments"]), threads].iter().flatten().any(|n| {
+        let who = n["author"]["login"].as_str().unwrap_or("ghost");
+        alarm(who.trim_end_matches("[bot]"), &first_line(n["body"].as_str().unwrap_or_default()))
+    });
     Ok(Now {
+        alarm,
         login: login.into(),
         pull,
         state,

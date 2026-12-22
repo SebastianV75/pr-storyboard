@@ -551,6 +551,112 @@ fn every_state_passes_the_audit_and_fits() {
     }
 }
 
+#[test]
+fn a_warning_posted_during_the_wait_stops_the_merge() {
+    for said in [
+        r#""comments": {"nodes": [{"author": {"login": "octocat"}, "body": "Security: it logs the token"}]},"#,
+        r#""said": {"nodes": [{"author": {"login": "octocat"}, "body": "Security: it logs the token"}]},"#,
+        r#""reviewThreads": {"nodes": [{"comments": {"nodes": [{"author": null, "body": "CVE-2026-1"}]}}]},"#,
+    ] {
+        let f = Fake::new("o-warning");
+        let mut rt = open(&f, 4);
+        let at = rt.state.sel;
+        press(&mut rt, "m");
+        there(&f, 4, r#""state": "OPEN","#, &format!(r#""state": "OPEN", {said}"#));
+        send_all(&mut rt);
+        assert!(sent(&f).is_empty() && why(&rt, at).contains("security warning"), "{said}");
+        // Knowing it, it can be merged.
+        rt.update(move |s, _| s.open(at));
+        settled(&mut rt);
+        press(&mut rt, "m");
+        assert!(rt.state.confirming && rt.state.doubts.contains(&Doubt::Alarm));
+        press(&mut rt, "m");
+        send_all(&mut rt);
+        assert_eq!(sent(&f).len(), 1);
+    }
+}
+
+#[test]
+fn a_review_is_about_the_branch_it_goes_into() {
+    let f = Fake::new("o-base");
+    let mut rt = open(&f, 7);
+    let at = rt.state.sel;
+    press(&mut rt, "a");
+    there(&f, 7, r#""baseRefName": "main""#, r#""baseRefName": "release""#);
+    send_all(&mut rt);
+    assert!(sent(&f).is_empty() && why(&rt, at).contains("It goes into release now, not into main"), "{}", why(&rt, at));
+}
+
+#[test]
+fn an_answer_that_comes_late_decides_nothing_newer() {
+    let f = Fake::new("o-late");
+    let add = |ask: &str| crate::cli::add(&["--repo", "shop", "--pr", "7", "--title", "T", "--ask", ask, "--agent", "G", "--metric", "Load,2,1,ms"].map(String::from), &f.0).unwrap();
+    add("A");
+    let mut s = app(&f, 7, |_| ());
+    s.receive(inbox::load_all(&f.0));
+    let mut rt = window(s, (1440.0, 900.0));
+    settled(&mut rt);
+    let at = row(&rt.state, 7);
+    rt.update(move |s, _| s.open(at));
+    settled(&mut rt);
+    f.set("slow", "1");
+    press(&mut rt, "a");
+    leave(&mut rt);
+    assert!(rt.state.outbox.orders.iter().any(|o| o.stage == Stage::Sending));
+    // New evidence, answered in another window, while the first review is on its way.
+    add("B");
+    let story = inbox::load_all(&f.0).remove(0);
+    let newer = Decision { revision: story.revision, verdict: Verdict::Changes, requests: vec!["No".into()], head: None, repo: None, merged: false };
+    let dir = inbox::folder(&f.0, "shop", 7);
+    let all = inbox::load_all(&f.0);
+    rt.update(move |s, _| {
+        s.receive(all);
+    });
+    inbox::answer(&dir, Some(&newer)).unwrap();
+    arrive(&mut rt);
+    assert_eq!(sent(&f).len(), 1);
+    assert_eq!(rt.state.status[at], Status::New);
+    assert_eq!(story.decision(&f.0), Some(newer));
+}
+
+#[test]
+fn the_next_one_is_not_decided_by_a_key_meant_for_one_that_left() {
+    let f = Fake::new("o-left");
+    let mut rt = open(&f, 7);
+    let at = rt.state.sel;
+    press(&mut rt, "a");
+    // It is looked at again while it is sent, and then it leaves.
+    rt.update(move |s, _| s.open(at));
+    there(&f, 7, r#""state": "OPEN""#, r#""state": "CLOSED""#);
+    leave(&mut rt);
+    for _ in 0..600 {
+        if rt.state.sel != at {
+            break;
+        }
+        rt.frame(1.0 / 60.0);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_ne!(rt.state.sel, at);
+    for k in ["a", "m"] {
+        rt.key(KeyEvent::from(Key::Text(k.into())));
+    }
+    settled(&mut rt);
+    assert!(!rt.state.confirming && !rt.state.outbox.orders.iter().any(|o| o.active()));
+}
+
+#[test]
+fn a_push_does_not_settle_what_may_have_arrived() {
+    let f = Fake::new("o-unsure-push");
+    f.set("write", "gone");
+    let mut rt = open(&f, 7);
+    let at = rt.state.sel;
+    press(&mut rt, "a");
+    send_all(&mut rt);
+    f.set("mode", "");
+    push(&mut rt, &f, 7);
+    assert!(why(&rt, at).starts_with("Not confirmed"));
+}
+
 /// The list says that there are new commits on a PR.
 fn push(rt: &mut Rt, f: &Fake, number: u32) {
     let mut i = f.inbox();

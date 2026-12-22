@@ -728,7 +728,8 @@ impl App {
         if was.1 != g.map(|g| &g.head_sha) {
             // What could be taken back was about something else, and so was what came back.
             self.undo.take_if(|u| u.at == at);
-            self.outbox.returned.remove(&at);
+            // One that may have arrived is still not known.
+            self.outbox.returned.retain(|i, f| *i != at || f.unsure());
             if self.sel == at {
                 self.confirming = false;
             }
@@ -1562,7 +1563,11 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     if arrived && was != (s.sel, s.version()) {
         s.calm = s.calm.max(clock + LOOK);
     }
+    let was = (s.sel, s.version());
     let sent = send_orders(s, clock, tx);
+    if was != (s.sel, s.version()) {
+        s.calm = s.calm.max(clock + LOOK);
+    }
     if s.shots_wait {
         tx.wake_after(Duration::ZERO);
     }
