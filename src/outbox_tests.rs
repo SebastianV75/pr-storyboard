@@ -516,7 +516,7 @@ fn every_state_passes_the_audit_and_fits() {
         press(&mut rt, "a");
         assert_eq!(rt.state.outbox.orders.len(), 2);
         let other = row(&rt.state, 6);
-        let failed = Failure { what: "Not merged", why: "GitHub said no: At least 1 approving review is required by reviewers with write access.".into() };
+        let failed = Failure { what: "Not merged".into(), why: "GitHub said no: At least 1 approving review is required by reviewers with write access.".into() };
         let stages = [Stage::Waiting, Stage::Sending, Stage::Sent("Merged #4 on GitHub".into()), Stage::Failed(failed.clone())];
         for stage in stages {
             for composing in [false, true] {

@@ -88,7 +88,7 @@ query($owner: String!, $name: String!, $number: Int!, $me: String!) {
 );
 
 /// Why GitHub could not be read.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Trouble {
     Missing,
     SignedOut,
@@ -300,7 +300,7 @@ pub enum News {
 }
 
 /// Whether a pull request still takes an answer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum State {
     Open,
     Closed,
@@ -324,7 +324,7 @@ pub struct Now {
 }
 
 /// Who warned about security, when, and in which words.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Warning {
     pub who: String,
     pub at: u64,
@@ -750,8 +750,8 @@ struct RawNote {
 
 /// Everything read about one PR, as it is kept on disk. The list tells when it is out of date, so
 /// GitHub is only asked about a PR that changed.
-#[derive(Default, Serialize, Deserialize)]
-struct Kept {
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Kept {
     repo: String,
     number: u32,
     /// The commit `files` is about, and the one the checks are.
@@ -851,7 +851,7 @@ impl Kept {
         (changed, until, trouble)
     }
 
-    fn detail(&self) -> Detail {
+    pub fn detail(&self) -> Detail {
         let mut checks: Vec<Check> = self
             .runs
             .body
@@ -967,7 +967,7 @@ fn pace(quiet: u32) -> u64 {
 
 /// Makes the folder readable only by its owner: private code ends up here. Nothing may be written
 /// if that fails.
-fn private(dir: &Path) -> std::io::Result<()> {
+pub fn private(dir: &Path) -> std::io::Result<()> {
     fs::create_dir_all(dir)?;
     #[cfg(unix)]
     {
@@ -978,7 +978,7 @@ fn private(dir: &Path) -> std::io::Result<()> {
 }
 
 /// How much the window is being looked at.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Look {
     /// Nobody can see it, so GitHub is left alone.
     Away,
@@ -1013,7 +1013,9 @@ pub fn watch(root: &Path, gh: impl Fn() -> Option<Gh> + Clone + Send + 'static, 
         let (dir, gh, tell) = (dir.clone(), gh.clone(), tell.clone());
         move || watch_list(&dir, gh, &looks, tell)
     });
-    thread::spawn(move || watch_open(&dir, gh, &wanted, tell));
+    thread::spawn(move || {
+        watch_open(&dir, gh, &wanted, |p, kept, trouble| tell(News::Pull { pull: Box::new(p.clone()), detail: kept.map(Kept::detail), trouble }));
+    });
     Line { want, look, news }
 }
 
@@ -1080,7 +1082,8 @@ impl Pace {
     }
 }
 
-fn watch_list(dir: &Path, gh: impl Fn() -> Option<Gh>, looks: &Receiver<Look>, tell: impl Fn(News) -> bool) {
+/// Reads the list while somebody looks.
+pub fn watch_list(dir: &Path, gh: impl Fn() -> Option<Gh>, looks: &Receiver<Look>, tell: impl Fn(News) -> bool) {
     let mut last: Option<Inbox> = read(&dir.join("inbox.json"));
     let mut pace = Pace::default();
     let running = |i: &Inbox| i.pulls.iter().any(|p| p.ci == Ci::Running);
@@ -1167,8 +1170,9 @@ fn forget(dir: &Path, i: &Inbox) {
     }
 }
 
-/// Has no clock of its own: the window asks again after each look at the list.
-fn watch_open(dir: &Path, gh: impl Fn() -> Option<Gh>, wanted: &Receiver<Pull>, tell: impl Fn(News) -> bool) {
+/// Reads the PRs asked for. `tell` gets each one with all that is kept of it if that is new, and what
+/// could not be read. Has no clock of its own: the window asks again after each look at the list.
+pub fn watch_open(dir: &Path, gh: impl Fn() -> Option<Gh>, wanted: &Receiver<Pull>, tell: impl Fn(&Pull, Option<&Kept>, Option<Trouble>) -> bool) {
     let mut open: Option<(Pull, Kept)> = None;
     let mut wait = NEVER;
     let mut paused = 0;
@@ -1180,7 +1184,7 @@ fn watch_open(dir: &Path, gh: impl Fn() -> Option<Gh>, wanted: &Receiver<Pull>, 
                     _ => {
                         let kept = Kept::load(dir, &p);
                         if let Some(k) = &kept
-                            && !tell(News::Pull { pull: Box::new(p.clone()), detail: Some(k.detail()), trouble: None })
+                            && !tell(&p, Some(k), None)
                         {
                             return;
                         }
@@ -1205,7 +1209,7 @@ fn watch_open(dir: &Path, gh: impl Fn() -> Option<Gh>, wanted: &Receiver<Pull>, 
             let _ = keep(dir, p.file(dir).file_name().and_then(|n| n.to_str()).unwrap_or("pull.json"), kept);
         }
         // Without this, a PR nothing was ever read about would say it is loading forever.
-        if !tell(News::Pull { pull: Box::new(p.clone()), detail: changed.then(|| kept.detail()), trouble }) {
+        if !tell(p, changed.then_some(&*kept), trouble) {
             return;
         }
         paused = until.unwrap_or(0);
