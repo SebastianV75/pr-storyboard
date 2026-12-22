@@ -1,7 +1,7 @@
 //! The window: views on the left, the list, and the open pull request.
 
 use crate::capture;
-use crate::data::{Evidence, Met, Status};
+use crate::data::{Capture, Evidence, Met, PRS, Status};
 use crate::theme::*;
 use crate::ui::*;
 use crate::{App, Filter, ListEntry, evidence, group_label};
@@ -66,10 +66,29 @@ pub fn merge(s: &mut App, tx: &mut Tx) {
     }
 }
 
-fn send_it(s: &mut App, tx: &mut Tx) {
+pub fn send_it(s: &mut App, tx: &mut Tx) {
     s.send();
     if !s.composing {
         hand_focus(tx, open_row(s));
+    }
+}
+
+/// Goes to the next part that changed.
+pub fn next_change(s: &mut App, tx: &mut Tx) {
+    if s.listed()
+        && let Some(i) = s.next_change()
+    {
+        tx.motion(motion::SNAP);
+        tx.scroll_center_unless_visible_in(format!("detail-{}", s.pr().key()), format!("mark-spot-{i}"));
+    }
+}
+
+/// Starts a request about captures that never came or can't be opened.
+pub fn ask_captures(s: &mut App, tx: &mut Tx) {
+    compose(s, tx);
+    // A finding already asks for them. Without one, the words are here.
+    if s.pr().findings.is_empty() && s.note.text.trim().is_empty() {
+        s.note = rune::TextEdit::new("Send the captures again. The image can't be opened.");
     }
 }
 
@@ -85,8 +104,9 @@ pub fn undo(s: &mut App, tx: &mut Tx) {
 /// Backs out of writing or confirming, to the button it started from.
 pub fn cancel(s: &mut App, tx: &mut Tx) {
     hand_focus(tx, if s.composing { "request" } else { "merge" }.into());
-    s.composing = false;
+    s.put_away();
     s.confirming = false;
+    s.problem = None;
 }
 
 pub fn toggle_sidebar(s: &mut App, tx: &mut Tx) {
@@ -163,7 +183,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         body = body.child(el().key("sidebar-place").h_full().child(memo("sidebar", (dark, side_fp, stories), || sidebar(s, &t))));
     }
     body = body.child(row().key("panel").grow(1.0).min_w(0.0).h_full().py(8.0).pr(8.0).pl(if side { 0.0 } else { 8.0 }).child(framed));
-    if let Some(b) = toast(s, &t, 8.0 + (detail_w - inner) / 2.0).filter(|_| !s.composing) {
+    if let Some(b) = toast(s, &t, 8.0 + (detail_w - inner) / 2.0, inner).filter(|_| !s.composing) {
         body = body.child(b);
     }
     if shown && !wide {
@@ -206,7 +226,7 @@ fn sidebar(s: &App, t: &Theme) -> El {
             .radius(7.0)
             .hover_fill(t.active)
             .child(lead)
-            .child(text(label.to_owned()).font(MEDIUM).color(if on { t.text } else { t.text_2 }).grow(1.0))
+            .child(text(label.to_owned()).font(MEDIUM).color(if on { t.text } else { t.text_2 }).truncate().min_w(0.0).grow(1.0))
             .child(text(n.to_string()).font(SMALL).color(t.text_3));
         if on {
             e = e.fill(t.active);
@@ -226,7 +246,7 @@ fn sidebar(s: &App, t: &Theme) -> El {
             .child(text("Storyboard").font(MEDIUM.tracking(-0.1)).color(t.text)),
         )
         .child(
-            item("all", icon("M2.500 9 4 3.500h8L13.500 9v3.500h-11zM2.500 9h3l1 1.500h3l1-1.500h3", 16.0, t.text_2), "Inbox", s.count(None), on(Filter::All))
+            item("all", icon("M2.500 9 4 3.500h8L13.500 9v3.500h-11zM2.500 9h3l1 1.500h3l1-1.500h3", 16.0, t.text_2), "Inbox", s.count_in(None, s.repo), on(Filter::All))
                 .on_press(|s: &mut App, tx: &mut Tx| {
                     swap(tx);
                     s.set_filter(Filter::All);
@@ -237,7 +257,7 @@ fn sidebar(s: &App, t: &Theme) -> El {
     let new = s.count(Some(Status::New)) > 0 || s.filter == Filter::Only(Status::New);
     for (st, label) in new.then_some((Status::New, "To review")).into_iter().chain([(Status::Decision, "Needs decision"), (Status::Ready, "Ready to merge"), (Status::Agent, "With the agent")]) {
         e = e.child(
-            swaps(item(label, status(t, st, 15.0), label, s.count(Some(st)), on(Filter::Only(st))))
+            swaps(item(label, status(t, st, 15.0), label, s.count_in(Some(st), s.repo), on(Filter::Only(st))))
                 .enter_delay(0.12)
                 .on_press(move |s: &mut App, tx: &mut Tx| {
                     swap(tx);
@@ -247,10 +267,13 @@ fn sidebar(s: &App, t: &Theme) -> El {
         );
     }
     e = e.child(text("Repositories").key("repositories").font(SMALL).color(t.text_3).pl(9.0).mt(20.0).mb(4.0));
+    let only = if let Filter::Only(st) = s.filter { Some(st) } else { None };
+    // However many there are, the lines under them stay in the window.
+    let mut repos = col().key("repos").w_full().h_full().gap(2.0).scroll(ScrollSpec::default());
     for r in s.repos() {
-        let n = (0..s.prs.len()).filter(|&i| s.prs[i].repo == r && s.status[i] != Status::Merged).count();
+        let n = s.count_in(only, Some(r));
         let lead = icon("M4 2.500v11M4 10.500c0-3 8-1.500 8-5.500M12 5V2.500", 16.0, t.text_3);
-        e = e.child(item(r, lead, r, n, s.repo == Some(r)).on_press(move |s: &mut App, tx: &mut Tx| {
+        repos = repos.child(item(r, lead, r, n, s.repo == Some(r)).on_press(move |s: &mut App, tx: &mut Tx| {
             swap(tx);
             s.repo = if s.repo == Some(r) { None } else { Some(r) };
             s.settle_selection();
@@ -258,7 +281,7 @@ fn sidebar(s: &App, t: &Theme) -> El {
         }));
     }
     let hidden: u32 = (0..s.prs.len()).filter(|&i| s.status[i] != Status::Merged).map(|i| s.prs[i].nitpicks).sum();
-    e.child(el().grow(1.0))
+    e.child(el().grow(1.0).min_h(0.0).w_full().child(repos))
         .child(text(format!("{hidden} nitpicks hidden")).key("hidden").font(SMALL).color(t.text_3).pl(9.0).help("Naming, formatting and style comments from bots. They never change a decision."))
         .child(text(if s.stories.is_empty() { "Sample data" } else { "Includes sample data" }).key("sample").font(SMALL).color(t.text_3).pl(9.0))
 }
@@ -277,7 +300,9 @@ fn list(s: &App, t: &Theme) -> El {
         .pl(18.0)
         .pr(10.0)
         .items_center()
-        .child(text(title).font(MEDIUM).color(t.text).grow(1.0))
+        .gap(2.0)
+        .child(text(title).font(MEDIUM).color(t.text).single_line().pr(8.0))
+        .child(row().grow(1.0).min_w(0.0).children(s.repo.map(|r| repo_chip(t, r))))
         .child(
             icon_button(t, "theme", "Switch theme", "M8 2.500a5.500 5.500 0 1 0 0 11zM8 2.500a5.500 5.500 0 0 1 0 11")
                 .on_press({
@@ -355,6 +380,32 @@ fn list(s: &App, t: &Theme) -> El {
         .child(el().grow(1.0).min_h(0.0).w_full().child(col().key("list").w_full().h_full().scroll(ScrollSpec::default()).child(rows)))
 }
 
+/// Says the list is held to one repository, also while the sidebar is away, and lifts it.
+fn repo_chip(t: &Theme, repo: &'static str) -> El {
+    pressable(row())
+        .key("clear-repo")
+        .role("button")
+        .label(format!("Only {repo}. Show every repository"))
+        .help("Show every repository")
+        .focusable(true)
+        .max_w(150.0)
+        .h(24.0)
+        .pl(8.0)
+        .pr(4.0)
+        .gap(4.0)
+        .items_center()
+        .radius(6.0)
+        .border(1.0, t.line_strong)
+        .hover_fill(t.active)
+        .on_press(|s: &mut App, tx: &mut Tx| {
+            swap(tx);
+            s.repo = None;
+            s.settle_selection();
+        })
+        .child(text(repo).font(SMALL).color(t.text_2).truncate().min_w(0.0).shrink())
+        .child(icon("M5.500 5.500l5 5M10.500 5.500l-5 5", 14.0, t.text_3))
+}
+
 /// What the list says about a PR: the worst thing found, or what happens next.
 fn summary(s: &App, i: usize) -> String {
     let p = s.prs[i];
@@ -391,7 +442,10 @@ fn list_row(s: &App, t: &Theme, i: usize) -> El {
         .transition_motion(motion::SETTLE, motion::SNAP_EXIT)
         .on_press(move |s: &mut App, tx: &mut Tx| {
             tx.color_motion(Spring::NONE);
-            s.open(i);
+            // Pressing the open one again must not close what is being written or read.
+            if s.sel != i {
+                s.open(i);
+            }
         })
         .child(el().pt(1.500).child(status(t, s.status[i], 15.0)))
         .child(
@@ -420,7 +474,25 @@ fn arrive() -> Transition {
 }
 
 fn detail(s: &App, t: &Theme, k: &Kit, w: f32, inner: f32) -> El {
-    if s.status[s.sel] == Status::Merged {
+    let left = s.count(None);
+    if !s.listed() && left > 0 {
+        let n = if left == 1 { "1 pull request is".to_owned() } else { format!("{left} pull requests are") };
+        return col()
+            .grow(1.0)
+            .h_full()
+            .center()
+            .gap(6.0)
+            .child(text("Nothing in this view").font(TITLE).color(t.text))
+            .child(text(format!("{n} still in the inbox.")).font(BODY).color(t.text_2))
+            .child(el().h(10.0))
+            .child(button(t, "show-all", "Open the inbox", None, false).on_press(|s: &mut App, tx: &mut Tx| {
+                swap(tx);
+                s.repo = None;
+                s.set_filter(Filter::All);
+                hand_focus(tx, open_row(s));
+            }));
+    }
+    if !s.listed() {
         return col()
             .grow(1.0)
             .h_full()
@@ -471,9 +543,9 @@ fn detail(s: &App, t: &Theme, k: &Kit, w: f32, inner: f32) -> El {
     e
 }
 
-fn toast(s: &App, t: &Theme, right: f32) -> Option<El> {
-    let said = s.problem.as_ref().or(s.undo.as_ref().map(|u| &u.2))?;
-    let undo = s.problem.is_none().then(|| button(t, "undo", "Undo", Some("Z"), false).on_press(undo));
+fn toast(s: &App, t: &Theme, right: f32, room: f32) -> Option<El> {
+    let said = s.problem.as_ref().or(s.news.as_ref()).or(s.undo.as_ref().map(|u| &u.2))?;
+    let undo = (s.problem.is_none() && s.news.is_none()).then(|| button(t, "undo", "Undo", Some("Z"), false).on_press(undo));
     Some(
         row().key("toast").role("status").live_region(LiveRegion::Polite).pin(None, None, Some(right), Some(28.0)).transition(Transition::offset(0.0, 12.0).combined(Transition::opacity())).transition_motion(motion::SETTLE, motion::SNAP_EXIT).child(
             row()
@@ -486,7 +558,8 @@ fn toast(s: &App, t: &Theme, right: f32) -> Option<El> {
                 .fill(t.popover)
                 .border(1.0, t.line_strong)
                 .shadow(8.0, 24.0, rune::Color::BLACK.alpha(if t.dark { 0.5 } else { 0.12 }))
-                .child(text(said.clone()).font(MEDIUM).color(t.text))
+                .max_w(room)
+                .child(text(said.clone()).font(MEDIUM).color(t.text).truncate().min_w(0.0).shrink())
                 .children(undo),
         ),
     )
@@ -504,12 +577,12 @@ fn actions(s: &App, t: &Theme, inner: f32) -> El {
         .gap(8.0)
         .items_center()
         // The question needs the room in a small window, and the number says enough.
-        .children((!s.confirming || inner >= 640.0).then(|| swaps(text(p.repo).key("repo").font(BODY).color(t.text_2))))
+        .children((!s.confirming || inner >= 640.0).then(|| swaps(text(p.repo).key("repo").font(BODY).color(t.text_2).truncate().min_w(0.0).shrink())))
         .children((!s.confirming || inner >= 640.0).then(|| swaps(icon("M6.500 4.500 10 8l-3.500 3.500", 12.0, t.text_3).key("repo-arrow"))))
         .child(text(format!("#{}", p.id)).key("number").font(NUMBER).color(t.text))
         .child(el().grow(1.0));
     if s.status[s.sel] == Status::Agent {
-        return e.child(status(t, Status::Agent, 15.0)).child(text(if p.added.is_some() { format!("Your answer is ready for {}", p.agent) } else { format!("{} is working on your request", p.agent) }).font(BODY).color(t.text_2));
+        return e.child(status(t, Status::Agent, 15.0)).child(text(if p.added.is_some() { format!("Your answer is ready for {}", p.agent) } else { format!("{} is working on your request", p.agent) }).font(BODY).color(t.text_2).truncate().max_w(inner * 0.6));
     }
     let n = p.findings.len();
     if s.confirming {
@@ -541,6 +614,9 @@ fn meta(s: &App, t: &Theme) -> El {
         "now" => format!("{}, just now", p.agent),
         age => format!("{}, {age} ago", p.agent),
     }));
+    if let Some(r) = s.sel.checked_sub(PRS.len()).and_then(|i| s.stories.get(i)).map(|p| p.revision).filter(|r| *r > 1) {
+        e = e.child(small(format!("Revision {r}")));
+    }
     if !d.is_empty() {
         e = e.child(row().gap(6.0).child(small(format!("+{a}"))).child(small(format!("−{r}"))));
     }
@@ -631,8 +707,13 @@ fn evidence_panel(s: &App, t: &Theme, k: &Kit, w: f32) -> El {
     let mut tabs = row().w_full().items_center().child(tabs).child(el().grow(1.0));
     if let Evidence::Interface(c) = s.evidence()
         && capture::has_before(c)
+        && !s.broken(1)
     {
         let group = format!("mode-{}", p.key());
+        if matches!(c, Capture::Shots(_)) && capture::tallest(c) > 640.0 && !capture::marks(c).is_empty() {
+            // On a long page the change can be far below.
+            tabs = tabs.gap(8.0).child(button(t, "next-change", "Next change", Some("N"), false).on_press(next_change));
+        }
         tabs = tabs.child(swaps(
             switch(t)
                 .key("mode")
@@ -761,7 +842,8 @@ fn composer(s: &App, t: &Theme, k: &Kit, w: f32) -> El {
                 .w_full()
                 .mt(8.0)
                 .gap(8.0)
-                .justify_end()
+                .items_center()
+                .child(el().grow(1.0).min_w(0.0).children(s.problem.as_ref().map(|p| text(p.clone()).key("send-problem").role("alert").font(BODY).color(t.red).truncate())))
                 .child(button(t, "cancel", "Cancel", Some("Esc"), false).on_press(cancel))
                 .child(send),
         );
@@ -769,11 +851,15 @@ fn composer(s: &App, t: &Theme, k: &Kit, w: f32) -> El {
         .key("composer")
         // Before the field hears it: one Escape closes, not two.
         .on_key_preview(|s: &mut App, ev: &KeyEvent, tx: &mut Tx| {
-            let out = ev.key == Key::Escape;
-            if out {
+            if ev.key == Key::Escape {
                 cancel(s, tx);
+            } else if ev.key == Key::Enter && ev.mods.cmd {
+                // From the ticks and the buttons too, not only from the field.
+                send_it(s, tx);
+            } else {
+                return false;
             }
-            out
+            true
         })
         .w_full()
         .items_center()

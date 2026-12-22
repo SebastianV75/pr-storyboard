@@ -15,7 +15,7 @@ It needs Rust 1.99.1, which `rustup` installs from `rust-toolchain.toml`. The fi
 | Key | Action |
 | --- | --- |
 | `j` / `k` | Next / previous PR |
-| `n` | Next finding, and the spot that shows it |
+| `n` | Next finding, and the spot that shows it; without findings, the next part that changed |
 | `b` | Flip between before and after |
 | `s` | Slider or side by side |
 | `1` `2` `3` | Switch evidence: interface, performance, behavior, code |
@@ -42,7 +42,7 @@ pr-storyboard reply --repo harbor-web --pr 512 --wait 600
 
 - **Captures.** `--before` and `--after` take a PNG the agent made, an HTML file, or a page address. For the last two the app takes the screenshot itself with an installed Chromium-based browser and an empty profile, so a page behind a login needs a PNG.
 - **What changed.** The two captures are compared and the parts that differ get an outline. An agent can name them instead with `--mark X,Y,W,H,LABEL`. If the captures look the same, both the agent and you are told.
-- **Your answer.** `reply` prints `waiting`, `approved`, or `changes` followed by your requests. Approving records your opinion for the agent; it does not merge anything on GitHub. Running `add` again sends a new revision and asks you again.
+- **Your answer.** `reply` prints `waiting`, `approved`, or `changes` followed by your requests, one per line (further lines of the same request are indented). Approving records your opinion for the agent; it does not merge anything on GitHub. Running `add` again sends a new revision and asks you again.
 
 `pr-storyboard guide` prints instructions to paste into `AGENTS.md` or `CLAUDE.md`, and `pr-storyboard help` lists every option. `cargo install --path .` puts the command on your `PATH`.
 

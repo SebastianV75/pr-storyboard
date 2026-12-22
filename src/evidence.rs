@@ -71,6 +71,8 @@ fn callout(s: &App, c: Capture, at: usize, m: &Mark, k: f32, labels: bool) -> Ve
         Spot::Fine => icon(CHECK, 16.0, c),
         Spot::Changed => el().size(6.0, 6.0).radius(3.0).fill(c),
     });
+    // A mark in the right half has the room to its left, the others to their right.
+    let room = if x > cw / 2.0 { x + w } else { cw - x } - 6.0;
     let mut chip = row()
         .key(format!("chip-{id}"))
         .label(m.label)
@@ -89,7 +91,7 @@ fn callout(s: &App, c: Capture, at: usize, m: &Mark, k: f32, labels: bool) -> Ve
     if !labels {
         chip = chip.help(m.label);
     } else {
-        chip = chip.pr(10.0).child(text(m.label).font(SMALL_MEDIUM).color(if on { Color::WHITE } else { c }).single_line());
+        chip = chip.max_w(room).pr(10.0).child(text(m.label).font(SMALL_MEDIUM).color(if on { Color::WHITE } else { c }).truncate().min_w(0.0).shrink());
     }
     // The label sits under a mark near the top and above one near the bottom.
     let near_top = y < 40.0;
@@ -131,7 +133,11 @@ fn tag(label: &str) -> El {
 /// The two captures, one over the other with a divider or next to each other. Both are always the
 /// same two frames, so changing mode moves them instead of replacing them.
 pub fn interface(s: &App, t: &Theme, c: Capture, w: f32) -> El {
+    if matches!(c, Capture::Shots(_)) && s.broken(1) {
+        return missing(t, "This capture can't be opened", "The image is missing or damaged. Ask for it again.".into());
+    }
     let caption = match c {
+        Capture::Shots(_) if s.broken(0) => "The capture from before can't be opened: it is missing or damaged.",
         Capture::Shots(p) if p.before.is_none() => "This page did not exist before.",
         Capture::Shots(p) if p.marks.is_empty() => "Before and after look the same. The captures may not show the change.",
         _ => return compare(s, t, c, w),
@@ -140,15 +146,13 @@ pub fn interface(s: &App, t: &Theme, c: Capture, w: f32) -> El {
 }
 
 fn compare(s: &App, t: &Theme, c: Capture, room: f32) -> El {
-    /// Tall captures are held to this, so the whole page is in view at once.
-    const TALLEST: f32 = 640.0;
     const GAP: f32 = 14.0;
     const NAMES: f32 = 24.0;
     let (cw, ch) = capture::size(c);
     let both = capture::has_before(c);
     let sides = s.side_by_side && both;
     // Images are never blown up past their own pixels.
-    let most = if matches!(c, Capture::Shots(_)) { (TALLEST / ch).min(1.0) } else { f32::MAX };
+    let most = if matches!(c, Capture::Shots(_)) { (capture::tallest(c) / ch).min(1.0) } else { f32::MAX };
     let k = (room / cw).min(most);
     let (w, h) = (cw * k, ch * k);
     let x = (s.split * w).clamp(0.0, w);
@@ -197,7 +201,8 @@ fn compare(s: &App, t: &Theme, c: Capture, room: f32) -> El {
     let closed = s.split <= 0.001 || s.split >= 0.999;
     let grip = pressable(el())
         .key("grip")
-        .absolute(from + x - 15.0, h / 2.0 - 15.0)
+        // On a long page, still where the window starts.
+        .absolute(from + x - 15.0, h.min(640.0) / 2.0 - 15.0)
         .size(30.0, 30.0)
         .radius(15.0)
         .center()
@@ -244,16 +249,21 @@ fn compare(s: &App, t: &Theme, c: Capture, room: f32) -> El {
         .child(rider(el().key("seam").absolute(from + x - 1.0, 0.0).size(2.0, h).fill(Color::srgb(0x23282d).alpha(if closed { 0.0 } else { 1.0 }))))
         .child(rider(grip));
     // The names ride along with the divider, so each stays on its own side of it.
+    let low = h.min(640.0) - 34.0;
     if x > 90.0 {
-        e = e.child(rider(row().key("tag-b").absolute(from, h - 34.0).w(x - 10.0).justify_end().child(tag("Before"))));
+        e = e.child(rider(row().key("tag-b").absolute(from, low).w(x - 10.0).justify_end().child(tag("Before"))));
     }
     if w - x > 80.0 {
-        e = e.child(rider(tag("After").key("tag-a").absolute(from + x + 10.0, h - 34.0)));
+        e = e.child(rider(tag("After").key("tag-a").absolute(from + x + 10.0, low)));
     }
     e
 }
 
 pub fn no_capture(t: &Theme, file: &str) -> El {
+    missing(t, "No before and after to look at", format!("{file} changes what people see, and no captures came with it."))
+}
+
+fn missing(t: &Theme, title: &str, why: String) -> El {
     col()
         .key("no-capture")
         .w_full()
@@ -263,21 +273,31 @@ pub fn no_capture(t: &Theme, file: &str) -> El {
         .radius(9.0)
         .fill(t.raised)
         .border(1.0, t.line)
-        .child(text("No before and after to look at").font(MEDIUM).color(t.text))
-        .child(text(format!("{file} changes what people see, and no captures came with it.")).font(BODY).color(t.text_2))
+        .child(text(title.to_owned()).font(MEDIUM).color(t.text))
+        .child(text(why).font(BODY).color(t.text_2))
         .child(el().h(10.0))
-        .child(button(t, "ask-captures", "Ask for captures", None, false).on_press(|s: &mut App, tx: &mut Tx| crate::view::compose(s, tx)))
+        .child(button(t, "ask-captures", "Ask for captures", None, false).on_press(|s: &mut App, tx: &mut Tx| crate::view::ask_captures(s, tx)))
 }
 
 fn number(v: f32) -> String {
-    if v >= 1000.0 {
-        let n = v.round() as u32;
-        if n >= 1_000_000 { format!("{},{:03},{:03}", n / 1_000_000, n / 1000 % 1000, n % 1000) } else { format!("{},{:03}", n / 1000, n % 1000) }
-    } else if v.fract().abs() > 0.01 {
-        format!("{v:.1}")
-    } else {
-        format!("{v:.0}")
+    if v >= 999.5 {
+        let digits = format!("{v:.0}");
+        let mut s = String::new();
+        for (i, d) in digits.chars().enumerate() {
+            if i > 0 && (digits.len() - i).is_multiple_of(3) {
+                s.push(',');
+            }
+            s.push(d);
+        }
+        return s;
     }
+    // A layout shift of 0.04 is not 0.0: small numbers keep the digits that tell them apart.
+    let s = match v {
+        _ if v >= 10.0 => format!("{v:.1}"),
+        _ if v >= 0.1 => format!("{v:.2}"),
+        _ => format!("{v:.4}"),
+    };
+    s.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
 fn with_unit(v: f32, unit: &str) -> String {
@@ -286,6 +306,9 @@ fn with_unit(v: f32, unit: &str) -> String {
 
 /// "9× faster" reads better than "−89%" once the change is large.
 fn change(before: f32, after: f32) -> String {
+    if before == after {
+        return "same".into();
+    }
     if before == 0.0 || after == 0.0 {
         return if after < before { "to zero".into() } else { "from zero".into() };
     }
@@ -294,7 +317,12 @@ fn change(before: f32, after: f32) -> String {
         format!("{}× less", number(if r >= 10.0 { r.round() } else { (r * 10.0).round() / 10.0 }))
     } else {
         let p = (after - before) / before * 100.0;
-        format!("{}{:.0}%", if p > 0.0 { "+" } else { "−" }, p.abs())
+        let sign = if p > 0.0 { "+" } else { "−" };
+        match p.abs() {
+            p if p < 0.1 => format!("{sign}<0.1%"),
+            p if p < 1.0 => format!("{sign}{p:.1}%"),
+            p => format!("{sign}{p:.0}%"),
+        }
     }
 }
 
@@ -415,6 +443,9 @@ fn chart(s: &App, t: &Theme, p: &'static Perf, w: f32) -> El {
 
 fn metrics(s: &App, t: &Theme, p: &'static Perf, w: f32) -> El {
     let bar_w = (w * 0.26).min(240.0);
+    // Every row gets the room the longest number needs.
+    let longest = p.metrics.iter().flat_map(|m| [m.before, m.after].map(|v| with_unit(v, m.unit).chars().count())).max().unwrap_or(0);
+    let num_w = (longest as f32 * 7.6).clamp(78.0, 128.0);
     let mut table = col().w_full();
     for (i, m) in p.metrics.iter().enumerate() {
         let max = m.before.max(m.after).max(0.001);
@@ -427,7 +458,7 @@ fn metrics(s: &App, t: &Theme, p: &'static Perf, w: f32) -> El {
             .gap(3.0)
             .child(el().h(4.0).radius(2.0).w((bar_w * m.before / max).max(2.0)).fill(t.text_3.alpha(0.55)))
             .child(el().h(4.0).radius(2.0).w((bar_w * m.after / max).max(2.0)).fill(if flagged { t.red } else if better { t.green } else { t.text_2 }));
-        let num = |v: f32, c: Color| text(with_unit(v, m.unit)).font(NUMBER).color(c).align(Align::End).w(78.0).single_line();
+        let num = |v: f32, c: Color| text(with_unit(v, m.unit)).font(NUMBER).color(c).align(Align::End).w(num_w).truncate();
         let mut name = row().grow(1.0).min_w(0.0).gap(8.0).items_center();
         if let Some(f) = m.finding {
             name = name.child(pin(t, f, s.focus == f));
@@ -514,4 +545,23 @@ pub fn behavior(s: &App, t: &Theme, w: f32) -> El {
         .child(el().h(4.0))
         .child(title("After", "same receiver, retried after 30 s"))
         .child(lane(true))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{change, number};
+
+    #[test]
+    fn numbers_keep_what_tells_them_apart() {
+        for (v, says) in [(0.04, "0.04"), (0.25, "0.25"), (0.0, "0"), (5.0, "5"), (840.0, "840"), (12.34, "12.3"), (999.96, "1,000"), (1284.0, "1,284"), (8_589_934_592.0, "8,589,934,592")] {
+            assert_eq!(number(v), says);
+        }
+    }
+
+    #[test]
+    fn a_change_is_told_as_it_is() {
+        for (a, b, says) in [(0.0, 0.0, "same"), (5.0, 5.0, "same"), (5.0, 0.0, "to zero"), (0.0, 5.0, "from zero"), (900.0, 300.0, "3× less"), (1000.0, 996.0, "−0.4%"), (100.0, 150.0, "+50%")] {
+            assert_eq!(change(a, b), says);
+        }
+    }
 }

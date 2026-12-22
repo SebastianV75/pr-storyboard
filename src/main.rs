@@ -19,7 +19,7 @@ use rune::{App as RuneApp, AppSpec, Image, ImageCache, ImageLimits, Key, KeyEven
 use rune_kit::Kit;
 use rune_kit::diff::{Annotation, DiffMode, DiffState, FileDiff, LineRef, Side};
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
@@ -57,6 +57,10 @@ pub struct App {
     pub shots: [Option<Image>; 2],
     /// Something that went wrong, said once.
     pub problem: Option<String>,
+    /// The open PR changed while it was being read.
+    pub news: Option<String>,
+    /// The changed part `n` went to last, on a capture nobody has judged.
+    pub spot: Option<usize>,
     pub status: Vec<Status>,
     /// What was asked of the agent, per PR.
     pub asked: Vec<Vec<String>>,
@@ -74,6 +78,8 @@ pub struct App {
     pub composing: bool,
     pub include: Vec<bool>,
     pub note: TextEdit,
+    /// Requests left unfinished or just sent, per PR: what was ticked and what was written.
+    drafts: HashMap<usize, (Vec<bool>, String)>,
     /// Merge was pressed on a PR that still has findings.
     pub confirming: bool,
     pub undo: Option<(usize, Status, String)>,
@@ -111,9 +117,11 @@ impl App {
             root: inbox::root(),
             arrivals: None,
             loaded: false,
-            images: ImageCache::new(Arc::new(|| {})).with_default_limits(ImageLimits::default().with_gpu_only(true)),
+            images: ImageCache::new(Arc::new(|| {})).with_default_limits(image_limits()),
             shots: [None, None],
             problem: None,
+            news: None,
+            spot: None,
             status,
             asked: PRS.iter().map(|p| p.working_on.iter().map(|w| w.to_string()).collect()).collect(),
             filter: Filter::All,
@@ -128,6 +136,7 @@ impl App {
             composing: false,
             include: Vec::new(),
             note: TextEdit::new(""),
+            drafts: HashMap::new(),
             confirming: false,
             undo: None,
             dark: None,
@@ -238,14 +247,27 @@ impl App {
             .collect()
     }
 
-    pub fn count(&self, st: Option<Status>) -> usize {
-        self.status.iter().filter(|&&s| s != Status::Merged && st.is_none_or(|w| w == s)).count()
+    /// Whether the open PR is in the list. It isn't when the view is empty.
+    pub fn listed(&self) -> bool {
+        self.ensure_list_cache();
+        self.list_cache.borrow().entries.contains(&ListEntry::Pr(self.sel))
     }
 
+    pub fn count(&self, st: Option<Status>) -> usize {
+        self.count_in(st, None)
+    }
+
+    /// How many PRs a view would list.
+    pub fn count_in(&self, st: Option<Status>, repo: Option<&str>) -> usize {
+        let open = self.status.iter().zip(&self.prs).filter(|(s, _)| **s != Status::Merged && st.is_none_or(|w| w == **s));
+        open.filter(|(_, p)| repo.is_none_or(|r| p.repo == r)).count()
+    }
+
+    /// Repositories with something open, and the one picked even if it has nothing left.
     pub fn repos(&self) -> Vec<&'static str> {
         let mut v = Vec::new();
-        for p in &self.prs {
-            if !v.contains(&p.repo) {
+        for (p, &st) in self.prs.iter().zip(&self.status) {
+            if (st != Status::Merged || self.repo == Some(p.repo)) && !v.contains(&p.repo) {
                 v.push(p.repo);
             }
         }
@@ -273,6 +295,7 @@ impl App {
             }
             changed = true;
             let pr = n.to_pr(&self.root);
+            let kind = Some(self.evidence().name());
             let (status, asked) = match n.decision(&self.root) {
                 None => (Status::New, Vec::new()),
                 Some(d) if d.verdict == Verdict::Approved => (Status::Merged, Vec::new()),
@@ -280,6 +303,11 @@ impl App {
             };
             if let Some(i) = known {
                 let at = PRS.len() + i;
+                if self.status[at] == Status::Agent {
+                    // That request was answered.
+                    self.drafts.remove(&at);
+                }
+                let revision = n.revision;
                 self.stories[i] = n;
                 self.prs[at] = pr;
                 self.status[at] = status;
@@ -289,9 +317,11 @@ impl App {
                     self.arrived.insert(at);
                 }
                 if self.sel == at {
-                    // A note being written stays.
+                    // A note being written stays, and so does the kind of evidence being read.
                     self.load_shots();
-                    self.show(0);
+                    let kind = kind.filter(|_| status == Status::New);
+                    self.show(pr.evidence.iter().position(|e| Some(e.name()) == kind).unwrap_or(0));
+                    self.news = kind.map(|_| format!("Updated just now to revision {revision}"));
                 }
             } else {
                 self.arrived.insert(self.prs.len());
@@ -317,13 +347,21 @@ impl App {
     }
 
     pub fn open(&mut self, i: usize) {
+        self.put_away();
         self.sel = i;
         self.arrived.remove(&i);
+        (self.problem, self.news) = (None, None);
         self.load_shots();
         self.focus = 0;
         self.show(0);
-        self.composing = false;
         self.confirming = false;
+    }
+
+    /// Closes the composer and keeps what was in it, for when it opens again on this PR.
+    pub fn put_away(&mut self) {
+        if std::mem::take(&mut self.composing) {
+            self.drafts.insert(self.sel, (std::mem::take(&mut self.include), self.note.text.to_string()));
+        }
     }
 
     fn load_shots(&mut self) {
@@ -334,14 +372,21 @@ impl App {
             _ => None,
         });
         let scale = self.scale.get().clamp(1.0, 4.0);
-        // Captures never render wider than 1320 pt or taller than 640 pt (`evidence::compare`).
-        let load = |(path, _): &(PathBuf, [u32; 2])| self.images.file_resized(path, [1320.0, 640.0], scale, SurfaceFit::Fit);
+        // Captures never render wider than 1320 pt or taller than this.
+        let tall = shots.map_or(0.0, |s| capture::tallest(Capture::Shots(s)));
+        let load = |(path, _): &(PathBuf, [u32; 2])| self.images.file_resized(path, [1320.0, tall], scale, SurfaceFit::Fit);
         self.shots = shots.map_or([None, None], |s| [s.before.as_ref().map(load), Some(load(&s.after))]);
+    }
+
+    /// The open PR's capture, before (0) or after (1), could not be read.
+    pub fn broken(&self, side: usize) -> bool {
+        self.shots[side].as_ref().is_some_and(|i| i.error().is_some())
     }
 
     pub fn show(&mut self, tab: usize) {
         self.tab = tab;
         self.hover = None;
+        self.spot = None;
         self.split = 0.5;
         if let Evidence::Interface(c @ Capture::Shots(_)) = self.evidence() {
             // Every change starts uncovered; dragging right brings the old page back over it.
@@ -371,6 +416,24 @@ impl App {
         }
     }
 
+    /// Uncovers the next part that changed, on a PR without findings. Returns which one.
+    pub fn next_change(&mut self) -> Option<usize> {
+        let c = self.pr().evidence.iter().position(|e| matches!(e, Evidence::Interface(Capture::Shots(_))))?;
+        let Evidence::Interface(shots) = self.pr().evidence[c] else { return None };
+        let marks = capture::marks(shots);
+        if marks.is_empty() {
+            return None;
+        }
+        let last = self.spot;
+        if c != self.tab {
+            self.show(c);
+        }
+        let at = last.map_or(0, |i| (i + 1) % marks.len());
+        self.spot = Some(at);
+        self.split = self.split.min((marks[at].rect[0] / capture::size(shots).0 - 0.04).max(0.0));
+        Some(at)
+    }
+
     pub fn step(&mut self, by: i32) {
         let v = self.visible();
         let Some(at) = v.iter().position(|&i| i == self.sel) else {
@@ -393,10 +456,14 @@ impl App {
     /// Keeps the open PR if the list still has it, and opens the first one if not.
     pub fn settle_selection(&mut self) {
         let v = self.visible();
-        if !v.contains(&self.sel)
-            && let Some(&first) = v.first()
-        {
+        if v.contains(&self.sel) {
+            return;
+        }
+        if let Some(&first) = v.first() {
             self.open(first);
+        } else {
+            self.put_away();
+            self.confirming = false;
         }
     }
 
@@ -404,7 +471,7 @@ impl App {
         let at = self.visible().iter().position(|&i| i == self.sel).unwrap_or(0);
         self.undo = Some((self.sel, self.status[self.sel], said));
         self.status[self.sel] = to;
-        self.composing = false;
+        self.put_away();
         self.confirming = false;
         // Whatever took its place in the list is next.
         let v = self.visible();
@@ -416,12 +483,12 @@ impl App {
     }
 
     pub fn merge(&mut self) {
-        if !matches!(self.status[self.sel], Status::New | Status::Decision | Status::Ready) {
+        if !self.listed() || !matches!(self.status[self.sel], Status::New | Status::Decision | Status::Ready) {
             return;
         }
         if self.status[self.sel] == Status::Decision && !self.confirming {
             self.confirming = true;
-            self.composing = false;
+            self.put_away();
             return;
         }
         if self.record(self.sel, Some((Verdict::Approved, Vec::new()))) {
@@ -431,13 +498,17 @@ impl App {
     }
 
     pub fn compose(&mut self, tx: &mut Tx) {
-        if !matches!(self.status[self.sel], Status::New | Status::Decision | Status::Ready) {
+        if !self.listed() || !matches!(self.status[self.sel], Status::New | Status::Decision | Status::Ready) {
             return;
         }
-        self.composing = true;
-        self.confirming = false;
-        self.include = vec![true; self.pr().findings.len()];
-        self.note = TextEdit::new("");
+        if !self.composing {
+            self.composing = true;
+            self.confirming = false;
+            let (include, note) = self.drafts.remove(&self.sel).unwrap_or_default();
+            let n = self.pr().findings.len();
+            self.include = if include.len() == n { include } else { vec![true; n] };
+            self.note = TextEdit::new(note);
+        }
         tx.focus_when_shown_in("note", "input", true);
     }
 
@@ -496,6 +567,12 @@ impl App {
     }
 }
 
+/// Full page captures pass the 8192 pixels a side the decoder takes by default. They are read row by
+/// row into the size they are shown at, so the memory they end up taking is the same.
+fn image_limits() -> ImageLimits {
+    ImageLimits::default().with_gpu_only(true).with_max_source_side(32_768).with_max_source_pixels(1 << 28)
+}
+
 fn diff_of(p: &Pr) -> DiffState {
     let files = p
         .code
@@ -522,7 +599,8 @@ pub fn group_label(st: Status) -> &'static str {
 fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.key == Key::Escape {
         let had = s.composing || s.confirming || s.undo.is_some() || s.problem.is_some();
-        s.problem = None;
+        let had = had || s.news.is_some();
+        (s.problem, s.news) = (None, None);
         if s.composing || s.confirming {
             view::cancel(s, tx);
         } else {
@@ -530,8 +608,20 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return had;
     }
-    if tx.text_focused() {
+    if s.composing && ev.key == Key::Enter && ev.mods.cmd {
+        view::send_it(s, tx);
+        return true;
+    }
+    if tx.text_focused() || ev.is_command_chord() || ev.mods.logo {
         return false;
+    }
+    if let Key::Text(k) = &ev.key {
+        let k = k.to_lowercase();
+        // One press, one answer: holding a key down must not decide the PRs that follow. And a
+        // stray letter must not decide while a request is being written.
+        if tx.key_repeat() && !matches!(k.as_str(), "j" | "k") || s.composing && matches!(k.as_str(), "a" | "m" | "z") {
+            return true;
+        }
     }
     tx.motion(motion::SNAPPY);
     match &ev.key {
@@ -549,8 +639,10 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             "[" => view::toggle_sidebar(s, tx),
             "n" => {
                 let n = s.pr().findings.len();
-                if n > 0 {
+                if n > 0 && s.listed() {
                     view::point(s, (s.focus + 1) % n, tx);
+                } else if n == 0 {
+                    view::next_change(s, tx);
                 }
             }
             d @ ("1" | "2" | "3") => {
@@ -568,7 +660,7 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// Starts watching the shared folder off the UI thread so frame 1 does no disk I/O.
 fn setup(s: &mut App, wake: Waker) {
-    s.images = ImageCache::new(wake.clone()).with_default_limits(ImageLimits::default().with_gpu_only(true));
+    s.images = ImageCache::new(wake.clone()).with_default_limits(image_limits());
     let (tx, rx) = channel();
     s.arrivals = Some(rx);
     inbox::watch(s.root.clone(), move |v| {
@@ -636,6 +728,14 @@ fn main() {
             ("story-3-speed", |s| {
                 story(s, 2);
                 s.show(1);
+            }),
+            ("story-1-speed", |s| {
+                story(s, 0);
+                s.show(1);
+            }),
+            ("empty-view", |s| {
+                s.repo = Some("harbor-web");
+                s.set_filter(Filter::Only(Status::New));
             }),
             ("sides", |s| s.side_by_side = true),
             ("code", |s| s.show(1)),

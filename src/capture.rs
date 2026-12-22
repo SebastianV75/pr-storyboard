@@ -16,6 +16,17 @@ pub fn size(c: Capture) -> (f32, f32) {
     (w.max(1) as f32, h.max(1) as f32)
 }
 
+/// The tallest a capture is drawn. Most are held to a height that shows the whole page at once. A
+/// long page would end up too thin to read, so it keeps a readable width and the window scrolls.
+pub fn tallest(c: Capture) -> f32 {
+    const WHOLE: f32 = 640.0;
+    const READABLE: f32 = 480.0;
+    /// Twice this is as large as every graphics card takes.
+    const MOST: f32 = 4000.0;
+    let (w, h) = size(c);
+    (READABLE.min(w) / w * h).clamp(WHOLE, MOST)
+}
+
 /// Whether there is a "before" to compare with.
 pub fn has_before(c: Capture) -> bool {
     !matches!(c, Capture::Shots(s) if s.before.is_none())

@@ -525,3 +525,194 @@ fn every_text_can_be_read_in_both_themes() {
         assert!(ratio(t.on_button, t.button) >= 4.5);
     }
 }
+
+fn white_png(w: u32, h: u32) -> Vec<u8> {
+    rune::encode_png_rgba8(w, h, &vec![255; (w * h * 4) as usize]).unwrap()
+}
+
+/// A window that reads `dir`, with its first story open.
+fn start_with(dir: &Dir) -> Rt {
+    let mut rt = start();
+    rt.state.root = dir.0.clone();
+    rt.state.receive(inbox::load_all(&dir.0));
+    rt.state.open(PRS.len());
+    settle(&mut rt);
+    rt
+}
+
+#[test]
+fn a_request_being_written_survives_leaving_and_coming_back() {
+    let mut rt = start();
+    press(&mut rt, "r");
+    click(&mut rt, "include-1");
+    rt.state.note = TextEdit::new("Add a test.");
+    // Pressing the button or the open row again is not starting over.
+    click(&mut rt, "request");
+    click(&mut rt, "pr-482");
+    assert!(rt.state.composing);
+    assert_eq!(&*rt.state.note.text, "Add a test.");
+    click(&mut rt, "pr-317");
+    assert!(!rt.state.composing);
+    press(&mut rt, "r");
+    assert_eq!(&*rt.state.note.text, "");
+    key(&mut rt, Key::Escape);
+    click(&mut rt, "pr-482");
+    press(&mut rt, "r");
+    assert_eq!((&*rt.state.note.text, &rt.state.include[..]), ("Add a test.", &[true, false][..]));
+    // Taking back a request that was sent gives it back too.
+    click(&mut rt, "send");
+    press(&mut rt, "z");
+    press(&mut rt, "r");
+    assert_eq!(&*rt.state.note.text, "Add a test.");
+}
+
+#[test]
+fn stray_letters_do_not_decide_while_a_request_is_written() {
+    let dir = Dir::new("stray");
+    dir.add(&["--metric", "Load,900,300,ms", "--metric", "Size,9,3,kB"]).unwrap();
+    let mut rt = start_with(&dir);
+    press(&mut rt, "r");
+    // Looking at the evidence takes the focus off the note.
+    click(&mut rt, "tab-0");
+    for k in ["a", "m", "z"] {
+        press(&mut rt, k);
+    }
+    assert!(rt.state.composing);
+    assert_eq!(dir.reply().0, 2);
+}
+
+#[test]
+fn holding_a_key_or_a_modifier_does_not_decide() {
+    let mut rt = start();
+    click(&mut rt, "pr-322");
+    let m = KeyEvent::from(Key::Text("m".into()));
+    let mut alt = m.clone();
+    alt.mods.alt = true;
+    rt.key(alt);
+    rt.repeat_key(m.clone());
+    settle(&mut rt);
+    assert_eq!(rt.state.count(None), PRS.len());
+    rt.key(m.clone());
+    for _ in 0..5 {
+        rt.repeat_key(m.clone());
+    }
+    settle(&mut rt);
+    assert_eq!(rt.state.count(None), PRS.len() - 1);
+}
+
+#[test]
+fn control_return_sends_from_anywhere_in_the_composer() {
+    let mut rt = start();
+    press(&mut rt, "r");
+    click(&mut rt, "include-1");
+    let mut send = KeyEvent::from(Key::Enter);
+    (send.mods.cmd, send.mods.ctrl) = (true, true);
+    rt.key(send);
+    settle(&mut rt);
+    assert_eq!(rt.state.asked[0], [PRS[0].findings[0].request]);
+}
+
+#[test]
+fn a_request_that_could_not_be_saved_says_so() {
+    let dir = Dir::new("unsent");
+    dir.add(&["--metric", "Load,900,300,ms"]).unwrap();
+    let mut rt = start_with(&dir);
+    press(&mut rt, "r");
+    rt.state.note = TextEdit::new("Faster.");
+    rt.state.root = dir.0.join("gone");
+    click(&mut rt, "send");
+    assert!(rt.state.composing);
+    assert!(rt.presented("send-problem").is_some());
+}
+
+#[test]
+fn an_empty_view_offers_the_inbox_and_nothing_to_decide() {
+    let mut rt = start();
+    click(&mut rt, "nav-Ready to merge");
+    press(&mut rt, "m");
+    press(&mut rt, "m");
+    assert!(rt.presented("merge").is_none() && rt.presented("show-all").is_some());
+    for k in ["m", "r", "n"] {
+        press(&mut rt, k);
+    }
+    assert!(!rt.state.composing && rt.state.count(None) == PRS.len() - 2);
+    click(&mut rt, "show-all");
+    assert!(rt.presented("merge").is_some());
+}
+
+#[test]
+fn a_repository_filter_shows_and_clears_without_the_sidebar() {
+    let mut rt = start_at((960.0, 600.0));
+    assert!(rt.presented("clear-repo").is_none());
+    press(&mut rt, "[");
+    click(&mut rt, "nav-harbor-api");
+    let n = PRS.iter().filter(|p| p.repo == "harbor-api").count();
+    assert_eq!((rt.state.visible().len(), rt.state.count_in(None, rt.state.repo)), (n, n));
+    click(&mut rt, "clear-repo");
+    assert_eq!(rt.state.visible().len(), PRS.len());
+}
+
+#[test]
+fn a_revision_keeps_the_evidence_being_read_and_says_it_changed() {
+    let dir = Dir::new("live");
+    let png = dir.0.join("x.png");
+    std::fs::write(&png, white_png(1, 1)).unwrap();
+    let args = ["--after", png.to_str().unwrap(), "--metric", "Load,900,300,ms"];
+    dir.add(&args).unwrap();
+    let mut rt = start_with(&dir);
+    click(&mut rt, "tab-1");
+    dir.add(&args).unwrap();
+    let now = inbox::load_all(&dir.0);
+    rt.update(move |s, _| {
+        s.receive(now);
+    });
+    settle(&mut rt);
+    assert!(matches!(rt.state.evidence(), Evidence::Performance(_)));
+    assert!(words(&mut rt).contains("revision 2"));
+    // Damaged since it was sent: it says so instead of showing a blank page.
+    std::fs::write(inbox::folder(&dir.0, "acme/shop", 7).join("after-2.png"), "junk").unwrap();
+    rt.update(|s, _| {
+        s.open(0);
+        s.open(PRS.len());
+    });
+    let _ = rt.state.shots[1].as_ref().unwrap().wait();
+    settle(&mut rt);
+    assert!(rt.presented("no-capture").is_some());
+}
+
+#[test]
+fn a_long_page_keeps_a_readable_width() {
+    let shots = |w, h| Capture::Shots(Box::leak(Box::new(data::Shots { before: None, after: (PathBuf::new(), [w, h]), marks: Vec::new() })));
+    for (w, h, width) in [(1280, 800, 1024.0), (1280, 5000, 480.0), (390, 1600, 390.0)] {
+        let c = shots(w, h);
+        assert!((capture::tallest(c) / h as f32 * w as f32 - width).abs() < 1.0, "{w}x{h}");
+    }
+    assert!(capture::tallest(shots(1280, 90_000)) <= 4000.0);
+}
+
+#[test]
+fn a_mistyped_command_is_refused_and_a_long_wait_is_fine() {
+    assert_eq!(cli::run(&strings(&["replay"])), Some(1));
+    assert_eq!(cli::run(&strings(&["--scene", "code"])), None);
+    let dir = Dir::new("wait");
+    dir.add(&["--metric", "Load,900,300,ms"]).unwrap();
+    let s = inbox::load_all(&dir.0).remove(0);
+    s.decide(&dir.0, Some((Verdict::Changes, vec!["One\ntwo".into(), "Three".into()]))).unwrap();
+    let said = cli::reply(&strings(&["--repo", "acme/shop", "--pr", "7", "--wait", &u64::MAX.to_string()]), &dir.0).unwrap();
+    assert_eq!(said.1, "changes\nOne\n  two\nThree");
+}
+
+#[test]
+fn a_capture_taller_than_the_decoder_takes_by_default_opens() {
+    let dir = Dir::new("tall");
+    let png = dir.0.join("tall.png");
+    std::fs::write(&png, white_png(64, 9000)).unwrap();
+    dir.add(&["--after", png.to_str().unwrap(), "--mark", "0,8800,60,60,Footer"]).unwrap();
+    let mut rt = start_with(&dir);
+    assert!(rt.state.shots[1].as_ref().unwrap().wait().is_ok());
+    settle(&mut rt);
+    assert!(rt.presented("mark-spot-0").is_none(), "it is far below");
+    press(&mut rt, "n");
+    let [_, y, _, h] = rect(&rt, "mark-spot-0");
+    assert!(y > 48.0 && y + h < 900.0, "{y}");
+}
