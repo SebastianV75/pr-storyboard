@@ -164,8 +164,8 @@ While you are not using the window, Twoup tells you when a pull request needs yo
 - **Once for each revision.** Those that come together are a single notification. What you already had on screen is never announced, and coming back to the window takes the notification away.
 - **What it says.** The repository, the number and the title. Code, comments and requests stay in the window.
 - **Press it** to open that pull request.
-- **Turning them off.** The bell above the list. Your choice is remembered.
-- **Where.** On Linux it uses the notifications of your desktop. A desktop that doesn't tell apps when they are hidden, such as Sway, may show the second one late. On macOS it needs `Twoup.app` (not `cargo run`), and the system asks you the first time.
+- **Turning them off.** The bell above the list. Your choice is remembered, and turning them off in one window silences the others.
+- **Where.** On Linux it uses the notifications of your desktop. A desktop that doesn't tell apps when they are hidden, such as Sway, may show the second one late and never announces the pull request that is open in the window. On macOS it needs `Twoup.app` (not `cargo run`), and the system asks you the first time.
 
 ## Shortcuts
 

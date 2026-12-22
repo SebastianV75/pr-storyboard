@@ -6,12 +6,12 @@
 use crate::data::PRS;
 use crate::flow::Group;
 use crate::inbox::{keep, read};
-use crate::{App, Look};
+use crate::{App, Look, Status};
 use rune::{AppHandle, Tx, WakeKey, Waker};
 use rune_notify::{Identity, Notification, Permission};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::fs::{self, File};
+use std::fs::{self, File, TryLockError};
 use std::io;
 use std::path::Path;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -45,12 +45,16 @@ struct Choice {
 #[derive(Debug, PartialEq)]
 pub enum Say {
     Post(Note),
+    /// The same with fewer in it. One that the person dismissed must not come back for that.
+    Fewer(Note),
     /// Wake the window when the wait for others is over: one that is hidden may not keep its own time.
     Later,
     /// The person is looking at the window, or nothing needs them anymore.
     Clear,
     /// They were turned off here, so another window may show them.
     Off,
+    /// The window started to be used, or stopped.
+    Here(bool),
     /// They were turned on, so the system may have to ask the person first.
     Ask,
 }
@@ -68,6 +72,10 @@ pub enum Heard {
     Works(bool),
     /// The system doesn't let Twoup show any.
     Denied,
+    /// They were turned off from another window.
+    Off,
+    /// Another window is in use, and what needs the person is on it.
+    Seen,
 }
 
 pub struct Line {
@@ -87,13 +95,17 @@ pub struct Notices {
     /// They were just turned on, so it has to be said if they can't be.
     asked: bool,
     pub line: Option<Line>,
-    /// What each row needed the person for last, whether it was said or was already on screen.
+    /// What each row needed the person for last, whether it was said or was already on screen. Nothing
+    /// for one that waits: it will need them again.
     known: HashMap<usize, Version>,
     /// Where every row was the last time, whether or not it needed the person.
     last: HashMap<usize, Version>,
     /// Rows nobody has seen since they started to need someone, oldest first.
     unseen: Vec<usize>,
     due: Option<f64>,
+    /// Something was added since the last one was posted.
+    fresh: bool,
+    here: bool,
     posted: bool,
     /// Whether the folder and GitHub had been read the last time.
     sources: (bool, bool),
@@ -152,54 +164,103 @@ fn background(root: &Path, wake: Waker) -> Line {
     let (tell, heard) = channel();
     let root = root.to_owned();
     thread::spawn(move || {
-        let works = |w| {
-            let _ = tell.send(Heard::Works(w));
+        let answer = |h| {
+            let _ = tell.send(h);
             wake();
         };
+        let allowed = || {
+            let (tell, wake) = (tell.clone(), wake.clone());
+            rune_notify::permission(move |p| {
+                let _ = match p {
+                    Permission::Denied => tell.send(Heard::Denied),
+                    Permission::Allowed => tell.send(Heard::Works(true)),
+                    _ => return,
+                };
+                wake();
+            });
+        };
         // Linux says no until its service answers, which may start after Twoup does.
-        let (mut works_now, mut tries) = (false, 0);
-        let mut mine = None;
+        let (mut works, mut tries, mut try_now) = (false, 0, true);
+        let (mut mine, mut here) = (None, None);
+        // Whether there is one on the desktop, and one the system didn't take.
+        let (mut up, mut kept) = (false, None);
         loop {
-            if !works_now {
-                works_now = rune_notify::available();
+            if !works && std::mem::take(&mut try_now) {
+                works = rune_notify::available();
                 tries += 1;
-                if works_now || tries == SOON {
-                    works(works_now);
+                if works || tries == SOON {
+                    answer(Heard::Works(works));
+                }
+                if works {
+                    allowed();
                 }
             }
-            let what = if works_now {
-                said.recv().map_err(|_| RecvTimeoutError::Disconnected)
-            } else {
-                said.recv_timeout(if tries < SOON { Duration::from_millis(100) } else { Duration::from_secs(30) })
-            };
-            let what = match what {
-                Ok(what) => what,
-                Err(RecvTimeoutError::Timeout) => continue,
-                Err(RecvTimeoutError::Disconnected) => return,
+            let what = match kept.take_if(|_| works) {
+                Some(n) => Ok(Say::Post(n)),
+                None if !works => said.recv_timeout(if tries < SOON { Duration::from_millis(100) } else { Duration::from_secs(30) }),
+                None if up => said.recv_timeout(Duration::from_secs(2)),
+                None => said.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
             match what {
-                Say::Post(n) => {
-                    // With several windows open, one of them is enough.
-                    mine = mine.or_else(|| alone(&root));
-                    if mine.is_some() {
-                        rune_notify::post(&Notification::new(ID, n.title).body(n.body).info("pr", n.opens));
+                Err(RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Timeout) => {
+                    try_now = true;
+                    if up && in_use(&root) {
+                        rune_notify::remove(&[ID]);
+                        up = false;
+                        answer(Heard::Seen);
                     }
                 }
-                Say::Later => {
+                Ok(Say::Post(n)) => {
+                    // With several windows open, one of them is enough.
+                    mine = mine.or_else(|| alone(&root));
+                    if !chosen(&root) {
+                        answer(Heard::Off);
+                    } else if mine.is_some() && in_use(&root) {
+                        answer(Heard::Seen);
+                    } else if mine.is_some() && post(&n) {
+                        up = true;
+                    } else if mine.is_some() {
+                        // The service is starting again. It is said when it is back.
+                        (works, tries, kept) = (false, SOON, Some(n));
+                    }
+                }
+                Ok(Say::Fewer(n)) => {
+                    if kept.is_some() {
+                        kept = Some(n);
+                    } else if up {
+                        up = still_there();
+                        if up {
+                            post(&n);
+                        }
+                    }
+                }
+                Ok(Say::Later) => {
                     let wake = wake.clone();
                     thread::spawn(move || {
                         thread::sleep(Duration::from_secs_f64(GATHER + 0.2));
                         wake();
                     });
                 }
-                Say::Clear => rune_notify::remove(&[ID]),
-                Say::Off => {
+                Ok(Say::Clear) => {
                     rune_notify::remove(&[ID]);
-                    mine = None;
+                    (up, kept) = (false, None);
                 }
-                Say::Ask => {
-                    works_now = rune_notify::available();
-                    works(works_now);
+                Ok(Say::Off) => {
+                    rune_notify::remove(&[ID]);
+                    (up, kept, mine) = (false, None, None);
+                }
+                Ok(Say::Here(yes)) => {
+                    drop(here.take());
+                    here = yes.then(|| using(&root)).flatten();
+                    // The person may come from allowing them in the settings of the system.
+                    if here.is_some() && works {
+                        allowed();
+                    }
+                }
+                Ok(Say::Ask) => {
+                    works = rune_notify::available();
+                    answer(Heard::Works(works));
                     let (tell, wake) = (tell.clone(), wake.clone());
                     rune_notify::request_permission(move |p| {
                         if p == Permission::Denied {
@@ -214,9 +275,37 @@ fn background(root: &Path, wake: Waker) -> Line {
     Line { say, heard }
 }
 
+fn post(n: &Note) -> bool {
+    rune_notify::post(&Notification::new(ID, n.title.as_str()).body(n.body.as_str()).info("pr", n.opens.as_str()))
+}
+
+/// Whether the person hasn't dismissed it.
+fn still_there() -> bool {
+    let (tx, rx) = channel();
+    rune_notify::delivered(move |all| {
+        let _ = tx.send(all.iter().any(|d| d.id == ID));
+    });
+    rx.recv_timeout(Duration::from_secs(1)).unwrap_or(false)
+}
+
+fn lock(root: &Path, name: &str) -> Option<File> {
+    File::options().create(true).truncate(false).write(true).open(root.join(name)).ok()
+}
+
+/// Held by every window while it is being used.
+fn using(root: &Path) -> Option<File> {
+    let f = lock(root, "window.lock")?;
+    f.lock_shared().is_ok().then_some(f)
+}
+
+/// Whether the person is using some window. Only the one that posts asks, so nobody else is asking.
+fn in_use(root: &Path) -> bool {
+    lock(root, "window.lock").is_some_and(|f| matches!(f.try_lock(), Err(TryLockError::WouldBlock)))
+}
+
 /// The system lets go of it when Twoup ends, however that is.
 fn alone(root: &Path) -> Option<File> {
-    let f = File::options().create(true).truncate(false).write(true).open(root.join("notify.lock")).ok()?;
+    let f = lock(root, "notify.lock")?;
     f.try_lock().is_ok().then_some(f)
 }
 
@@ -237,7 +326,7 @@ impl App {
     }
 
     fn quiet(&mut self) {
-        (self.notices.unseen, self.notices.due) = (Vec::new(), None);
+        (self.notices.unseen, self.notices.due, self.notices.fresh) = (Vec::new(), None, false);
         if std::mem::take(&mut self.notices.posted) {
             self.notices.say(Say::Clear);
         }
@@ -255,21 +344,42 @@ impl App {
             let now: Version = (self.on_github(at).map(|g| g.head_sha.as_str()), self.story(at).map_or(0, |s| s.revision));
             let last = self.notices.last.insert(at, now).unwrap_or_default();
             let seen = visible && self.sel == at && self.listed();
-            let needs = self.group(at) == Some(Group::Decide);
+            let group = self.group(at);
+            let needs = group == Some(Group::Decide);
             if !needs || seen {
                 let many = self.notices.unseen.len();
                 self.notices.unseen.retain(|i| *i != at);
                 left |= self.notices.unseen.len() < many;
             }
-            if !needs || self.notices.known.insert(at, now) == Some(now) {
+            if group == Some(Group::Waiting) {
+                self.notices.known.remove(&at);
+            }
+            if !needs {
                 continue;
             }
+            let known = self.notices.known.get(&at).copied();
+            // Evidence without an answer is what needs the person, whatever GitHub says of its commit and
+            // whenever it says it. Without any, it is the commit.
+            let evidence = self.status[at] == Status::New && self.story(at).is_some();
+            let news = known.is_none_or(|k| match evidence {
+                true => k.1 != now.1 && !(k.1 == 0 && self.notices.unseen.contains(&at)),
+                false => k.0.zip(now.0).is_some_and(|(a, b)| a != b),
+            });
+            let (head, revision) = known.unwrap_or_default();
+            let both = (now.0.or(head), now.1.max(revision));
             let old = (folder || github) && (folder || last.1 == now.1) && (github || last.0 == now.0);
-            if old || here || seen || !self.notices.watching() {
+            if !news || old || here || seen || !self.notices.on {
+                self.notices.known.insert(at, both);
                 continue;
             }
+            // Said once the system can show it.
+            if !self.notices.watching() {
+                continue;
+            }
+            self.notices.known.insert(at, both);
             self.notices.unseen.retain(|i| *i != at);
             self.notices.unseen.push(at);
+            self.notices.fresh = true;
             self.gather(clock);
         }
         // What is on the desktop would go on counting it.
@@ -310,7 +420,10 @@ impl App {
 
     /// Opens the PR of a notification. Returns whether it is in the window.
     fn open_noticed(&mut self, key: &str) -> bool {
-        let Some(at) = (PRS.len()..self.prs.len()).find(|&at| self.group(at).is_some() && self.prs[at].key() == key) else { return false };
+        let rows = |same: &dyn Fn(&str) -> bool| (PRS.len()..self.prs.len()).filter(|&at| self.group(at).is_some() && same(&self.prs[at].key())).collect::<Vec<_>>();
+        // GitHub may have said who owns the repository after the notification did without it.
+        let longer = rows(&|k| k.strip_suffix(key).is_some_and(|owner| owner.ends_with('/')));
+        let Some(&at) = rows(&|k| k == key).first().or(longer.first().filter(|_| longer.len() == 1)) else { return false };
         if self.repo.is_some_and(|r| r != self.prs[at].repo) {
             self.repo = None;
         }
@@ -323,22 +436,38 @@ impl App {
 pub fn tick(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
     let heard: Vec<Heard> = s.notices.line.iter().flat_map(|l| l.heard.try_iter()).collect();
+    let before = s.notices.watching();
     for h in heard {
-        changed = true;
         match h {
             Heard::Works(w) => {
-                s.notices.works = Some(w);
-                if std::mem::take(&mut s.notices.asked) && !w {
+                changed |= s.notices.works.replace(w) != Some(w);
+                if !w && std::mem::take(&mut s.notices.asked) {
+                    changed = true;
                     s.problem = Some("No notifications here: this system has no service that shows them".into());
                 }
             }
             Heard::Denied => {
+                changed |= s.notices.works.replace(false) != Some(false);
+                s.quiet();
+                if std::mem::take(&mut s.notices.asked) {
+                    changed = true;
+                    s.problem = Some("The system doesn't let Twoup show notifications. Allow them in its settings".into());
+                }
+            }
+            Heard::Off => {
+                changed = true;
                 s.notices.on = false;
                 s.quiet();
-                s.notices.say(Say::Off);
-                s.problem = Some("The system doesn't let Twoup show notifications. Allow them in its settings, then turn them on here".into());
+            }
+            Heard::Seen => {
+                s.notices.posted = false;
+                s.quiet();
             }
         }
+    }
+    if before != s.notices.watching() {
+        // Whether GitHub is read while hidden depends on it.
+        s.look(tx.window_visible(), s.github.aside);
     }
     if s.notices.line.is_some() {
         let pressed = PRESSED.lock().unwrap_or_else(PoisonError::into_inner).take();
@@ -346,21 +475,26 @@ pub fn tick(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
             s.notices.wanted = Some((key, clock + PRESS));
         }
     }
-    if let Some((key, until)) = s.notices.wanted.take() {
+    if let Some((key, until)) = s.notices.wanted.take().filter(|w| clock < w.1) {
         if s.open_noticed(&key) {
             changed = true;
-        } else if clock < until {
+        } else {
             s.notices.wanted = Some((key, until));
         }
     }
     let visible = tx.window_visible();
-    s.look_for_needs(clock, visible, visible && s.github.look == Look::Here);
+    let here = visible && s.github.look == Look::Here;
+    if std::mem::replace(&mut s.notices.here, here) != here {
+        s.notices.say(Say::Here(here));
+    }
+    s.look_for_needs(clock, visible, here);
     match s.notices.due {
         Some(due) if clock >= due => {
             s.notices.due = None;
             if let Some(n) = s.notice() {
                 s.notices.posted = true;
-                s.notices.say(Say::Post(n));
+                let fresh = std::mem::take(&mut s.notices.fresh);
+                s.notices.say(if fresh { Say::Post(n) } else { Say::Fewer(n) });
             }
         }
         Some(due) => tx.wake_at_key(WAKE, due),

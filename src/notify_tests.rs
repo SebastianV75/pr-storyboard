@@ -52,11 +52,11 @@ impl Desk {
     }
 
     fn said(&self) -> Vec<Say> {
-        self.said.try_iter().filter(|s| *s != Say::Later).collect()
+        self.said.try_iter().filter(|s| !matches!(s, Say::Later | Say::Here(_))).collect()
     }
 
     fn posted(&self) -> Vec<Note> {
-        self.said().into_iter().filter_map(|s| if let Say::Post(n) = s { Some(n) } else { None }).collect()
+        self.said().into_iter().filter_map(|s| if let Say::Post(n) | Say::Fewer(n) = s { Some(n) } else { None }).collect()
     }
 
     /// Reads the list again, with a change.
@@ -208,9 +208,9 @@ fn pressing_it_opens_that_one_and_keeps_what_was_being_written() {
     press(&mut d.rt, "r");
     d.rt.update(move |s, _| {
         s.note = rune::TextEdit::new("Half a thought");
-        s.open_noticed("not there");
+        assert!(!s.open_noticed("not there") && !s.open_noticed("hop-901"));
         assert_eq!(s.sel, before);
-        s.open_noticed(&key);
+        assert!(s.open_noticed(key.strip_prefix("ana/").unwrap()), "it was said before its owner was known");
         assert_eq!(s.sel, at);
         assert!(s.drafts.contains_key(&before));
     });
@@ -229,7 +229,10 @@ fn a_press_waits_for_the_list_but_not_forever() {
     assert_eq!((d.rt.state.sel, d.rt.state.notices.wanted.is_none()), (d.rt.state.prs.iter().position(|p| p.id == 950).unwrap(), true));
 
     let sel = d.rt.state.sel;
-    d.rt.update(move |s, _| s.notices.wanted = Some(("ana/shop#999".into(), 0.0)));
+    // The one of before is in the list by now, but too late.
+    let first = key.replace("950", "901");
+    assert!(d.rt.state.prs.iter().any(|p| p.key() == first));
+    d.rt.update(move |s, _| s.notices.wanted = Some((first, 0.0)));
     d.pass();
     assert_eq!((d.rt.state.sel, d.rt.state.notices.wanted.is_none()), (sel, true));
 }
@@ -268,7 +271,7 @@ fn what_is_on_the_desktop_stops_counting_one_that_was_dealt_with() {
     some(&mut d, 901..=903);
     assert_eq!(d.posted()[0].title, "3 pull requests need you");
     some(&mut d, 901..=902);
-    assert_eq!(d.posted().iter().map(|n| n.title.as_str()).collect::<Vec<_>>(), ["2 pull requests need you"]);
+    assert!(matches!(&d.said()[..], [Say::Fewer(n)] if n.title == "2 pull requests need you"), "it doesn't come back if it was dismissed");
     // One is opened on screen without the window being in use.
     d.rt.update(|s, _| {
         let at = s.prs.iter().position(|p| p.id == 902).unwrap();
@@ -286,4 +289,96 @@ fn one_window_is_enough() {
     assert!(first.is_some() && alone(&fake.0).is_none());
     drop(first);
     assert!(alone(&fake.0).is_some());
+}
+
+#[test]
+fn the_evidence_and_the_commit_of_one_delivery_are_said_once() {
+    let mut d = Desk::new("notify-delivery");
+    let (number, repo) = {
+        let i = d.fake.inbox();
+        (needing(&d)[0], i.pulls.iter().find(|p| p.number == needing(&d)[0]).unwrap().repo.clone())
+    };
+    let sent = |d: &mut Desk, revision: u32| {
+        let story = Story { repo: repo.clone(), pr: number, title: "Total".into(), revision, added: inbox::now(), ..blank() };
+        d.rt.update(move |s, _| {
+            s.receive(vec![story]);
+        });
+        d.pass();
+    };
+    let head = |sha: &'static str| move |i: &mut Inbox| i.pulls.iter_mut().filter(|p| p.number == number).for_each(|p| pushed(p, sha));
+    sent(&mut d, 1);
+    assert_eq!(d.posted().len(), 1);
+    // GitHub tells of the push minutes later.
+    d.read(head("two"));
+    assert_eq!(d.said(), []);
+    sent(&mut d, 2);
+    assert_eq!(d.posted().len(), 1);
+    d.read(head("three"));
+    assert_eq!(d.said(), []);
+    // Merged there, or out of its list, and back.
+    d.read(|i| i.pulls.retain(|p| p.number != number));
+    assert_eq!(d.said(), []);
+    d.read(head("three"));
+    assert_eq!(d.said(), []);
+}
+
+#[test]
+fn checks_that_start_late_are_said_when_they_end() {
+    let mut d = Desk::new("notify-late-checks");
+    let number = needing(&d)[0];
+    let ci = |ci: Ci| move |i: &mut Inbox| i.pulls.iter_mut().filter(|p| p.number == number).for_each(|p| {
+        pushed(p, "new");
+        (p.ci, p.fits) = (ci, Fits::Yes);
+    });
+    d.read(ci(Ci::None));
+    assert_eq!(d.posted().len(), 1);
+    d.read(ci(Ci::Running));
+    assert_eq!(d.said(), [Say::Clear]);
+    d.read(ci(Ci::Pass));
+    assert_eq!(d.posted().len(), 1);
+}
+
+#[test]
+fn what_came_before_the_service_is_said_when_it_is_there() {
+    let mut d = Desk::new("notify-service");
+    d.tell.send(Heard::Works(false)).unwrap();
+    d.pass();
+    assert_eq!(d.rt.state.github.look, Look::Away);
+    d.story(901, 1, "One");
+    assert_eq!(d.said(), []);
+    d.tell.send(Heard::Works(true)).unwrap();
+    d.pass();
+    assert_eq!((d.posted().len(), d.rt.state.github.look), (1, Look::Aside));
+}
+
+#[test]
+fn another_window_can_have_seen_it_or_turned_them_off() {
+    let mut d = Desk::new("notify-others");
+    let root = d.fake.0.clone();
+    assert!(!in_use(&root));
+    let (one, two) = (using(&root), using(&root));
+    assert!(one.is_some() && two.is_some() && in_use(&root));
+    drop((one, two));
+    assert!(!in_use(&root));
+
+    d.story(901, 1, "One");
+    d.said();
+    d.tell.send(Heard::Seen).unwrap();
+    d.pass();
+    assert_eq!((d.said(), d.rt.state.notices.unseen.len()), (vec![], 0));
+    d.tell.send(Heard::Off).unwrap();
+    d.story(902, 1, "Two");
+    assert!(d.said().is_empty() && !d.rt.state.notices.on());
+}
+
+#[test]
+fn a_denied_permission_shows_on_the_bell_without_an_interruption() {
+    let mut d = Desk::new("notify-denied");
+    d.tell.send(Heard::Denied).unwrap();
+    d.pass();
+    assert!(!d.rt.state.notices.on() && d.rt.state.problem.is_none());
+    // Allowed since, in the settings of the system.
+    d.tell.send(Heard::Works(true)).unwrap();
+    d.pass();
+    assert!(d.rt.state.notices.on());
 }
