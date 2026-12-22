@@ -78,6 +78,10 @@ pub struct Github {
     pub inbox: Option<github::Inbox>,
     /// Why the last read failed.
     pub trouble: Option<Trouble>,
+    /// The person asked to read it again, and there is no answer yet.
+    pub trying: bool,
+    /// The person asked for the samples, having nothing of their own.
+    pub examples: bool,
     /// What only an open PR needs, for each one opened. The code is in `App::diffs`.
     pub details: HashMap<usize, Details>,
     /// Rows whose PR is no longer open there.
@@ -841,6 +845,20 @@ impl App {
         }
     }
 
+    /// Reads GitHub now, because the person asked.
+    pub fn try_again(&mut self) {
+        let Some(line) = &self.github.line else { return };
+        self.github.trying = line.look.send(Look::Again).is_ok();
+        self.github.version += 1;
+    }
+
+    /// The samples, for someone who has nothing of their own to look at yet.
+    pub fn examples(&mut self, on: bool) {
+        self.github.examples = on;
+        self.show_samples(on);
+        self.settle_selection();
+    }
+
     /// The samples leave the list, or come back if there is nothing real to show.
     fn show_samples(&mut self, on: bool) {
         if std::mem::replace(&mut self.samples, on) == on {
@@ -858,6 +876,10 @@ impl App {
         match news {
             News::Trouble(t) => {
                 self.github.connecting = false;
+                // The same words as before would look as if nothing had been tried.
+                if std::mem::take(&mut self.github.trying) {
+                    self.news = Some(format!("Tried again. {}", t.say()));
+                }
                 self.github.trouble = Some(t);
                 if self.github.inbox.is_none() {
                     self.show_samples(true);
@@ -892,8 +914,12 @@ impl App {
         let first = self.github.inbox.is_none();
         self.github.connecting = false;
         self.github.trouble = None;
+        if std::mem::take(&mut self.github.trying) && now.pulls.is_empty() {
+            self.news = Some("Still nothing for you on GitHub".into());
+        }
         let read = (self.sel, self.listed());
-        self.show_samples(false);
+        self.github.examples &= now.pulls.is_empty();
+        self.show_samples(self.github.examples);
         for at in PRS.len()..self.prs.len() {
             if self.on_github(at).is_some_and(|g| !now.pulls.iter().any(|n| n.same(g))) {
                 self.github.details.remove(&at);

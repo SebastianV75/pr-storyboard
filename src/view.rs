@@ -3,6 +3,7 @@
 use crate::capture;
 use crate::data::{Capture, Evidence, Met, Status};
 use crate::flow::{self, Group, Step};
+use crate::github::{self, Trouble};
 use crate::outbox::{Failure, Stage};
 use crate::theme::*;
 use crate::ui::*;
@@ -158,11 +159,17 @@ pub fn ask_captures(s: &mut App, tx: &mut Tx) {
 
 /// Opens the PR on GitHub, in the browser.
 pub fn open_there(s: &mut App, tx: &mut Tx) {
-    let Some(url) = s.pr().github.map(|g| g.url.as_str()).filter(|u| u.starts_with("https://github.com/")) else { return };
-    let failed = move |s: &mut App, e: String| s.problem = Some(format!("Can't open {url}: {e}"));
+    let Some(url) = s.pr().github.map(|g| g.url.as_str()).filter(|u| u.starts_with(github::SITE)) else { return };
+    open_page(s, url, tx);
+}
+
+fn open_page(s: &mut App, url: &str, tx: &mut Tx) {
+    let to = url.to_owned();
+    let failed = move |s: &mut App, e: String| s.problem = Some(format!("Can't open {to}: {e}"));
+    let later = failed.clone();
     if let Err(e) = tx.open_url_then(url, move |s: &mut App, done, _| {
         if let Err(e) = done {
-            failed(s, e.to_string());
+            later(s, e.to_string());
         }
     }) {
         failed(s, e.to_string());
@@ -556,10 +563,40 @@ fn list(s: &App, t: &Theme, w: f32) -> El {
         .child(head)
         .child(el().grow(1.0).min_h(0.0).w_full().child(col().key("list").w_full().h_full().scroll(ScrollSpec::default()).child(rows)))
         .children((waiting > 0 || s.waiting_open).then(|| waiting_row(s, t, waiting)))
-        .children(s.samples.then(|| text(if s.stories.is_empty() { "Sample data" } else { "Includes sample data" }).key("sample").font(SMALL).color(t.text_3).w_full().px(18.0).py(10.0).border_sides([1.0, 0.0, 0.0, 0.0], t.line)))
-        .children(s.github_note().map(|said| {
-            text(said).key("github-note").role("status").live_region(LiveRegion::Polite).font(SMALL).color(t.text_2).wrap().w_full().px(18.0).py(10.0).border_sides([1.0, 0.0, 0.0, 0.0], t.line)
+        .children(s.samples.then(|| text(if s.stories.is_empty() { "Sample data" } else { "Includes sample data" }).key("sample").font(SMALL).color(t.text_3).grow(1.0)).map(|said| {
+            let hide = s.github.examples.then(|| button(t, "hide-examples", "Hide", None, false).label("Hide the examples").on_press(|s: &mut App, tx: &mut Tx| see_examples(s, false, tx)));
+            row().w_full().items_center().pl(18.0).pr(12.0).py(if hide.is_some() { 5.0 } else { 10.0 }).border_sides([1.0, 0.0, 0.0, 0.0], t.line).child(said).children(hide)
         }))
+        .children(s.github_note().map(|said| {
+            let stuck = s.github.trouble.is_some();
+            let said = text(said).key("github-note").role("status").live_region(LiveRegion::Polite).font(if stuck { BODY } else { SMALL }).color(if stuck { t.text } else { t.text_2 }).wrap().w_full();
+            col().w_full().gap(10.0).px(18.0).pt(10.0).pb(if stuck { 14.0 } else { 10.0 }).border_sides([1.0, 0.0, 0.0, 0.0], t.line).child(said).children(ways_out(s, t))
+        }))
+}
+
+/// What can be done about GitHub not answering. It says why right over this.
+fn ways_out(s: &App, t: &Theme) -> Option<El> {
+    let first = match s.github.trouble.as_ref()? {
+        // It says when it goes on by itself, and asking before that is what it avoids.
+        Trouble::Limited(_) => return None,
+        Trouble::Missing => Some(button(t, "get-gh", "Get GitHub CLI", None, false).on_press(|s: &mut App, tx: &mut Tx| open_page(s, "https://cli.github.com", tx))),
+        Trouble::SignedOut => Some(button(t, "copy-login", "Copy command", None, false).label("Copy command: gh auth login").on_press(|s: &mut App, tx: &mut Tx| {
+            tx.copy("gh auth login");
+            s.news = Some("Copied. Run it in a terminal, then come back".into());
+        })),
+        _ => None,
+    };
+    Some(row().w_full().flex_wrap().gaps(8.0, 8.0).children(first).child(again(s, t, "try-again", "Try again")))
+}
+
+/// Reads GitHub now instead of when its turn comes.
+fn again(s: &App, t: &Theme, key: &str, label: &str) -> El {
+    button(t, key, if s.github.trying { "Trying" } else { label }, None, false).on_press(|s: &mut App, _: &mut Tx| s.try_again())
+}
+
+fn see_examples(s: &mut App, on: bool, tx: &mut Tx) {
+    s.examples(on);
+    hand_focus(tx, open_row(s));
 }
 
 /// What is nobody's turn here yet: folded, but never out of sight.
@@ -749,7 +786,25 @@ fn empty(s: &App, t: &Theme) -> El {
             hand_focus(tx, open_row(s));
         }));
     }
-    page("Nothing to decide", "New pull requests show up here.".into())
+    let Some(i) = &s.github.inbox else { return page("Nothing to decide", "New pull requests show up here.".into()) };
+    let said = format!("Pull requests you open on GitHub as {}, and the ones waiting for your review, show up here.", i.login);
+    // Whoever has looked at one before knows how this goes.
+    let new = s.known.is_empty() && s.stories.is_empty();
+    let guide = || {
+        button(t, "copy-guide", "Copy guide for agents", None, false).help("What to paste into AGENTS.md or CLAUDE.md, so your agent sends a before and after").on_press(|s: &mut App, tx: &mut Tx| {
+            tx.copy(crate::cli::GUIDE);
+            s.news = Some("Copied. Paste it into AGENTS.md or CLAUDE.md".into());
+        })
+    };
+    let ways = row()
+        .flex_wrap()
+        .justify_center()
+        .gaps(8.0, 8.0)
+        .children(new.then(|| button(t, "examples", "See examples", None, true).on_press(|s: &mut App, tx: &mut Tx| see_examples(s, true, tx))))
+        .children(new.then(guide))
+        // With trouble it is under the list, next to why.
+        .children(s.github.trouble.is_none().then(|| again(s, t, "check-now", "Check now")));
+    page("Nothing to decide", said).px(24.0).child(ways)
 }
 
 /// The state of the open PR in one sentence, and what changed since the last look.
@@ -1191,9 +1246,9 @@ fn checks(s: &App, t: &Theme) -> El {
             Some(false) => "failed",
             None => "running",
         };
-        (c.name.as_str(), said, c.passed)
+        (c.name.as_str(), said, c.passed, c.url.as_deref())
     });
-    let mut all: Vec<_> = p.checks.iter().map(|&(name, said, ok)| (name, said, Some(ok))).chain(there).collect();
+    let mut all: Vec<_> = p.checks.iter().map(|&(name, said, ok)| (name, said, Some(ok), None)).chain(there).collect();
     all.sort_by_key(|c| match c.2 {
         Some(false) => 0,
         None => 1,
@@ -1209,13 +1264,24 @@ fn checks(s: &App, t: &Theme) -> El {
             None => "GitHub didn't say which checks there are".into(),
         }),
     };
+    let stuck = said.is_some() && d.is_some_and(|d| retry(d.trouble.as_ref()));
     let mut e = col().w_full().children(said.map(|w| text(w).key("checks-note").role("status").live_region(LiveRegion::Polite).font(BODY).color(t.text_2).wrap().pb(10.0)));
-    for (name, said, passed) in all {
+    e = e.children(stuck.then(|| again(s, t, "checks-again", "Try again").mb(10.0)));
+    for (name, said, passed, url) in all {
         let mark = match passed {
             Some(true) => icon(CHECK, 16.0, t.green),
             Some(false) => icon("M5 5l6 6M11 5l-6 6", 16.0, t.red),
             None => icon("M8 5v3l2 1.500", 16.0, t.text_3),
         };
+        // The names say what failed. Why is a page away.
+        let why = p.github.filter(|_| passed == Some(false)).map(|g| {
+            let to = url.map_or_else(|| format!("{}/checks", g.url), str::to_owned);
+            button(t, &format!("why-{name}"), "See why", None, false).label(format!("See why {name} failed")).my(-4.0).on_press(move |s: &mut App, tx: &mut Tx| {
+                if to.starts_with(github::SITE) {
+                    open_page(s, &to, tx);
+                }
+            })
+        });
         e = e.child(
             row()
                 .w_full()
@@ -1225,7 +1291,8 @@ fn checks(s: &App, t: &Theme) -> El {
                 .border_sides([1.0, 0.0, 0.0, 0.0], t.line)
                 .child(el().pt(1.500).child(mark))
                 .child(text(name.to_owned()).font(BODY).color(t.text).wrap().grow(1.0).min_w(0.0))
-                .child(text(said).font(BODY).color(if passed == Some(false) { t.red } else { t.text_2 }).single_line()),
+                .child(text(said).font(BODY).color(if passed == Some(false) { t.red } else { t.text_2 }).single_line())
+                .children(why),
         );
     }
     e
@@ -1255,6 +1322,11 @@ fn notes(s: &App, t: &Theme) -> El {
     e.children((more > 0).then(|| text(format!("{more} more on GitHub")).font(SMALL).color(t.text_3).pt(10.0)))
 }
 
+/// Whether asking again may help.
+fn retry(why: Option<&Trouble>) -> bool {
+    why.is_some_and(|w| !matches!(w, Trouble::Limited(_)))
+}
+
 /// The code of a PR on GitHub, or why it isn't here.
 fn code_there(s: &App, t: &Theme, k: &Kit, w: f32) -> Option<El> {
     let g = s.pr().github?;
@@ -1272,8 +1344,9 @@ fn code_there(s: &App, t: &Theme, k: &Kit, w: f32) -> Option<El> {
         _ => None,
     };
     let said = said.map(|w| text(w).key("code-note").role("status").live_region(LiveRegion::Polite).font(BODY).color(t.text_2).wrap());
+    let said = said.into_iter().chain(retry(trouble).then(|| again(s, t, "code-again", "Try again")));
     Some(if files == 0 {
-        col().key("code").w_full().h(150.0).px(16.0).center().radius(9.0).fill(t.raised).border(1.0, t.line).children(said)
+        col().key("code").w_full().h(150.0).px(16.0).gap(12.0).center().radius(9.0).fill(t.raised).border(1.0, t.line).children(said)
     } else {
         col().w_full().gap(10.0).children(said).child(code(s, t, k, w))
     })
