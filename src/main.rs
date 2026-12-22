@@ -108,6 +108,9 @@ pub struct Undo {
     later: bool,
 }
 
+/// The commit and the branch it goes into, and the revision of its evidence.
+type Version = (Option<(String, String)>, u32);
+
 pub struct App {
     /// The samples, then what agents sent and what is on GitHub, in the order it came. A PR keeps
     /// its place, so an index is good for as long as the window is open.
@@ -185,6 +188,8 @@ pub struct App {
     pub confirming: bool,
     /// What the question says, for a PR on GitHub.
     pub doubts: Vec<Doubt>,
+    /// The security warnings that were known when the question came up.
+    warned: Vec<github::Warning>,
     /// Decisions on their way to GitHub.
     pub outbox: Outbox,
     /// No decision is taken before this moment: it would be the end of a double press, or about
@@ -193,7 +198,7 @@ pub struct App {
     /// The same, for taking one back.
     pub undo_calm: f64,
     /// What the PR was like when its request was started.
-    asking: (Option<String>, u32),
+    asking: Version,
     pub undo: Option<Undo>,
     /// The notice that offers it is up. `z` works after it goes.
     pub notice: bool,
@@ -272,10 +277,11 @@ impl App {
             drafts: HashMap::new(),
             confirming: false,
             doubts: Vec::new(),
+            warned: Vec::new(),
             outbox: Outbox::default(),
             calm: 0.0,
             undo_calm: 0.0,
-            asking: (None, 0),
+            asking: Version::default(),
             undo: None,
             notice: false,
             notice_due: None,
@@ -722,6 +728,7 @@ impl App {
         self.status[at] = standing(told, decision.as_ref(), g);
         self.asked[at] = decision.map(|d| d.requests).unwrap_or_default();
         let was = (self.prs[at].repo, self.on_github(at).map(|g| &g.head_sha));
+        let moved = self.on_github(at).zip(g).filter(|(old, new)| old.same(new) && !old.base.is_empty() && old.base != new.base).map(|(old, _)| old.base.clone());
         self.prs[at] = Box::leak(Box::new(pr));
         self.github.closed.remove(&at);
         self.put_off(at);
@@ -732,6 +739,14 @@ impl App {
             self.outbox.returned.retain(|i, f| *i != at || f.unsure());
             if self.sel == at {
                 self.confirming = false;
+            }
+        }
+        if let Some(old) = moved {
+            // The same commits are other changes there.
+            self.outbox.moved.entry(at).or_insert(old);
+            if self.sel == at {
+                self.confirming = false;
+                self.news = g.map(|g| format!("#{} goes into {} now", g.number, g.base));
             }
         }
         if self.repo == Some(was.0) && was.0 != self.prs[at].repo && !self.prs.iter().any(|p| p.repo == was.0) {
@@ -1198,15 +1213,16 @@ impl App {
                 let mut doubts = self.doubts(at);
                 if act == Act::Approve {
                     // The rest is for whoever merges it. But nobody can approve what wasn't here to read.
-                    doubts.retain(|d| *d == Doubt::Unread);
+                    doubts.retain(|d| matches!(d, Doubt::Unread | Doubt::Base));
                 }
                 // What appeared while the question was up has to be asked too.
                 let known = self.confirming && doubts.iter().all(|d| self.doubts.contains(d));
                 if known || doubts.is_empty() && (act == Act::Approve || self.outbox.rules.one_key) {
-                    self.queue(act, doubts);
+                    let warned = if self.confirming { std::mem::take(&mut self.warned) } else { Vec::new() };
+                    self.queue(act, doubts, warned);
                 } else {
                     self.put_away();
-                    (self.confirming, self.doubts) = (true, doubts);
+                    (self.confirming, self.doubts, self.warned) = (true, doubts, self.warnings(at));
                 }
             }
             Ok(Yes::Sample) if self.status[at] == Status::Decision && !self.confirming => {
@@ -1268,9 +1284,9 @@ impl App {
         }
     }
 
-    /// Which work the open PR shows: its commit and its evidence.
-    fn version(&self) -> (Option<String>, u32) {
-        (self.on_github(self.sel).map(|g| g.head_sha.clone()), self.story(self.sel).map_or(0, |s| s.revision))
+    /// Which work the open PR shows.
+    fn version(&self) -> Version {
+        (self.on_github(self.sel).map(|g| (g.head_sha.clone(), g.base.clone())), self.story(self.sel).map_or(0, |s| s.revision))
     }
 
     pub fn can_send(&self) -> bool {
@@ -1294,7 +1310,7 @@ impl App {
             said.push(note);
         }
         if self.asks_there() {
-            self.queue(Act::Request(said), Vec::new());
+            self.queue(Act::Request(said), Vec::new(), Vec::new());
             return;
         }
         let was = self.answer_to(self.sel);
@@ -1557,10 +1573,10 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     if late {
         s.load_shots();
     }
-    let was = (s.sel, s.version());
+    let was = (s.sel, s.version(), s.confirming);
     let arrived = take_arrivals(s, tx) | take_news(s, tx);
     // Also when the open PR left and the next one took its place.
-    if arrived && was != (s.sel, s.version()) {
+    if arrived && was != (s.sel, s.version(), s.confirming) {
         s.calm = s.calm.max(clock + LOOK);
     }
     let was = (s.sel, s.version());

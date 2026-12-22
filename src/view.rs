@@ -985,6 +985,9 @@ fn meta(s: &App, t: &Theme) -> El {
     let (a, r) = d.iter().fold((0, 0), |(a, r), f| (a + f.additions(), r + f.deletions()));
     let small = |x: String| text(x).font(SMALL).color(t.text_2).single_line();
     let mut e = row().w_full().flex_wrap().gap(16.0).items_center().child(small(format!("{}, {}", p.agent, ago(&p.age()))));
+    if let Some(g) = p.github.filter(|g| !g.base.is_empty()) {
+        e = e.child(small(format!("into {}", g.base)));
+    }
     if let Some(r) = s.story(s.sel).map(|p| p.revision).filter(|r| *r > 1) {
         e = e.child(small(format!("Revision {r}")));
     }

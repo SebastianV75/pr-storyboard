@@ -64,6 +64,8 @@ pub enum Doubt {
     /// GitHub hasn't worked out yet whether there are conflicts.
     Fits,
     Alarm,
+    /// Its target branch is another one than before.
+    Base,
     /// Its code or its comments are not here, so nobody can have read them.
     Unread,
 }
@@ -77,6 +79,7 @@ impl Doubt {
             Doubt::Changes => "Changes requested",
             Doubt::Fits => "Conflicts not known yet",
             Doubt::Alarm => "Security warning",
+            Doubt::Base => "It goes into another branch now",
             Doubt::Unread => "Not all of it is here to read",
         }
     }
@@ -230,6 +233,8 @@ pub struct Outbox {
     pub returned: HashMap<usize, Failure>,
     /// Security warnings found right before sending. They may not be among the comments here.
     warnings: HashMap<usize, Vec<Warning>>,
+    /// The branch a pull request went into, for those that go into another one since.
+    pub moved: HashMap<usize, String>,
     pub line: Option<Line>,
     /// The pointer is on one of them: none of them is sent meanwhile.
     pub held: bool,
@@ -242,7 +247,7 @@ pub struct Outbox {
 
 impl Default for Outbox {
     fn default() -> Outbox {
-        Outbox { rules: Rules::NOW, orders: Vec::new(), returned: HashMap::new(), warnings: HashMap::new(), line: None, held: false, paused: false, left: None, next: 0 }
+        Outbox { rules: Rules::NOW, orders: Vec::new(), returned: HashMap::new(), warnings: HashMap::new(), moved: HashMap::new(), line: None, held: false, paused: false, left: None, next: 0 }
     }
 }
 
@@ -333,7 +338,7 @@ impl App {
     }
 
     /// The security warnings on a row that are known here.
-    fn warnings(&self, at: usize) -> Vec<Warning> {
+    pub fn warnings(&self, at: usize) -> Vec<Warning> {
         let notes = self.github.details.get(&at).into_iter().flat_map(|d| &d.notes).filter(|n| n.alarm);
         let mut all: Vec<Warning> = notes.map(|n| Warning { who: n.who.clone(), at: n.at, said: n.said.clone() }).collect();
         all.extend(self.outbox.warnings.get(&at).cloned().unwrap_or_default());
@@ -346,13 +351,15 @@ impl App {
         let d = self.github.details.get(&at);
         let mut v = doubts(g);
         v.extend((!self.warnings(at).is_empty()).then_some(Doubt::Alarm));
+        v.extend(self.outbox.moved.get(&at).is_some_and(|b| *b != g.base).then_some(Doubt::Base));
         let read = d.is_some_and(|d| d.trouble.is_none() && (g.files == 0 || d.head.as_ref() == Some(&g.head_sha)));
         v.extend((!read).then_some(Doubt::Unread));
         v
     }
 
     /// Puts a decision about the open pull request on its way. It can be undone until it is sent.
-    pub fn queue(&mut self, act: Act, accepted: Vec<Doubt>) {
+    /// `accepted` and `warned` are what the person was told and said yes to.
+    pub fn queue(&mut self, act: Act, accepted: Vec<Doubt>, warned: Vec<Warning>) {
         let at = self.sel;
         let Some(g) = self.on_github(at) else { return };
         if self.outbox.of(at).is_some() {
@@ -375,12 +382,13 @@ impl App {
         };
         let dir = story.map_or_else(|| inbox::folder(&self.root, &g.repo, g.number), |s| inbox::folder(&self.root, &s.repo, s.pr));
         self.outbox.next += 1;
-        let job = Job { id: self.outbox.next, pull: g.clone(), login, act, warned: if accepted.contains(&Doubt::Alarm) { self.warnings(at) } else { Vec::new() }, accepted, before: self.outbox.returned.get(&at).cloned(), dir, answer };
+        let job = Job { id: self.outbox.next, pull: g.clone(), login, act, warned, accepted, before: self.outbox.returned.get(&at).cloned(), dir, answer };
         self.resume(at);
         self.leave(|s| {
             // `z` is for this one now, not for something decided before it.
             (s.undo, s.notice) = (None, false);
             s.outbox.returned.remove(&at);
+            s.outbox.moved.remove(&at);
             // Only one card for each pull request.
             s.outbox.orders.retain(|o| o.at != at);
             s.outbox.left = None;
@@ -415,6 +423,13 @@ impl App {
 
     /// Takes back what waits about something that is no longer what was on screen.
     pub fn check_orders(&mut self) {
+        if self.confirming && self.yes(self.sel) == Ok(Yes::Merge) {
+            // The question was asked without knowing about these.
+            let now = self.warnings(self.sel);
+            if let Some(said) = unknown(&now, &self.warned) {
+                (self.confirming, self.news) = (false, Some(said));
+            }
+        }
         for i in 0..self.outbox.orders.len() {
             let o = &self.outbox.orders[i];
             if o.stage != Stage::Waiting {
@@ -422,14 +437,18 @@ impl App {
             }
             let revision = self.story(o.at).map_or(0, |s| s.revision);
             let why = match self.on_github(o.at) {
-                None => "It's no longer in your GitHub list: it was closed, or it isn't waiting for you anymore.",
-                Some(g) if !g.same(&o.job.pull) => "It's no longer in your GitHub list. Another repository has one with its number.",
-                Some(g) if g.head_sha != o.job.pull.head_sha => PUSHED,
-                Some(_) if revision != o.job.answer.revision => "The agent sent new evidence. Look at it first.",
-                Some(_) if o.job.act == Act::Merge && self.warnings(o.at).iter().any(|w| !o.job.warned.iter().any(|k| k.is(w))) => "There is a new security warning. Look at it first.",
+                None => "It's no longer in your GitHub list: it was closed, or it isn't waiting for you anymore.".into(),
+                Some(g) if !g.same(&o.job.pull) => "It's no longer in your GitHub list. Another repository has one with its number.".into(),
+                Some(g) if g.head_sha != o.job.pull.head_sha => PUSHED.into(),
+                Some(g) if g.base != o.job.pull.base && !o.job.pull.base.is_empty() => format!("It goes into {} now, not into {}.", g.base, o.job.pull.base),
+                Some(_) if revision != o.job.answer.revision => "The agent sent new evidence. Look at it first.".into(),
+                Some(_) if o.job.act == Act::Merge => match unknown(&self.warnings(o.at), &o.job.warned) {
+                    Some(said) => said,
+                    None => continue,
+                },
                 _ => continue,
             };
-            self.outbox.fail(i, why.into());
+            self.outbox.fail(i, why);
         }
     }
 
@@ -555,8 +574,10 @@ fn deliver(gh: &Gh, root: &Path, job: &Job, last: &mut Option<Now>) -> Result<St
             // Somebody else's answer says nothing about what this person sent before.
             return Err(not(job, refusal(job, now).unwrap_or_default()));
         }
-        // From here on GitHub has answered: what was sent before, if anything, isn't there.
-        refusal(job, now).map_or(Ok(()), |why| Err(plain(job, why)))?;
+        // From here on GitHub has answered: what was sent before, if anything, isn't there. But of the
+        // reviews only the last one is known, so an earlier one may still be.
+        let came = if job.act == Act::Merge { plain } else { not };
+        refusal(job, now).map_or(Ok(()), |why| Err(came(job, why)))?;
         break;
     }
     let method = last.as_ref().map_or("merge", |n| n.method);
@@ -594,14 +615,31 @@ fn deliver(gh: &Gh, root: &Path, job: &Job, last: &mut Option<Now>) -> Result<St
 
 /// GitHub has it already: from here, from another window, or from its own page.
 fn done(job: &Job, now: &Now) -> bool {
-    if now.login != job.login || now.pull.head_sha != job.pull.head_sha {
+    if now.login != job.login {
         return false;
     }
+    // A review stays with its commit, also when there are newer ones.
     let said = |state: &str| now.review.as_ref().is_some_and(|(s, b, at)| s == state && *at == job.pull.head_sha && (job.act == Act::Approve || b.trim() == body(job).trim()));
     match job.act {
-        Act::Merge => now.state == State::Merged,
+        Act::Merge => now.state == State::Merged && now.pull.head_sha == job.pull.head_sha,
         Act::Approve => said("APPROVED"),
         Act::Request(_) => said(if job.pull.mine { "COMMENTED" } else { "CHANGES_REQUESTED" }),
+    }
+}
+
+/// Names every warning that is not among the `known` ones: a yes to what this says covers them all.
+fn unknown(all: &[Warning], known: &[Warning]) -> Option<String> {
+    let mut new: Vec<String> = Vec::new();
+    for w in all.iter().filter(|w| !known.iter().any(|k| k.is(w))) {
+        let said = format!("{}: {}", w.who, w.said.trim_end_matches('.'));
+        if !new.contains(&said) {
+            new.push(said);
+        }
+    }
+    match new.as_slice() {
+        [] => None,
+        [one] => Some(format!("There is a new security warning from {one}. Look at it first.")),
+        many => Some(format!("There are {} new security warnings. From {}. Look at them first.", many.len(), many.join(". From "))),
     }
 }
 
@@ -628,8 +666,8 @@ fn refusal(job: &Job, now: &Now) -> Option<String> {
     }
     match &now.warnings {
         Some(all) => {
-            if let Some(w) = all.iter().find(|w| !job.warned.iter().any(|k| k.is(w))) {
-                return Some(format!("There is a new security warning from {}: {}. Look at it first.", w.who, w.said.trim_end_matches('.')));
+            if let Some(said) = unknown(all, &job.warned) {
+                return Some(said);
             }
         }
         None if job.accepted.contains(&Doubt::Unread) => {}

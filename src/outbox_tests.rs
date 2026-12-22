@@ -812,3 +812,123 @@ fn one_that_was_merged_does_not_hide_another_with_its_number() {
     let at = row(&s, 4);
     assert_eq!(s.group(at), Some(Group::Decide));
 }
+
+/// The list says that a PR goes into another branch.
+fn retarget(rt: &mut Rt, f: &Fake, number: u32) {
+    let mut i = f.inbox();
+    i.pulls.iter_mut().find(|p| p.number == number).unwrap().base = "release".into();
+    rt.update(move |s, _| {
+        s.hear(News::Inbox(i.clone()));
+    });
+    settled(rt);
+}
+
+#[test]
+fn nobody_decides_about_another_branch_without_being_told() {
+    // Before pressing: the page and the question say it.
+    for (number, key, verb) in [(4, "m", "Merge"), (7, "a", "Approve")] {
+        let f = Fake::new("o-retarget");
+        there(&f, number, r#""baseRefName": "main""#, r#""baseRefName": "release""#);
+        let mut rt = open(&f, number);
+        assert!(words(&mut rt).contains("into main"));
+        retarget(&mut rt, &f, number);
+        assert!(words(&mut rt).contains("into release") && words(&mut rt).contains(&format!("#{number} goes into release now")));
+        press(&mut rt, key);
+        assert!(rt.state.confirming && rt.state.outbox.orders.is_empty());
+        assert!(words(&mut rt).contains(&format!("It goes into another branch now. {verb} anyway?")));
+        press(&mut rt, key);
+        send_all(&mut rt);
+        assert_eq!(sent(&f).len(), 1);
+    }
+    // With the question up, it is no longer the same question.
+    let f = Fake::new("o-retarget-asked");
+    let mut i = f.inbox();
+    i.pulls.iter_mut().find(|p| p.number == 4).unwrap().ci = Ci::Fail;
+    let mut rt = open(&f, 4);
+    rt.update(move |s, _| {
+        s.hear(News::Inbox(i.clone()));
+    });
+    settled(&mut rt);
+    press(&mut rt, "m");
+    assert!(rt.state.confirming);
+    retarget(&mut rt, &f, 4);
+    assert!(!rt.state.confirming && rt.state.outbox.orders.is_empty());
+    // While writing, and while waiting.
+    let f = Fake::new("o-retarget-writing");
+    let mut rt = open(&f, 7);
+    press(&mut rt, "r");
+    rt.update(|s, _| s.note = rune::TextEdit::new("Why?".to_owned()));
+    retarget(&mut rt, &f, 7);
+    rt.update(|s, _| s.send());
+    assert!(rt.state.composing && rt.state.outbox.orders.is_empty());
+    let f = Fake::new("o-retarget-waiting");
+    let mut rt = open(&f, 7);
+    let at = rt.state.sel;
+    press(&mut rt, "a");
+    retarget(&mut rt, &f, 7);
+    assert!(why(&rt, at).contains("It goes into release now, not into main") && sent(&f).is_empty());
+}
+
+#[test]
+fn a_yes_to_one_warning_is_not_a_yes_to_the_next() {
+    let f = Fake::new("o-warning-asked");
+    let mut rt = open(&f, 4);
+    let at = rt.state.sel;
+    let warn = |rt: &mut Rt, all: &[&str]| {
+        let notes: Vec<_> = all.iter().zip(1..).map(|(s, at)| crate::github::Note { who: "octocat".into(), said: (*s).into(), place: String::new(), alarm: true, at }).collect();
+        rt.update(move |s, _| {
+            s.github.details.entry(at).or_default().notes = notes.clone();
+            s.check_orders();
+        });
+        settled(rt);
+    };
+    warn(&mut rt, &["Security: one"]);
+    press(&mut rt, "m");
+    assert!(rt.state.confirming);
+    warn(&mut rt, &["Security: one", "Security: two", "Security: three"]);
+    // The question goes away and says why, naming both.
+    let said = words(&mut rt);
+    assert!(!rt.state.confirming && said.contains("Security: two") && said.contains("There are 2 new security warnings"));
+    press(&mut rt, "m");
+    assert!(rt.state.confirming && rt.state.outbox.orders.is_empty());
+    press(&mut rt, "m");
+    assert_eq!(rt.state.outbox.orders.len(), 1);
+}
+
+#[test]
+fn a_review_that_arrived_is_found_under_newer_commits() {
+    let old = "0000000000000000000000000000000000000007";
+    // The push comes before trying again, or while the first one is on its way.
+    for later in [true, false] {
+        let f = Fake::new("o-found");
+        f.set("write", if later { "gone" } else { "cut" });
+        let mut rt = open(&f, 7);
+        let at = rt.state.sel;
+        press(&mut rt, "a");
+        if later {
+            send_all(&mut rt);
+            assert!(why(&rt, at).starts_with("Not confirmed"));
+            there(&f, 7, old, "abc123");
+            f.set("mode", "");
+            rt.update(move |s, _| s.open(at));
+            settled(&mut rt);
+            press(&mut rt, "a");
+            send_all(&mut rt);
+        } else {
+            f.set("slow", "1");
+            leave(&mut rt);
+            for _ in 0..400 {
+                if !sent(&f).is_empty() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            there(&f, 7, old, "abc123");
+            arrive(&mut rt);
+        }
+        // It was approved once, and the new commits are still to decide.
+        assert_eq!((sent(&f).len(), why(&rt, at)), (1, String::new()), "{later}");
+        assert!(words(&mut rt).contains("Approved #7 on GitHub"), "{later}");
+        assert_eq!(rt.state.group(at), Some(Group::Decide));
+    }
+}
