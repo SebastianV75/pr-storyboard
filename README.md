@@ -16,6 +16,7 @@ Downloads for Linux (x86_64, glibc 2.39 or newer) and macOS 13 or newer (Apple s
 - **macOS.** Open the `.dmg` and drag the app to Applications. It isn't notarized, so the first time macOS blocks it: allow it in System Settings › Privacy & Security › Open Anyway. For the command that agents run:
 
   ```sh
+  sudo mkdir -p /usr/local/bin
   sudo ln -s "/Applications/Twoup.app/Contents/MacOS/twoup" /usr/local/bin/twoup
   ```
 

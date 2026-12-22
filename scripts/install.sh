@@ -32,7 +32,7 @@ cat > "$desktop" <<DESKTOP
 Type=Application
 Name=Twoup
 Comment=Review pull requests written by agents
-Exec="$bin_dir/twoup"
+Exec="${bin_dir//%/%%}/twoup"
 Icon=dev.sebasval.twoup
 StartupWMClass=dev.sebasval.twoup
 Terminal=false
