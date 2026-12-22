@@ -6,12 +6,9 @@ interface Props {
 const { code, label } = Astro.props;
 ---
 
-<div class="flex min-w-0 items-start rounded-lg bg-raised">
-  <pre
-    class="min-w-0 flex-1 overflow-x-auto py-4 pl-4 font-mono text-[13px]/6"
-    tabindex="0"
-    role="region"
-    aria-label={label}><code>{code}</code></pre>
+<div class="flex min-w-0 items-start self-start rounded-lg bg-raised">
+  {/* Long lines wrap, so a phone shows the whole command. Copying keeps it as it was written. */}
+  <pre class="min-w-0 flex-1 py-4 pl-4 font-mono text-[13px]/6 wrap-anywhere whitespace-pre-wrap"><code>{code}</code></pre>
   <button
     type="button"
     data-copy={code}
