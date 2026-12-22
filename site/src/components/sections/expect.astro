@@ -1,0 +1,24 @@
+---
+import Fact from "@/components/twoup/fact.astro";
+import Section from "@/components/twoup/section.astro";
+import SectionHeading from "@/components/twoup/section-heading.astro";
+import TextLink from "@/components/twoup/text-link.astro";
+
+// Each fact is one of the README: change them together.
+---
+
+<Section id="expect">
+  <div class="md:col-span-2">
+    <SectionHeading>What to expect before you install it</SectionHeading>
+  </div>
+  <dl class="grid gap-x-gutter gap-y-10 md:col-span-2 md:grid-cols-2 lg:grid-cols-3">
+    <Fact name="Works today" text="Agents send captures, marks and measurements. You approve or ask for changes, and they read your answer. Your open GitHub pull requests, and the ones waiting for your review, are sorted into what needs you and what can wait, each with its reason and its next step. You merge your own and review the others from the app, with ten seconds to undo before anything is sent." />
+    <Fact name="Samples only" text="Problems found for you, your request checked against the result, and behavior timelines. Until you have pull requests of your own, the app opens with seven samples that show where it is going." />
+    <Fact name="Not yet" text="Asking for changes on your own pull request reaches your agent, not GitHub. Captures are not published there either." />
+    <Fact name="On your machine" text="No account, no server and no telemetry. What agents send stays in a folder on your machine, and so does the last copy of what Twoup read from GitHub: delete the folder to remove it. Your agent has to run on the same machine, and captures of a page address or an HTML file need a Chromium-based browser." />
+    <Fact name="With GitHub">
+      Optional. Install <TextLink href="https://cli.github.com">GitHub CLI</TextLink> and sign in once with <code class="type-data whitespace-nowrap">gh auth login</code>. Twoup only writes the merges and reviews you decide in the app, and never sees your token.
+    </Fact>
+    <Fact name="Built with" text="Rust, without Electron. MIT license." />
+  </dl>
+</Section>

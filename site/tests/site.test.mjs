@@ -49,13 +49,13 @@ describe("site", { concurrency: 4 }, () => {
         if (!api) await page.evaluate(() => Object.defineProperty(navigator.clipboard, "writeText", { value: undefined }));
         const button = page.getByRole("button", { name: "Commands to build Twoup from source" });
         await button.scrollIntoViewIfNeeded();
-        await page.locator("#install astro-island:not([ssr])").waitFor({ state: "attached" });
+        await page.locator("#install astro-island:not([ssr])").first().waitFor({ state: "attached" });
         const { width } = await button.boundingBox();
         await button.focus();
         await page.evaluate(() => getSelection().selectAllChildren(document.querySelector("h1")));
         const selected = await page.evaluate(() => getSelection().toString());
         await page.keyboard.press("Enter");
-        const said = page.locator("#install [role=status]");
+        const said = page.locator("#install [role=status]").first();
         await page.waitForFunction((e) => e.textContent === "Copied", await said.elementHandle());
         assert.match(await page.evaluate(() => navigator.clipboard.readText()), /^git clone .*\ncd twoup\n/);
         assert.match(await button.getAttribute("aria-label"), /^Copied: /);
@@ -84,7 +84,7 @@ describe("site", { concurrency: 4 }, () => {
       const button = page.getByRole("button", { name: "Commands to build Twoup from source" });
       await button.scrollIntoViewIfNeeded();
       await button.click();
-      await page.locator("#install [role=status]", { hasText: "Could not copy" }).waitFor({ state: "attached" });
+      await page.locator("#install [role=status]", { hasText: "Could not copy" }).first().waitFor({ state: "attached" });
       assert.match(await button.getAttribute("aria-label"), /^Failed: /);
       assert.equal(await page.locator("textarea[readonly]").count(), 0);
     });

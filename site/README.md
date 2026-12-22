@@ -56,8 +56,7 @@ In `src/config.ts`, change `release` from `null` to `{ version: "0.1.0" }`. The 
 | Headline, main buttons, and the diff next to its page | `src/components/sections/hero.astro` |
 | Works with any agent (`#agents`) | `src/components/sections/agents.astro` |
 | Your GitHub pull requests (`#github`) | `src/components/sections/github.astro` |
-| What works today (`#today`) | `src/components/sections/today.astro` |
-| It stays on your machine | `src/components/sections/local.astro` |
+| What to expect (`#expect`) | `src/components/sections/expect.astro` |
 | Install (`#install`) | `src/components/sections/install.astro` |
 | Footer | `src/components/sections/footer.astro` |
 

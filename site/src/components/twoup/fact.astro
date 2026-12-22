@@ -1,13 +1,13 @@
 ---
-/** A name and what there is to say about it. It goes inside a `dl`. */
+/** A name and what there is to say about it, as text or as content with links. It goes inside a `dl`. */
 interface Props {
   name: string;
-  text: string;
+  text?: string;
 }
 const { name, text } = Astro.props;
 ---
 
 <div class="grid content-start gap-1">
   <dt class="font-medium">{name}</dt>
-  <dd class="text-pretty text-soft">{text}</dd>
+  <dd class="text-pretty text-soft"><slot>{text}</slot></dd>
 </div>
