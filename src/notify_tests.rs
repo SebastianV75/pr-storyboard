@@ -180,7 +180,7 @@ fn they_can_be_turned_off_and_it_is_remembered() {
     d.show();
     d.rt.update(|s, _| s.toggle_notices());
     d.hide();
-    assert_eq!((d.said(), d.rt.state.github.look), (vec![Say::Ask], Look::Aside));
+    assert_eq!((d.said(), d.rt.state.github.look), (vec![Say::Off, Say::Ask], Look::Aside));
     assert!(chosen(&root));
 
     // The system has the last word.
@@ -214,6 +214,69 @@ fn pressing_it_opens_that_one_and_keeps_what_was_being_written() {
         assert_eq!(s.sel, at);
         assert!(s.drafts.contains_key(&before));
     });
+}
+
+#[test]
+fn a_press_waits_for_the_list_but_not_forever() {
+    let mut d = Desk::new("notify-early");
+    d.story(901, 1, "One");
+    let key = d.rt.state.prs.last().unwrap().key().replace("901", "950");
+    let wait = |d: &mut Desk, key: String| d.rt.update(move |s, _| s.notices.wanted = Some((key, f64::MAX)));
+    wait(&mut d, key.clone());
+    d.pass();
+    assert!(d.rt.state.notices.wanted.is_some(), "it isn't in the list yet");
+    d.story(950, 1, "Late");
+    assert_eq!((d.rt.state.sel, d.rt.state.notices.wanted.is_none()), (d.rt.state.prs.iter().position(|p| p.id == 950).unwrap(), true));
+
+    let sel = d.rt.state.sel;
+    d.rt.update(move |s, _| s.notices.wanted = Some(("ana/shop#999".into(), 0.0)));
+    d.pass();
+    assert_eq!((d.rt.state.sel, d.rt.state.notices.wanted.is_none()), (sel, true));
+}
+
+#[test]
+fn the_first_read_of_github_does_not_hide_a_new_revision() {
+    let mut d = Desk::new("notify-first");
+    d.story(901, 1, "One");
+    d.story(902, 1, "Two");
+    d.show();
+    d.rt.update(|s, _| s.github.inbox = None);
+    d.hide();
+    d.said();
+    let inbox = d.fake.inbox();
+    let of = |pr, revision| Story { repo: "ana/shop".into(), pr, title: "One".into(), revision, agent: "Claude Code".into(), added: inbox::now(), ..blank() };
+    let all = vec![of(901, 2), of(902, 1)];
+    d.rt.update(move |s, _| {
+        s.receive(all);
+        s.hear(News::Inbox(inbox));
+    });
+    d.pass();
+    let said = d.posted();
+    assert_eq!(said.iter().map(|n| n.title.as_str()).collect::<Vec<_>>(), ["shop #901 needs you"]);
+}
+
+#[test]
+fn what_is_on_the_desktop_stops_counting_one_that_was_dealt_with() {
+    let mut d = Desk::new("notify-fewer");
+    let story = |pr: u32| Story { repo: "ana/shop".into(), pr, title: format!("Number {pr}"), revision: 1, added: inbox::now(), ..blank() };
+    let some = move |d: &mut Desk, prs: std::ops::RangeInclusive<u32>| {
+        d.rt.update(move |s, _| {
+            s.receive(prs.map(story).collect());
+        });
+        d.pass();
+    };
+    some(&mut d, 901..=903);
+    assert_eq!(d.posted()[0].title, "3 pull requests need you");
+    some(&mut d, 901..=902);
+    assert_eq!(d.posted().iter().map(|n| n.title.as_str()).collect::<Vec<_>>(), ["2 pull requests need you"]);
+    // One is opened on screen without the window being in use.
+    d.rt.update(|s, _| {
+        let at = s.prs.iter().position(|p| p.id == 902).unwrap();
+        s.open(at);
+    });
+    d.rt.set_live_visible(true);
+    d.pass();
+    assert_eq!(d.posted().iter().map(|n| n.title.as_str()).collect::<Vec<_>>(), ["shop #901 needs you"]);
 }
 
 #[test]

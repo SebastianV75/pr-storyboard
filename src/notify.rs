@@ -28,6 +28,8 @@ const GATHER: f64 = 3.0;
 /// Titles named in one that is about several.
 const NAMED: usize = 3;
 const TITLE: usize = 120;
+/// Seconds a press waits for its PR: the list may still be on its way when the press opened the app.
+const PRESS: f64 = 20.0;
 /// How many times the system is asked in a row, a tenth of a second apart, before it counts as a no.
 const SOON: u32 = 50;
 
@@ -47,6 +49,8 @@ pub enum Say {
     Later,
     /// The person is looking at the window, or nothing needs them anymore.
     Clear,
+    /// They were turned off here, so another window may show them.
+    Off,
     /// They were turned on, so the system may have to ask the person first.
     Ask,
 }
@@ -85,12 +89,16 @@ pub struct Notices {
     pub line: Option<Line>,
     /// What each row needed the person for last, whether it was said or was already on screen.
     known: HashMap<usize, Version>,
+    /// Where every row was the last time, whether or not it needed the person.
+    last: HashMap<usize, Version>,
     /// Rows nobody has seen since they started to need someone, oldest first.
     unseen: Vec<usize>,
     due: Option<f64>,
     posted: bool,
     /// Whether the folder and GitHub had been read the last time.
     sources: (bool, bool),
+    /// The PR of the last press while it isn't in the list, and until when to look for it.
+    wanted: Option<(String, f64)>,
 }
 
 impl Notices {
@@ -185,6 +193,10 @@ fn background(root: &Path, wake: Waker) -> Line {
                     });
                 }
                 Say::Clear => rune_notify::remove(&[ID]),
+                Say::Off => {
+                    rune_notify::remove(&[ID]);
+                    mine = None;
+                }
                 Say::Ask => {
                     works_now = rune_notify::available();
                     works(works_now);
@@ -217,6 +229,7 @@ impl App {
             self.notices.say(Say::Ask);
         } else {
             self.quiet();
+            self.notices.say(Say::Off);
         }
         if let Err(e) = choose(&self.root, self.notices.on) {
             self.problem = Some(format!("This choice will not be remembered: {e}"));
@@ -234,29 +247,44 @@ impl App {
     /// window, and `visible` that they may see it.
     fn look_for_needs(&mut self, clock: f64, visible: bool, here: bool) {
         let sources = (self.loaded, self.github.inbox.is_some());
-        // The first time one is read, what it holds was there before.
-        let old = std::mem::replace(&mut self.notices.sources, sources) != sources;
+        let before = std::mem::replace(&mut self.notices.sources, sources);
+        // The first time one is read, what it holds was there before. The other may still bring news.
+        let (folder, github) = (before.0 != sources.0, before.1 != sources.1);
+        let mut left = false;
         for at in PRS.len()..self.prs.len() {
-            if self.group(at) != Some(Group::Decide) {
+            let now: Version = (self.on_github(at).map(|g| g.head_sha.as_str()), self.story(at).map_or(0, |s| s.revision));
+            let last = self.notices.last.insert(at, now).unwrap_or_default();
+            let seen = visible && self.sel == at && self.listed();
+            let needs = self.group(at) == Some(Group::Decide);
+            if !needs || seen {
+                let many = self.notices.unseen.len();
                 self.notices.unseen.retain(|i| *i != at);
+                left |= self.notices.unseen.len() < many;
+            }
+            if !needs || self.notices.known.insert(at, now) == Some(now) {
                 continue;
             }
-            let now = (self.on_github(at).map(|g| g.head_sha.as_str()), self.story(at).map_or(0, |s| s.revision));
-            if self.notices.known.insert(at, now) == Some(now) {
-                continue;
-            }
-            if old || here || !self.notices.watching() || visible && self.sel == at && self.listed() {
+            let old = (folder || github) && (folder || last.1 == now.1) && (github || last.0 == now.0);
+            if old || here || seen || !self.notices.watching() {
                 continue;
             }
             self.notices.unseen.retain(|i| *i != at);
             self.notices.unseen.push(at);
-            if self.notices.due.is_none() {
-                self.notices.due = Some(clock + GATHER);
-                self.notices.say(Say::Later);
-            }
+            self.gather(clock);
+        }
+        // What is on the desktop would go on counting it.
+        if left && self.notices.posted {
+            self.gather(clock);
         }
         if here || self.notices.unseen.is_empty() {
             self.quiet();
+        }
+    }
+
+    fn gather(&mut self, clock: f64) {
+        if self.notices.due.is_none() {
+            self.notices.due = Some(clock + GATHER);
+            self.notices.say(Say::Later);
         }
     }
 
@@ -265,7 +293,8 @@ impl App {
         let unseen = &self.notices.unseen;
         let name = |at: usize| {
             let p = self.prs[at];
-            (format!("{} #{}", p.repo.rsplit('/').next().unwrap_or(p.repo), p.id), p.title.chars().filter(|c| !c.is_control()).take(TITLE).collect::<String>())
+            let plain = |s: &str| s.chars().filter(|c| !c.is_control()).take(TITLE).collect::<String>();
+            (format!("{} #{}", plain(p.repo.rsplit('/').next().unwrap_or(p.repo)), p.id), plain(p.title))
         };
         let opens = self.prs[*unseen.last()?].key();
         if let [one] = unseen[..] {
@@ -279,13 +308,14 @@ impl App {
         Some(Note { title: format!("{} pull requests need you", unseen.len()), body: lines.join("\n"), opens })
     }
 
-    /// Opens the PR of a notification, if it still is in the window.
-    fn open_noticed(&mut self, key: &str) {
-        let Some(at) = (PRS.len()..self.prs.len()).find(|&at| self.group(at).is_some() && self.prs[at].key() == key) else { return };
+    /// Opens the PR of a notification. Returns whether it is in the window.
+    fn open_noticed(&mut self, key: &str) -> bool {
+        let Some(at) = (PRS.len()..self.prs.len()).find(|&at| self.group(at).is_some() && self.prs[at].key() == key) else { return false };
         if self.repo.is_some_and(|r| r != self.prs[at].repo) {
             self.repo = None;
         }
         self.open(at);
+        true
     }
 }
 
@@ -304,6 +334,8 @@ pub fn tick(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
             }
             Heard::Denied => {
                 s.notices.on = false;
+                s.quiet();
+                s.notices.say(Say::Off);
                 s.problem = Some("The system doesn't let Twoup show notifications. Allow them in its settings, then turn them on here".into());
             }
         }
@@ -311,8 +343,14 @@ pub fn tick(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     if s.notices.line.is_some() {
         let pressed = PRESSED.lock().unwrap_or_else(PoisonError::into_inner).take();
         if let Some(key) = pressed {
-            s.open_noticed(&key);
+            s.notices.wanted = Some((key, clock + PRESS));
+        }
+    }
+    if let Some((key, until)) = s.notices.wanted.take() {
+        if s.open_noticed(&key) {
             changed = true;
+        } else if clock < until {
+            s.notices.wanted = Some((key, until));
         }
     }
     let visible = tx.window_visible();
