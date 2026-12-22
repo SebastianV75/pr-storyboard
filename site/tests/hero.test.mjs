@@ -38,6 +38,13 @@ describe("hero", { concurrency: 4 }, () => {
   const near = (value, expected, room = 0.6) =>
     assert.ok(Math.abs(value - expected) <= room, `${value} should be about ${expected}`);
   const opened = (page) => page.waitForTimeout(1600);
+  /** Slows what CSS moves, so a busy machine still finds the opening under way. */
+  const slowed = async (page) => {
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Animation.enable");
+    await cdp.send("Animation.setPlaybackRate", { playbackRate: 0.1 });
+    await page.reload({ waitUntil: "load" });
+  };
 
   test("the whole comparison is in the first screen at 1440 x 900", () =>
     visit({}, async (page) => {
@@ -91,11 +98,12 @@ describe("hero", { concurrency: 4 }, () => {
 
   test("the line opens from the right once, and a scroll takes over from where it is", () =>
     visit({}, async (page) => {
-      await page.reload({ waitUntil: "load" });
+      await slowed(page);
       assert.ok((await at(page)) > 60);
       await page.mouse.wheel(0, 30);
       await page.waitForTimeout(100);
       const taken = await at(page);
+      assert.ok(taken > 70, `it goes on from where it was, not from its rest: ${taken}`);
       await opened(page);
       near(await at(page), taken, 0.1);
       await scrollTo(page, 0);
@@ -103,9 +111,50 @@ describe("hero", { concurrency: 4 }, () => {
       assert.ok((await at(page)) <= taken + 0.1, "it doesn't open again");
     }));
 
+  const line = (page) =>
+    page.locator("[data-line-root]").evaluate((e) => ({
+      opacity: Number(getComputedStyle(e).opacity),
+      visible: getComputedStyle(e).visibility === "visible",
+      // How far up from the bottom of the window it ends.
+      short: parseFloat(e.style.clipPath.split(" ")[2] ?? "0"),
+    }));
+
+  for (const [width, height] of [
+    [1440, 900],
+    [1080, 1920],
+    [2560, 1440],
+  ])
+    test(`${width} x ${height}: the shared line is whole when the page opens`, () =>
+      visit({ viewport: { width, height } }, async (page) => {
+        await opened(page);
+        const { opacity, visible } = await line(page);
+        assert.deepEqual([opacity, visible], [1, true]);
+        assert.equal(await page.getByRole("slider").count(), 1);
+      }));
+
+  // Whatever the last section with a rest is: more of them come after the hero.
+  test("the shared line stays whole over the comparisons, ends where they do, and comes back", () =>
+    visit({}, async (page) => {
+      await opened(page);
+      const bottom = () => page.locator("[data-rest]").last().evaluate((e) => e.getBoundingClientRect().bottom);
+      const end = await bottom();
+      for (const y of [200, 400, Math.round(end - 400)]) {
+        await scrollTo(page, y);
+        const { opacity, visible, short } = await line(page);
+        assert.deepEqual([opacity, visible], [1, true], `at ${y}`);
+        near(short, Math.max(0, 900 - (await bottom())), 1);
+      }
+      await scrollTo(page, Math.round(end + 10));
+      assert.equal((await line(page)).visible, false, "nothing is left of it under the last comparison");
+      await scrollTo(page, 0);
+      const { opacity, visible } = await line(page);
+      assert.deepEqual([opacity, visible], [1, true], "it comes back");
+    }));
+
   test("a drag during the opening takes the line, and it stays there", () =>
     visit({}, async (page) => {
-      await page.reload({ waitUntil: "load" });
+      await slowed(page);
+      assert.ok((await at(page)) > 60);
       const box = await page.locator("#hero [data-stage]").boundingBox();
       await page.mouse.click(box.width * 0.2, box.y + 100);
       await opened(page);

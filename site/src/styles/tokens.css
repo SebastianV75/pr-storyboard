@@ -64,10 +64,10 @@
   --section: 3.5rem;
   --band: 1rem;
   --middle: 50vh; /* where the handle of the line stands before lib/line.ts places it */
-  --stage: 29rem; /* the height of a comparison of two pages */
+  --stage: 30rem; /* the height of a comparison of two pages: the whole diff of the hero fits */
   @variant wide {
     /* What is left of the first screen under the hero's copy, so its whole comparison is in view. */
-    --stage: clamp(29rem, 100svh - 26rem, 35rem);
+    --stage: clamp(30rem, 100svh - 26rem, 35rem);
   }
   @variant sm {
     --page: 1.5rem;

@@ -67,7 +67,8 @@ const marks = (rects: readonly Rect[], outline: Props["outline"]) =>
 const invoicePage: Draw = (width, after, outline) => {
   const small = width < size.w;
   const pad = small ? 16 : 28;
-  const end = width - pad;
+  // As in src/capture.rs, the wide page ends a little before its rules do.
+  const end = width - (small ? pad : 32);
   // The buttons stand at the right end: CSV moves over when the PDF one goes.
   const csv = end - (after === 1 ? 208 : 100);
   const toast = small ? 250 : 312;
@@ -108,7 +109,7 @@ const invoicePage: Draw = (width, after, outline) => {
         const y = 142 + i * 48;
         return (
           <g key={number}>
-            <rect x={pad} y={y} width={end - pad} height="1" fill={paint.rule} />
+            <rect x={pad} y={y} width={width - 2 * pad} height="1" fill={paint.rule} />
             {small ? (
               <>
                 {t(pad, y + 7, client, 13, 500, paint.ink)}
@@ -126,7 +127,7 @@ const invoicePage: Draw = (width, after, outline) => {
           </g>
         );
       })}
-      <rect x={pad} y="334" width={end - pad} height="1" fill={paint.rule} />
+      <rect x={pad} y="334" width={width - 2 * pad} height="1" fill={paint.rule} />
       {after && (
         <>
           {/* The browser's download notice. */}
@@ -179,7 +180,7 @@ const chartPage: Draw = (width, after, outline) => {
           </g>
         );
       })}
-      {after && marks([small ? [20, 51, 186, 30] : [540, 24, 312, 30]], outline)}
+      {after && marks([small ? [22, 55, 182, 22] : [540, 24, 312, 30]], outline)}
     </>
   );
 };
@@ -228,11 +229,12 @@ function Exported({ after = 1, rows, kb, className }: Pick<Props, "after" | "row
   return (
     <div className={cn("@container flex size-full items-center px-page", className)} style={{ background: paint.page, color: paint.ink }}>
       <div
-        className="flex w-full items-center justify-between gap-x-6 gap-y-1 rounded-block border px-6 py-5 type-title tabular-nums @max-wide-capture:flex-col @max-wide-capture:items-start @max-wide-capture:px-4"
+        className="flex w-full items-center justify-between gap-x-6 gap-y-1 rounded-block border px-6 py-5 type-title tabular-nums @max-wide-capture:flex-col @max-wide-capture:items-stretch @max-wide-capture:px-4"
         style={{ background: paint.file, borderColor: paint.fileEdge }}
       >
         <span className="font-medium">invoices.csv</span>
-        <span className="font-normal whitespace-nowrap">
+        {/* At the right at any width, where the line shows the file of the pull request. */}
+        <span className="font-normal whitespace-nowrap @max-wide-capture:text-right">
           {rows ?? (after === 1 ? "1,284" : "4")} rows, {kb ?? (after === 1 ? "212" : "1")} kB
         </span>
       </div>
