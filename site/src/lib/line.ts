@@ -340,6 +340,8 @@ class Line {
     this.endOpening(this.trackOf(section));
     this.trackOf(section).put(x);
     this.schedule();
+    // A section in the middle of something, such as a wipe, may want to end it.
+    (section ?? this.current)?.stage.dispatchEvent(new CustomEvent("line-taken", { bubbles: true }));
   }
 
   private press(e: PointerEvent) {

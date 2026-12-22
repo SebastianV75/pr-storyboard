@@ -54,8 +54,7 @@ In `src/config.ts`, change `release` from `null` to `{ version: "0.1.0" }`. The 
 | --- | --- |
 | Header and navigation | `src/components/sections/header.astro` |
 | Headline, main buttons, and the diff next to its page | `src/components/sections/hero.astro` |
-| Works with any agent (`#agents`) | `src/components/sections/agents.astro` |
-| Your GitHub pull requests (`#github`) | `src/components/sections/github.astro` |
+| The request, what the agent reads and the second revision (`#answer`) | `src/components/sections/answer.astro` |
 | The list that says what needs you (`#queue`) | `src/components/sections/queue.astro` |
 | Numbers with a before (`#numbers`) | `src/components/sections/numbers.astro` |
 | What to expect (`#expect`) | `src/components/sections/expect.astro` |
@@ -69,7 +68,7 @@ What the page says it does should match [What works today](../README.md#what-wor
 - `src/components/interior/`: from [interior.dev](https://www.interior.dev), MIT. Add more with `npx shadcn@latest add @interior/<name>`, then read the code and move it to the tokens. Leave Interior Pro out, it is paid.
 - `src/components/twoup/`: what is Twoup's own, such as the seam, the headline, a block of commands or a section.
 - `src/components/line/`: the shared pieces of the new landing page. See [The line](#the-line).
-- `src/components/demo/`: the sample pull request. `capture.tsx` draws its pages, wide and narrow, and `diff.tsx` its diff. The rest is the demo that the hero used to have, kept for the section that answers: `demo.tsx` holds what happens and `use-seam.ts` moves the seam. It only shows what the app does today: the outlines are the ones `twoup add` finds in those captures, and the commands and their output are the real ones. The agent is scripted, and the page says so. The words and coordinates are in `src/lib/sample.ts`.
+- `src/components/demo/`: the sample pull request. `capture.tsx` draws its pages, wide and narrow, `diff.tsx` its diff, and `answer.tsx` what happens when you ask for changes. It only shows what the app does today: the outlines are the ones `twoup add` finds in those captures, and the commands and their output are the real ones. The agent is scripted, and the page says so. The words and coordinates are in `src/lib/sample.ts`.
 - `src/reference/`: the page with every token and every component in all its states, at `/components` in `npm run dev`, the line at work at `/components/line`, and the sections that compare a list and a number at `/components/sections`, where their tests run. It is never built. A new component goes there too. Tailwind doesn't read this folder, so its pages have their own styles.
 - `src/layouts/page.astro`: the metadata, and the theme before anything is painted.
 - `src/assets/fonts/`: the app's Inter, cut down to the characters the page uses, and IBM's own Latin file of Plex Mono, whose license reserves the name for unmodified files. Other characters fall back to a system font.
@@ -94,11 +93,11 @@ The pieces of [docs/LANDING.md](../docs/LANDING.md). The hero is the first secti
 | Piece | How to use it |
 | --- | --- |
 | `capture.tsx` (in `demo/`) | `sample` (`invoices`, `file`, `charts`, `picker`), `after` for a revision, `outline` (or `"uncover"`), and `alt`. The file takes `rows` and `kb` for numbers that roll |
-| `line.astro` | Nothing to pass. `lib/line.ts` finds the sections and moves the line. To ask for a wipe from an island: `wipe(element, swap, signal)`; aborting the signal cancels it. The first section has to rest at 50, where the opening ends |
+| `line.astro` | Nothing to pass. `lib/line.ts` finds the sections and moves the line. To ask for a wipe from an island: `wipe(element, swap, signal)`; aborting the signal cancels it. When the visitor moves the line over a stage, the stage says `line-taken`, and it bubbles. The first section has to rest at 50, where the opening ends |
 | `comparison.astro` | `rest`, and `narrow` when it rests elsewhere up to 900 px. It takes the whole width, so put it outside of any container |
 | `stage.tsx` | `before` and `after`, as slots or props, `labels`, a `name` for screen readers and a height. It needs no `client:*` |
 | `paired-heading.astro` | `before`, `after` and `level`. Level 1 doesn't move |
-| `rolling-number.tsx` | `from` and `to`, whole numbers from 0 up. It rolls when it arrives, or when an island changes `play` |
+| `rolling-number.tsx` | `from` and `to`, whole numbers from 0 up. It rolls when it arrives, or when an island changes `play`. It keeps the width of the longer one, unless `fit` |
 | `typed-line.tsx` | `text` and `time`. The same, and `finish(element)` from `lib/arrive.ts` ends it |
 | `data-arrive data-sort` on a list | Rows in their final order, each with `data-was`, its first place from 0. Inside, `data-reason` shows when the list is sorted |
 | `data-mark` inside a stage | Shows when the line uncovers it |

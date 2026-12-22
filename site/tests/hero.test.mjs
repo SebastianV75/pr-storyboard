@@ -188,7 +188,7 @@ describe("hero", { concurrency: 4 }, () => {
       near(await at(page), 50);
       await scrollTo(page, 200);
       near(await at(page), 50);
-      await page.getByRole("slider").press("ArrowRight");
+      await page.locator("#hero").getByRole("slider").press("ArrowRight");
       await frames(page);
       near(await at(page), 54);
     }));

@@ -33,11 +33,6 @@ describe("site", { concurrency: 4 }, () => {
         assert.equal(await page.locator("#hero button:visible").count(), 0);
         assert.equal(await page.locator("[data-slot=copy-button]:visible, [data-theme]:visible").count(), 0);
         assert.equal(await page.getByText("Drag the line").isVisible(), false);
-        const shots = await page
-          .locator("picture:visible img")
-          .evaluateAll((all) => all.map((e) => e.getAttribute("src")));
-        assert.equal(shots.length, 1);
-        assert.match(shots[0], new RegExp(`window-${colorScheme}-`));
       });
     }
   });

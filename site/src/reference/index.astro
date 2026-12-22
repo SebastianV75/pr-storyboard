@@ -6,11 +6,9 @@ import light1200 from "@/assets/shots/window-light-1200.webp?url";
 import { Answer } from "@/components/demo/answer";
 import { Capture } from "@/components/demo/capture";
 import { ChangedPart } from "@/components/demo/changed-part";
-import { Demo } from "@/components/demo/demo";
 import { Diff } from "@/components/demo/diff";
 import { RequestForm } from "@/components/demo/request-form";
 import { Shortcut } from "@/components/demo/shortcut";
-import { SideTag } from "@/components/demo/side-tag";
 import { CopyFace } from "@/components/interior/copy-button";
 import Comparison from "@/components/line/comparison.astro";
 import PairedHeading from "@/components/line/paired-heading.astro";
@@ -198,26 +196,13 @@ const anchor = (name: string) => name.toLowerCase().replaceAll(/\W+/g, "-");
         <Specimen name="Capture, date picker, outlined" wide><Capture sample="picker" after={1} outline /></Specimen>
         <Specimen name="Capture, the exported file" wide><Capture sample="file" after={2} /></Specimen>
         <Specimen name="Diff" wide><Diff /></Specimen>
-        {([undefined, "focus-visible"] as const).map((is) => (
-          <Specimen name={`Seam with its handle and SideTag, ${is ? "focus" : "rest"}`} is={is} wide>
-            <div class="stage">
-              <input type="range" class="peer sr-only" aria-label="Divider" />
-              <Seam handle className="inset-y-0 peer-focus-visible:[&>span]:ring-3" />
-              <SideTag side="before" />
-              <SideTag side="after" />
-            </div>
-          </Specimen>
-        ))}
       </div>
       <div class="columns">
-        <Specimen name="RequestForm" wide><RequestForm note={pr.note} /></Specimen>
-        <Specimen name="RequestForm, empty" wide><RequestForm note="" /></Specimen>
-        <Specimen name="Answer, sent" wide><Answer step="sent" revision={1} request={pr.note} /></Specimen>
-        <Specimen name="Answer, second revision" wide><Answer step="sent" revision={2} request={pr.note} /></Specimen>
-        <Specimen name="Answer, approved with problems" wide><Answer step="approved" revision={1} request={pr.note} /></Specimen>
-        <Specimen name="Answer, approved" wide><Answer step="approved" revision={2} request={pr.note} /></Specimen>
+        <Specimen name="RequestForm" wide><RequestForm id="ref-request" note={pr.note} sent={false} /></Specimen>
+        <Specimen name="RequestForm, sent" wide><RequestForm id="ref-sent" note={pr.note} sent /></Specimen>
+        <Specimen name="RequestForm, empty" wide><RequestForm id="ref-empty" note="" sent={false} /></Specimen>
       </div>
-      <Specimen name="Demo, working" wide><div data-hero><Demo client:load /></div></Specimen>
+      <Specimen name="Answer, working" wide><div style="--rest: 44%; --rest-narrow: 4%; --split: 44%"><Answer client:load /></div></Specimen>
     </section>
   </main>
 </Page>
@@ -300,11 +285,6 @@ const anchor = (name: string) => name.toLowerCase().replaceAll(/\W+/g, "-");
   .mark {
     height: 3rem;
     border: 2px solid #2864d8;
-  }
-  .stage {
-    position: relative;
-    height: 8rem;
-    background: #fff;
   }
 </style>
 

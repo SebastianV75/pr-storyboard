@@ -1,45 +1,56 @@
-import type { RefObject } from "preact";
 import { Shortcut } from "@/components/demo/shortcut";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { pr } from "@/lib/sample";
 
 interface Props {
+  id: string;
   note: string;
-  box?: RefObject<HTMLTextAreaElement | null>;
+  /** Once sent, the text stays and the button starts over. */
+  sent: boolean;
   onNote?: (note: string) => void;
   onSend?: () => void;
-  onCancel?: () => void;
+  onReset?: () => void;
 }
 
-/** Where the visitor writes what the agent should change. */
-export function RequestForm({ note, box, onNote, onSend, onCancel }: Props) {
+/** Where the visitor writes what the agent should change. It is already written. */
+export function RequestForm({ id, note, sent, onNote, onSend, onReset }: Props) {
   return (
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        onSend?.();
+        (sent ? onReset : onSend)?.();
       }}
     >
-      <label htmlFor="request" className="type-note text-soft">
-        What {pr.agent} should change. We wrote one for you, edit it if you like.
+      <label htmlFor={id} className="type-note text-soft">
+        What {pr.agent} should change
       </label>
       <Textarea
-        ref={box}
-        id="request"
-        rows={3}
+        id={id}
         className="mt-2"
+        // Longer than this, the answer would not fit its terminal.
+        maxLength={140}
+        readOnly={sent}
         value={note}
         onInput={(e) => onNote?.(e.currentTarget.value)}
+        onKeyDown={(e) => {
+          if (sent || e.key !== "Enter" || !(e.ctrlKey || e.metaKey) || !note.trim()) return;
+          e.preventDefault();
+          onSend?.();
+        }}
       />
-      <div className="mt-3 flex flex-wrap gap-2">
-        <Button type="submit" size="lg" disabled={!note.trim()}>
-          Send <Shortcut>Ctrl Enter</Shortcut>
-        </Button>
-        <Button type="button" size="lg" variant="ghost" onClick={onCancel}>
-          Cancel <Shortcut>Esc</Shortcut>
-        </Button>
-      </div>
+      {/* One button for both, so it keeps the focus. A double click or a key held down counts once. */}
+      <Button
+        type="submit"
+        size="lg"
+        variant={sent ? "outline" : "default"}
+        className="mt-3 noscript:hidden"
+        disabled={!sent && !note.trim()}
+        onClick={(e) => e.detail > 1 && e.preventDefault()}
+        onKeyDown={(e) => e.repeat && e.preventDefault()}
+      >
+        {sent ? "Start over" : <>Request changes <Shortcut>Ctrl Enter</Shortcut></>}
+      </Button>
     </form>
   );
 }

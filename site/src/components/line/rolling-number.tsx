@@ -9,6 +9,8 @@ interface Props {
    * it, an island decides: `false` stands at `from` and `true` rolls to `to`.
    */
   play?: boolean;
+  /** Columns the value doesn't use take no room, for a number inside a sentence. */
+  fit?: boolean;
   className?: string;
 }
 
@@ -20,12 +22,13 @@ const EMPTY = "10";
  * A number that rolls from one value to another, digit by digit. It is as wide as the longest of the
  * two, and aligned to the right. It is read aloud as one text, the value it stands for.
  */
-export function RollingNumber({ from, to, play, className }: Props) {
+export function RollingNumber({ from, to, play, fit, className }: Props) {
   const longest = Math.max(format(from).length, format(to).length);
   const [start, end] = [from, to].map((n) => format(n).padStart(longest));
   return (
     <span
       data-piece="number"
+      data-fit={fit ? "" : undefined}
       data-arrive={play === undefined ? "" : undefined}
       data-motion={play === undefined ? undefined : play ? "playing" : "waiting"}
       className={cn("inline-flex whitespace-nowrap tabular-nums", className)}

@@ -19,6 +19,14 @@
     opacity: var(--from-shown);
   }
 }
+/* With `data-fit`, a column the value doesn't use takes no room. Twice the width of a digit is never
+   in the way of one that shows. */
+[data-fit] [data-digit] {
+  max-width: calc(var(--to-shown) * 2ch);
+  [data-motion="waiting"]& {
+    max-width: calc(var(--from-shown) * 2ch);
+  }
+}
 [data-piece="typed"][data-motion="waiting"] {
   clip-path: inset(0 100% 0 0);
 }
@@ -50,7 +58,7 @@
 
   [data-piece="number"][data-motion="playing"] :is([data-digit], [data-digit] > *) {
     transition: var(--time-roll) var(--ease-out) calc((var(--place) - 1) * 60ms);
-    transition-property: opacity, transform;
+    transition-property: opacity, transform, max-width;
   }
 
   /* A command being typed. */

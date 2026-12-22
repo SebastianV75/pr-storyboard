@@ -118,7 +118,6 @@
   --color-capture-mark: #2864d8;
   --color-capture-ring: oklch(48.8% 0.243 264.376);
   --color-capture-tag: #2c2c2a;
-  --color-capture-tag-hover: #171817;
   --color-on-capture-tag: #ffffff;
 
   /* A diff is dark in both themes, as a capture is light in both. */
@@ -190,7 +189,7 @@
   --z-index-over: 10; /* over its neighbors */
   --z-index-skip: 20; /* over the page */
 
-  /* MOTION. How long the seam of the demo takes to move by itself is in components/demo/use-seam.ts. */
+  /* MOTION. How long the line takes to move by itself is in lib/line.ts. */
   --default-transition-duration: 150ms;
   --default-transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
   --transition-duration-press: var(--time-press);
