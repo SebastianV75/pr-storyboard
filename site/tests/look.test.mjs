@@ -80,6 +80,43 @@ describe("look", { concurrency: 4 }, () => {
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
       }));
 
+  for (const [width, height] of [
+    [1440, 900],
+    [1366, 768],
+    [1280, 800],
+    [901, 900],
+    [768, 1024],
+    [430, 932],
+    [412, 915],
+    [390, 844],
+    [320, 640],
+  ])
+    test(`${width} x ${height}: each sample shows its change at the line's rest, untouched`, () =>
+      visit({ viewport: { width, height } }, async (page) => {
+        await bring(page, "#look [data-stage]", 0.15);
+        await page.locator("#look astro-island:not([ssr])").waitFor({ state: "attached" });
+        await page.waitForTimeout(900);
+        const line = (await at(page)) * (width / 100);
+        near(line, width * 0.62, 6);
+        for (const name of Object.keys(sentences)) {
+          await button(page, name).click();
+          await page.waitForTimeout(400);
+          const shown = await outlines(page);
+          assert.ok(shown.length && shown.every(Boolean), `${name}: ${shown}`);
+          if (width > 900) {
+            const sentence = await page.locator("#look p[aria-hidden] span").first().boundingBox();
+            assert.ok(sentence.x > line, `the line at ${line} crosses the sentence at ${sentence.x}`);
+          }
+        }
+        await button(page, "Date picker").click();
+        await page.waitForTimeout(400);
+        // The first rectangle of each drawing is the phone.
+        const phone = (side) => page.locator(`#look [data-stage] > :nth-child(${side}) [data-sample="picker"] svg:visible > rect`).first().boundingBox();
+        const [was, is] = [await phone(1), await phone(2)];
+        assert.ok(was.x >= 0 && was.x + was.width < line, `before: ${JSON.stringify(was)}, line ${line}`);
+        assert.ok(is.x > line && is.x + is.width <= width, `after: ${JSON.stringify(is)}, line ${line}`);
+      }));
+
   test("changing the sample changes capture, sentence and mark, and keeps the line", () =>
     visit({}, async (page) => {
       await show(page);

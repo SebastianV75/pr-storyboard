@@ -14,7 +14,7 @@ const shown = {
   picker: "group-data-[shown=picker]/look:visible group-data-[shown=picker]/look:opacity-100",
   invoices: "group-data-[shown=invoices]/look:visible group-data-[shown=invoices]/look:opacity-100",
 };
-const layer = "invisible absolute inset-0 pt-11 opacity-0 transition-[opacity,visibility] duration-state ease-out group-data-instant/look:transition-none";
+const layer = "invisible absolute inset-0 opacity-0 transition-[opacity,visibility] duration-state ease-out group-data-instant/look:transition-none";
 ---
 
 <Comparison rest={62} id="look" class="py-section">
@@ -24,14 +24,14 @@ const layer = "invisible absolute inset-0 pt-11 opacity-0 transition-[opacity,vi
       <div slot="before" class="size-full bg-capture">
         {looks.map(({ sample }) => (
           <div data-sample={sample} class:list={[layer, shown[sample]]}>
-            <Capture sample={sample} />
+            <Capture sample={sample} className="pt-11" />
           </div>
         ))}
       </div>
       <div slot="after" class="size-full bg-capture">
         {looks.map(({ sample, alt }) => (
           <div data-sample={sample} class:list={[layer, shown[sample]]}>
-            <Capture sample={sample} after={1} outline="uncover" alt={alt} />
+            <Capture sample={sample} after={1} outline="uncover" alt={alt} className="pt-11" />
           </div>
         ))}
       </div>

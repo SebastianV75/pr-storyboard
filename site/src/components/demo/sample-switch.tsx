@@ -20,11 +20,12 @@ export function SampleSwitch() {
   }
 
   return (
-    <div ref={root} className="flex flex-col gap-3 px-page pt-4 wide:flex-row wide:items-center wide:justify-between">
+    // The columns of the heading, so the line at its rest crosses neither the buttons nor the sentence.
+    <div ref={root} className="grid gap-y-3 pt-4 wide:grid-cols-[var(--rest)_minmax(0,1fr)] wide:items-center">
       <div
         role="group"
         aria-label="Sample"
-        className="relative grid grid-cols-3 rounded-block border wide:w-fit noscript:hidden in-[astro-island[ssr]]:invisible"
+        className="relative mx-page grid grid-cols-3 rounded-block border wide:mr-half-gutter wide:w-fit noscript:hidden in-[astro-island[ssr]]:invisible"
       >
         {/* A third of the group, so moving it is a transform. */}
         <span
@@ -52,7 +53,7 @@ export function SampleSwitch() {
         ))}
       </div>
       {/* The three sentences share one place, so one fades into the next. */}
-      <p aria-hidden="true" className="grid type-note text-soft wide:text-right">
+      <p aria-hidden="true" className="grid px-page type-note text-soft wide:col-start-2 wide:pl-half-gutter">
         {looks.map(({ sample, says }, i) => (
           <span
             key={sample}
