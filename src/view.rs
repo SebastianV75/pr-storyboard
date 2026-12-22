@@ -600,12 +600,12 @@ fn ways_out(s: &App, t: &Theme) -> Option<El> {
 
 /// Reads GitHub now instead of when its turn comes.
 fn again(s: &App, t: &Theme, key: &str, label: &str) -> El {
-    button(t, key, if s.github.trying { "Trying" } else { label }, None, false).on_press(|s: &mut App, _: &mut Tx| s.try_again())
+    button(t, key, if s.trying() { "Trying" } else { label }, None, false).on_press(|s: &mut App, _: &mut Tx| s.try_again())
 }
 
 fn see_examples(s: &mut App, on: bool, tx: &mut Tx) {
     s.examples(on);
-    hand_focus(tx, open_row(s));
+    hand_focus(tx, if s.listed() { open_row(s) } else { "examples".into() });
 }
 
 /// What is nobody's turn here yet: folded, but never out of sight.
@@ -772,9 +772,11 @@ fn empty(s: &App, t: &Theme) -> El {
             .grow(1.0)
             .h_full()
             .center()
+            .min_w(0.0)
+            .px(24.0)
             .gap(6.0)
             .child(text(title.to_owned()).role("heading").level(1).font(TITLE).color(t.text))
-            .child(text(said).font(BODY).color(t.text_2))
+            .child(text(said).key("empty-said").font(BODY).color(t.text_2).wrap().align(Align::Center).max_w(520.0))
             .child(el().h(10.0))
     };
     if s.github.connecting {
@@ -813,7 +815,7 @@ fn empty(s: &App, t: &Theme) -> El {
         .children(new.then(guide))
         // With trouble it is under the list, next to why.
         .children(s.github.trouble.is_none().then(|| again(s, t, "check-now", "Check now")));
-    page("Nothing to decide", said).px(24.0).child(ways)
+    page("Nothing to decide", said).child(ways)
 }
 
 /// The state of the open PR in one sentence, and what changed since the last look.
