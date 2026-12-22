@@ -38,7 +38,7 @@ reply
 
 setup
   [FOLDER]                    The project; without it, the one you are in
-  --file NAME                 Where to write, instead of the AGENTS.md or CLAUDE.md it finds
+  --file NAME                 Where to write, or to undo, instead of the files it finds
   --yes                       Write it without asking
   --undo                      Take the instructions out again
 
@@ -47,7 +47,7 @@ setup shows what it will write and asks first. Running it again updates its part
 reply prints \"waiting\", \"approved\", \"merged\", or \"changes\" followed by one request per line. A
 request that takes several lines goes on with two spaces in front. It also prints what was decided
 about a pull request on GitHub that nobody sent evidence for.
-Exit codes: 0 answered, 2 still waiting, 1 error.";
+Exit codes: 0 done or answered, 2 still waiting or, for setup, nothing was written, 1 error.";
 
 pub const GUIDE: &str = "\
 ## Show visual changes in Twoup

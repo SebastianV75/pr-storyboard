@@ -130,7 +130,7 @@ fn what_was_pasted_by_hand_is_taken_over_unless_it_was_changed() {
 
     let mine = format!("{HEADING}\n\nOnly for the shop.\n");
     r.set("AGENTS.md", &mine);
-    assert!(r.run("", Some(true)).0.unwrap_err().contains("changed by hand"));
+    assert!(r.run("", Some(true)).0.unwrap_err().contains("not the one of this version"));
     r.set("AGENTS.md", "<!-- twoup:start -->\nno end\n");
     assert!(r.run("", Some(true)).0.unwrap_err().contains("out of place"));
     assert!(r.run("--undo", Some(true)).0.is_err());
@@ -194,4 +194,126 @@ fn what_it_should_not_touch_is_left_alone() {
     }
     let nowhere = env::temp_dir().canonicalize().unwrap();
     assert!(run(&[], &nowhere, &mut |_| Some(true)).unwrap_err().contains("not in a git repository"));
+}
+
+#[test]
+fn an_example_in_a_block_of_code_is_not_its_part() {
+    let r = Repo::new("code");
+    let example = format!("# Docs\n\n```md\n{START}\n{GUIDE}\n{END}\n```\n\n~~~\n<!-- twoup:start\n~~~\n");
+    r.set("AGENTS.md", &example);
+    assert!(r.yes("--undo").starts_with("Nothing to take out"));
+    r.yes("");
+    assert!(r.get("AGENTS.md").starts_with(&example));
+    assert!(r.yes("").starts_with("Already connected"));
+    r.yes("--undo");
+    assert_eq!(r.get("AGENTS.md"), example);
+
+    // A block that never ends doesn't hide what is written after it.
+    r.set("AGENTS.md", "```\nforgot\n");
+    r.yes("");
+    assert!(r.yes("").starts_with("Already connected"));
+    r.yes("--undo");
+    assert_eq!(r.get("AGENTS.md"), "```\nforgot\n");
+}
+
+#[test]
+fn a_file_that_was_empty_is_not_deleted() {
+    let r = Repo::new("empty");
+    r.set("AGENTS.md", "");
+    assert!(r.yes("--undo").starts_with("Nothing to take out"));
+    assert!(r.has("AGENTS.md"));
+    r.yes("");
+    r.yes("--undo");
+    assert_eq!(r.get("AGENTS.md"), "");
+    // Nor one that another is a link to.
+    fs::remove_file(r.0.join("AGENTS.md")).unwrap();
+    r.yes("");
+    symlink("AGENTS.md", r.0.join("CLAUDE.md")).unwrap();
+    r.yes("--undo");
+    assert_eq!(r.get("CLAUDE.md"), "");
+}
+
+#[test]
+fn undo_finds_every_file_and_says_where_it_looked() {
+    let r = Repo::new("everywhere");
+    r.yes("--file GEMINI.md");
+    let said = r.yes("--undo");
+    assert!(said.contains("AGENTS.md or CLAUDE.md") && said.contains("--file"), "{said}");
+    assert!(r.yes("--undo --file GEMINI.md").starts_with("Disconnected"));
+
+    // Claude's file was connected before it started to bring in the other.
+    r.set("CLAUDE.md", "Hi\n");
+    r.yes("");
+    let old = r.get("CLAUDE.md");
+    let both = format!("See @AGENTS.md for rules.\n{old}");
+    r.set("AGENTS.md", "Rules\n");
+    r.set("CLAUDE.md", &both);
+    r.yes("");
+    assert_eq!((r.get("CLAUDE.md").as_str(), r.get("AGENTS.md").matches(GUIDE).count()), ("See @AGENTS.md for rules.\nHi\n", 1));
+    r.set("CLAUDE.md", &both);
+    r.yes("--undo");
+    assert_eq!((r.get("AGENTS.md"), r.get("CLAUDE.md")), ("Rules\n".into(), "See @AGENTS.md for rules.\nHi\n".into()));
+
+    let r = Repo::new("dot-claude");
+    fs::create_dir(r.0.join(".claude")).unwrap();
+    r.set(".claude/CLAUDE.md", "Hi\n");
+    r.yes("");
+    assert!(r.get(".claude/CLAUDE.md").contains(GUIDE) && !r.has("AGENTS.md"));
+}
+
+#[test]
+fn every_copy_pasted_by_hand_becomes_one() {
+    let r = Repo::new("copies");
+    for end in ["\n", "\r\n"] {
+        let guide = format!("{GUIDE}\n").replace('\n', end);
+        r.set("AGENTS.md", &format!("# Rules{end}{guide}{guide}## Tests{end}{guide}"));
+        r.yes("");
+        let now = r.get("AGENTS.md");
+        assert_eq!((now.matches(HEADING).count(), now.contains("\r\n")), (1, end == "\r\n"));
+        // One more, after it was connected.
+        r.set("AGENTS.md", &(now.clone() + &guide));
+        r.yes("");
+        assert_eq!(r.get("AGENTS.md"), now);
+        r.yes("--undo");
+        assert_eq!(r.get("AGENTS.md"), format!("# Rules{end}## Tests{end}"));
+    }
+    // Under another kind of heading it is not the same text.
+    let other = format!("#{GUIDE}\n");
+    r.set("AGENTS.md", &other);
+    r.yes("");
+    assert!(r.yes("").starts_with("Already connected"));
+    r.yes("--undo");
+    assert_eq!(r.get("AGENTS.md"), other);
+}
+
+#[test]
+fn what_is_shown_is_all_that_changes_and_cannot_hide() {
+    let r = Repo::new("honest");
+    r.set("AGENTS.md", "One\n");
+    r.yes("");
+    let good = r.get("AGENTS.md");
+    r.set("AGENTS.md", &good.replace("2. Send it, with the person's request in their own words:\n", "2. Send it, with the person's request in their own words:\r\n"));
+    let (_, shown) = r.run("", Some(true));
+    let signs = |s: &str| s.lines().filter(|l| l.starts_with(['-', '+'])).count();
+    assert!(signs(&shown) == 2 && shown.contains("words:\\r"), "{shown}");
+    assert_eq!(r.get("AGENTS.md"), good);
+    r.set("AGENTS.md", &good.replace("measured.\n", "measured.  \n"));
+    assert_eq!(signs(&r.run("", Some(false)).1), 2);
+
+    r.set("AGENTS.md", &good.replace("2. Send it", "\u{1b}[2K\u{1b}[1A\u{202e}2. Send it"));
+    let (_, shown) = r.run("", Some(false));
+    assert!(!shown.contains(['\u{1b}', '\u{202e}']) && shown.contains("- \\u{1b}[2K"), "{shown}");
+}
+
+#[test]
+fn it_asks_git_about_this_folder_and_respects_a_read_only_file() {
+    let r = Repo::new("git");
+    let c = git(&r.0);
+    for v in ["GIT_DIR", "GIT_WORK_TREE"] {
+        assert!(c.get_envs().any(|(k, to)| k == v && to.is_none()), "{v}");
+    }
+    r.set("AGENTS.md", "One\n");
+    fs::set_permissions(r.0.join("AGENTS.md"), fs::Permissions::from_mode(0o444)).unwrap();
+    assert!(r.run("--yes", None).0.unwrap_err().contains("read-only"));
+    assert_eq!(r.get("AGENTS.md"), "One\n");
 }

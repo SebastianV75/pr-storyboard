@@ -106,7 +106,7 @@ twoup
 twoup setup
 ```
 
-It shows the instructions it will add to the `AGENTS.md` or `CLAUDE.md` your agent reads, and asks before writing. Without either file it makes an `AGENTS.md`; `--file CLAUDE.md` chooses another one. Run it again after updating Twoup: it only changes its own part. `twoup setup --undo` takes it out.
+It shows the instructions it will add to the `AGENTS.md` or `CLAUDE.md` your agent reads, and asks before writing. Without either file it makes an `AGENTS.md`; `--file CLAUDE.md` chooses another one. Run it again after updating Twoup: it only changes its own part. `twoup setup --undo` takes it out of those files, or of the one named with `--file`.
 
 **2. It sends its work.** The agent runs this when it opens or updates a PR:
 
