@@ -1297,3 +1297,35 @@ fn the_shortcuts_are_all_on_their_panel_and_none_acts_under_it() {
     let here: std::collections::BTreeSet<String> = keys::KEYS.iter().flat_map(|g| g.1).flat_map(|k| k.0).filter(|k| **k != "arrows").map(|k| if *k == "⌘" { "ctrl".into() } else { k.to_lowercase() }).collect();
     assert_eq!(there, here);
 }
+
+#[test]
+fn a_row_picture_compares_a_change_at_the_edge_and_stays_small() {
+    let dir = Dir::new("thumb-edge");
+    let shot = |name: &str, [w, h]: [u32; 2]| {
+        let at = dir.0.join(name);
+        std::fs::write(&at, rune::encode_png_rgba8(w, h, &page(w, h, &[]).rgba).unwrap()).unwrap();
+        (at, [w, h])
+    };
+    let capture = |before: Option<(std::path::PathBuf, [u32; 2])>, after, rect| {
+        let marks = vec![data::Mark { spot: data::Spot::Changed, rect, label: "" }];
+        Capture::Shots(Box::leak(Box::new(data::Shots { before, after, marks })))
+    };
+    let (wide, tall) = ([320, 200], [390, 8000]);
+    for left in [0.0, 280.0] {
+        let c = capture(Some(shot("a.png", wide)), shot("b.png", wide), [left, 80.0, 40.0, 40.0]);
+        let k = evidence::thumb_width(c) / 320.0;
+        assert!(((left + 20.0) * k - evidence::thumb_from(c)[0] - evidence::THUMB[0] / 2.0).abs() < 0.01, "the change is where before meets after");
+    }
+    // Without a before only the right half is there, so what is new has to be in it.
+    let c = capture(None, shot("c.png", wide), [0.0, 80.0, 40.0, 40.0]);
+    assert!(-evidence::thumb_from(c)[0] >= evidence::THUMB[0] / 2.0);
+
+    let s = App::new();
+    s.scale.set(2.0);
+    for i in s.thumbs(capture(Some(shot("d.png", tall)), shot("e.png", tall), [0.0, 80.0, 40.0, 40.0])) {
+        let i = i.expect("a picture");
+        i.wait().unwrap();
+        let (w, h) = i.with_mip(0, |w, h, _| (w, h)).unwrap();
+        assert!(w * h <= 410_000, "{w}x{h}");
+    }
+}
