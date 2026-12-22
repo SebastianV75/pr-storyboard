@@ -724,9 +724,9 @@ fn a_long_page_keeps_a_readable_width() {
     let shots = |w, h| Capture::Shots(Box::leak(Box::new(data::Shots { before: None, after: (PathBuf::new(), [w, h]), marks: Vec::new() })));
     for (w, h, width) in [(1280, 800, 1024.0), (1280, 5000, 480.0), (390, 1600, 390.0)] {
         let c = shots(w, h);
-        assert!((capture::tallest(c) / h as f32 * w as f32 - width).abs() < 1.0, "{w}x{h}");
+        assert!((capture::tallest(c, 640.0) / h as f32 * w as f32 - width).abs() < 1.0, "{w}x{h}");
     }
-    assert!(capture::tallest(shots(1280, 90_000)) <= 4000.0);
+    assert!(capture::tallest(shots(1280, 90_000), 640.0) <= 4000.0);
 }
 
 #[test]
@@ -1296,4 +1296,34 @@ fn the_shortcuts_are_all_on_their_panel_and_none_acts_under_it() {
     let there: std::collections::BTreeSet<String> = read.lines().filter(|l| l.starts_with("| `")).flat_map(|l| l.split('|').nth(1).unwrap().split('`').skip(1).step_by(2).map(str::to_lowercase).collect::<Vec<_>>()).filter(|k| k != "⌘").collect();
     let here: std::collections::BTreeSet<String> = keys::KEYS.iter().flat_map(|g| g.1).flat_map(|k| k.0).filter(|k| **k != "arrows").map(|k| if *k == "⌘" { "ctrl".into() } else { k.to_lowercase() }).collect();
     assert_eq!(there, here);
+}
+
+#[test]
+fn a_large_window_shows_larger_captures_read_at_that_size() {
+    let dir = Dir::new("large");
+    let png = |name: &str, x: u32| {
+        let at = dir.0.join(name);
+        std::fs::write(&at, rune::encode_png_rgba8(2560, 1600, &page(2560, 1600, &[[x, 40, 600, 400]]).rgba).unwrap()).unwrap();
+        at.to_string_lossy().into_owned()
+    };
+    let (a, b) = (png("a.png", 20), png("b.png", 1500));
+    cli::add(&strings(&["--repo", "acme/shop", "--pr", "1", "--title", "Move the button", "--before", &a, "--after", &b]), &dir.0).unwrap();
+    let seen = |size: (f32, f32)| {
+        let mut s = App::new();
+        s.root = dir.0.clone();
+        s.scale.set(1.0);
+        s.receive(inbox::load_all(&dir.0));
+        s.open(PRS.len());
+        let mut rt = Runtime::new(s, view::view, size, Env::new(true, 1.0));
+        rt.poll = Some(poll);
+        settle(&mut rt);
+        let [_, y, w, h] = rect(&rt, "frame-after");
+        assert!(y + h <= size.1, "all of it is in sight: {y} + {h} in {size:?}");
+        let shot = rt.state.shots[1].clone().unwrap();
+        let _ = shot.wait();
+        (w, shot.with_mip(0, |w, _, _| w as f32).unwrap())
+    };
+    let (usual, large) = (seen((1440.0, 900.0)), seen((2400.0, 1350.0)));
+    assert!(large.0 > usual.0 * 1.3, "{usual:?} {large:?}");
+    assert!(usual.1 >= usual.0 && large.1 >= large.0 && usual.1 <= 1100.0, "no blurry capture, and no more pixels than needed: {usual:?} {large:?}");
 }

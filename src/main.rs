@@ -140,6 +140,8 @@ pub struct App {
     pub sharp: [Option<Image>; 2],
     /// The captures wait for the first frame, which tells the scale to decode them at.
     shots_wait: bool,
+    /// They were read for a large window.
+    shots_large: bool,
     /// Something that went wrong, said once.
     pub problem: Option<String>,
     /// The open PR changed while it was being read.
@@ -180,8 +182,9 @@ pub struct App {
     pub at: [f32; 2],
     /// Where `at` was when a drag began, or nothing if the drag moves the divider.
     pub grab: Option<[f32; 2]>,
-    /// The room the last frame had for captures: width, and height when zoomed in.
-    pub room: Cell<[f32; 2]>,
+    /// The room the last frame had for captures: width, height when zoomed in, and the height that
+    /// shows a whole one without scrolling.
+    pub room: Cell<[f32; 3]>,
     /// How far down the capture the middle of the window is, 0 to 1.
     pub seen: Cell<f32>,
     /// The mark under the pointer, whose label shows whole.
@@ -258,6 +261,7 @@ impl App {
             shots: [None, None],
             sharp: [None, None],
             shots_wait: false,
+            shots_large: false,
             problem: None,
             news: None,
             spot: None,
@@ -281,7 +285,7 @@ impl App {
             zoom: 1.0,
             at: [0.5, 0.5],
             grab: None,
-            room: Cell::new([1040.0, 640.0]),
+            room: Cell::new([1040.0, 640.0, 640.0]),
             seen: Cell::new(0.5),
             lit: None,
             hover: None,
@@ -1028,10 +1032,17 @@ impl App {
             return;
         }
         let scale = self.scale.get().clamp(1.0, 4.0);
-        // Captures never render wider than 1320 pt or taller than this.
-        let tall = shots.map_or(0.0, |s| capture::tallest(Capture::Shots(s)));
-        let load = |(path, _): &(PathBuf, [u32; 2])| self.images.file_resized(path, [1320.0, tall], scale, SurfaceFit::Fit);
+        // Captures never render wider or taller than this. Only a large window pays for the pixels.
+        let [wide, whole] = if self.large() { [view::WIDE, view::WHOLE] } else { [view::WIDE_USUAL, view::WHOLE_USUAL] };
+        self.shots_large = self.large();
+        let tall = shots.map_or(0.0, |s| capture::tallest(Capture::Shots(s), whole));
+        let load = |(path, _): &(PathBuf, [u32; 2])| self.images.file_resized(path, [wide, tall], scale, SurfaceFit::Fit);
         self.shots = shots.map_or([None, None], |s| [s.before.as_ref().map(load), Some(load(&s.after))]);
+    }
+
+    /// The window has room for captures larger than usual.
+    fn large(&self) -> bool {
+        self.room.get()[0] > view::WIDE_USUAL || self.room.get()[2] > view::WHOLE_USUAL
     }
 
     /// Small versions of a capture, before and after, for its row in the list. They are read in the
@@ -1100,7 +1111,7 @@ impl App {
 
     /// The next zoom in (1) or out (-1), if there is one.
     pub fn next_zoom(&self, by: i32) -> Option<f32> {
-        let most = evidence::most_zoom(self.zoomable()?, self.room.get()[0]);
+        let most = evidence::most_zoom(self.zoomable()?, self.room.get());
         if by > 0 { ZOOMS.into_iter().find(|&z| z > self.zoom && z <= most) } else { ZOOMS.into_iter().rev().find(|&z| z < self.zoom) }
     }
 
@@ -1655,7 +1666,7 @@ fn setup(s: &mut App, wake: Waker) {
 
 fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     s.look(tx.window_visible(), s.github.aside);
-    let late = s.shots_wait && s.scale.get() > 0.0;
+    let late = s.scale.get() > 0.0 && (s.shots_wait || s.large() && !s.shots_large && s.shots[1].is_some());
     if late {
         s.load_shots();
     }

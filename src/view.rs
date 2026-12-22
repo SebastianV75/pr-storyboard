@@ -18,6 +18,12 @@ const SIDEBAR: f32 = 216.0;
 const LIST: f32 = 340.0;
 const LIST_NARROW: f32 = 272.0;
 const PAD: f32 = 32.0;
+/// The widest the page of a pull request gets, and the tallest a whole capture does.
+pub const WIDE: f32 = 1760.0;
+pub const WHOLE: f32 = 900.0;
+/// What they stay under in the window most people use. Larger captures take more memory.
+pub const WIDE_USUAL: f32 = 1320.0;
+pub const WHOLE_USUAL: f32 = 640.0;
 /// From here on, what was asked and what came back fit next to each other.
 const TWO_UP: f32 = 820.0;
 /// A finding's row, and the step from one to the next.
@@ -109,7 +115,7 @@ pub fn zoom(s: &mut App, by: i32, tx: &mut Tx) {
     tx.announce(if s.zoom == 1.0 { "Whole capture".into() } else { zoom_label(s.zoom) }, LiveRegion::Polite);
     aim(s, tx);
     // A long page is scrolled by the window when fitted, and inside its frame up close.
-    if s.zoomable().is_some_and(|c| capture::tallest(c) > 640.0) {
+    if s.zoomable().is_some_and(|c| capture::tallest(c, s.room.get()[2]) > s.room.get()[2]) {
         let page = format!("detail-{}", s.pr().key());
         if s.zoom == 1.0 {
             tx.scroll_center_in_instant(page, "here");
@@ -339,13 +345,15 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let side = shown && wide;
     let list_w = if w < 1080.0 { LIST_NARROW } else if w < 1280.0 { 316.0 } else { LIST };
     let detail_w = w - if side { SIDEBAR } else { 8.0 } - 8.0 - list_w;
-    let inner = (detail_w - PAD * 2.0).min(((h - 360.0) * 2.0).clamp(1040.0, 1320.0));
+    let inner = (detail_w - PAD * 2.0).min(((h - 360.0) * 2.0).clamp(1040.0, WIDE));
 
-    s.room.set([inner, (h - 200.0).clamp(320.0, 640.0)]);
+    // What is over the evidence takes about 330 points, and all of a capture has to be in sight.
+    let whole = (h - 380.0).clamp(WHOLE_USUAL, WHOLE);
+    s.room.set([inner, (h - 200.0).clamp(320.0, whole), whole]);
     if let Some(c) = s.zoomable().filter(|_| s.zoom == 1.0) {
         // In steps, so scrolling a long page doesn't draw the window again every frame.
         const STEPS: f32 = 48.0;
-        let long = capture::tallest(c) > 640.0;
+        let long = capture::tallest(c, s.room.get()[2]) > s.room.get()[2];
         let seen = long.then(|| cx.window_layout_with("compare", move |r| (((h * 0.5 - r[1]) / r[3].max(1.0)).clamp(0.0, 1.0) * STEPS).round() as u32)).flatten();
         s.seen.set(seen.map_or(0.5, |n| n as f32 / STEPS));
     }
@@ -1172,7 +1180,7 @@ fn evidence_panel(s: &App, t: &Theme, k: &Kit, w: f32) -> El {
     let narrow = w < 700.0;
     let mut tools = row().gap(8.0).items_center();
     if let Some(c) = s.zoomable() {
-        if matches!(c, Capture::Shots(_)) && capture::tallest(c) > 640.0 && capture::has_before(c) && !capture::marks(c).is_empty() {
+        if matches!(c, Capture::Shots(_)) && capture::tallest(c, s.room.get()[2]) > s.room.get()[2] && capture::has_before(c) && !capture::marks(c).is_empty() {
             // On a long page the change can be far below.
             tools = tools.child(button(t, "next-change", "Next change", Some("N"), false).on_press(next_change));
         }
