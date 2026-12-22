@@ -41,7 +41,7 @@ fn group(t: &Theme, title: &'static str, keys: &[(&[&str], &'static str)]) -> El
             ["Shift", ..] | [SEND, ..] => Some("+"),
             _ => None,
         };
-        let mut caps = row().gap(4.0).items_center().w(92.0);
+        let mut caps = row().gap(4.0).items_center().w(104.0);
         for (i, k) in k.iter().enumerate() {
             caps = caps.children(between.filter(|_| i > 0).map(|b| text(b).font(SMALL).color(t.text_3).single_line())).child(cap(t, k));
         }
@@ -60,7 +60,7 @@ pub fn panel(s: &App, t: &Theme) -> Option<El> {
         .role("dialog")
         .label("Shortcuts")
         .modal_tx(true, close)
-        .w(640.0)
+        .w(680.0)
         .px(20.0)
         .py(20.0)
         .gap(18.0)
