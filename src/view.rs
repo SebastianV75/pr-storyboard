@@ -1,7 +1,7 @@
 //! The window: views on the left, the list, and the open pull request.
 
 use crate::capture;
-use crate::data::{Evidence, Met, Status};
+use crate::data::{Capture, Evidence, Met, PRS, Status};
 use crate::theme::*;
 use crate::ui::*;
 use crate::{App, Filter, ListEntry, evidence, group_label};
@@ -41,6 +41,7 @@ pub fn point(s: &mut App, f: usize, tx: &mut Tx) {
     tx.motion(motion::SNAP);
     // Faster than the outline moves: text is never caught between two colours.
     tx.color_motion(motion::INSTANT);
+    aim(s, tx);
     travel(s, tx);
 }
 
@@ -66,10 +67,68 @@ pub fn merge(s: &mut App, tx: &mut Tx) {
     }
 }
 
-fn send_it(s: &mut App, tx: &mut Tx) {
+pub fn send_it(s: &mut App, tx: &mut Tx) {
     s.send();
     if !s.composing {
         hand_focus(tx, open_row(s));
+    }
+}
+
+/// Looks closer (1), from further away (-1) or at the whole capture (0), around the same point.
+pub fn zoom(s: &mut App, by: i32, tx: &mut Tx) {
+    let was = s.zoom;
+    if !s.zoom(by) {
+        return;
+    }
+    tx.motion(motion::SNAP);
+    tx.announce(if s.zoom == 1.0 { "Whole capture".into() } else { zoom_label(s.zoom) }, LiveRegion::Polite);
+    aim(s, tx);
+    // A long page is scrolled by the window when fitted, and inside its frame up close.
+    if s.zoomable().is_some_and(|c| capture::tallest(c) > 640.0) {
+        let page = format!("detail-{}", s.pr().key());
+        if s.zoom == 1.0 {
+            tx.scroll_center_in_instant(page, "here");
+        } else if was == 1.0 {
+            tx.scroll_center_in_instant(page, "compare");
+        }
+    }
+}
+
+pub fn pan(s: &mut App, by: [f32; 2], tx: &mut Tx) {
+    tx.motion(motion::SNAP);
+    s.pan(by);
+    aim(s, tx);
+}
+
+/// Tells the wheel where the capture is now. What it scrolls has no picture of its own.
+pub fn aim(s: &App, tx: &mut Tx) {
+    if let Some(c) = s.zoomable().filter(|_| s.zoom > 1.0) {
+        let [x, y] = s.fit(c).offset(s.at);
+        tx.scroll_to_instant("pan", x, y);
+    }
+}
+
+fn zoom_label(z: f32) -> String {
+    if z == 1.0 { "Fit".into() } else { format!("{z}×") }
+}
+
+/// Goes to the next part that changed.
+pub fn next_change(s: &mut App, tx: &mut Tx) {
+    if s.listed()
+        && let Some(i) = s.next_change()
+    {
+        tx.motion(motion::SNAP);
+        aim(s, tx);
+        tx.scroll_center_unless_visible_in(format!("detail-{}", s.pr().key()), format!("mark-spot-{i}"));
+    }
+}
+
+/// Starts a request about captures that never came or can't be opened.
+pub fn ask_captures(s: &mut App, tx: &mut Tx) {
+    compose(s, tx);
+    // A finding already asks for them. Without one, the words are here.
+    if s.pr().findings.is_empty() && s.note.text.trim().is_empty() {
+        s.note = rune::TextEdit::new("Send the captures again. The image can't be opened.");
     }
 }
 
@@ -82,11 +141,28 @@ pub fn undo(s: &mut App, tx: &mut Tx) {
     }
 }
 
+/// Closes the notice that is up. Undo stays on `z`.
+fn dismiss(s: &mut App, tx: &mut Tx) {
+    leave_toast(s, tx);
+    if s.problem.take().is_none() && s.news.take().is_none() {
+        s.notice = false;
+    }
+}
+
+/// The notice is about to go: if the keyboard is on it, it moves to the list.
+pub fn leave_toast(s: &mut App, tx: &mut Tx) {
+    s.held = false;
+    if tx.focus_within("toast") {
+        hand_focus(tx, open_row(s));
+    }
+}
+
 /// Backs out of writing or confirming, to the button it started from.
 pub fn cancel(s: &mut App, tx: &mut Tx) {
     hand_focus(tx, if s.composing { "request" } else { "merge" }.into());
-    s.composing = false;
+    s.put_away();
     s.confirming = false;
+    s.problem = None;
 }
 
 pub fn toggle_sidebar(s: &mut App, tx: &mut Tx) {
@@ -146,6 +222,15 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let detail_w = w - if side { SIDEBAR } else { 8.0 } - 8.0 - LIST;
     let inner = (detail_w - PAD * 2.0).min(((h - 360.0) * 2.0).clamp(1040.0, 1320.0));
 
+    s.room.set([inner, (h - 200.0).clamp(320.0, 640.0)]);
+    if let Some(c) = s.zoomable().filter(|_| s.zoom == 1.0) {
+        // In steps, so scrolling a long page doesn't draw the window again every frame.
+        const STEPS: f32 = 48.0;
+        let long = capture::tallest(c) > 640.0;
+        let seen = long.then(|| cx.window_layout_with("compare", move |r| (((h * 0.5 - r[1]) / r[3].max(1.0)).clamp(0.0, 1.0) * STEPS).round() as u32)).flatten();
+        s.seen.set(seen.map_or(0.5, |n| n as f32 / STEPS));
+    }
+
     let panel = row()
         .grow(1.0)
         .min_w(0.0)
@@ -163,7 +248,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         body = body.child(el().key("sidebar-place").h_full().child(memo("sidebar", (dark, side_fp, stories), || sidebar(s, &t))));
     }
     body = body.child(row().key("panel").grow(1.0).min_w(0.0).h_full().py(8.0).pr(8.0).pl(if side { 0.0 } else { 8.0 }).child(framed));
-    if let Some(b) = toast(s, &t, 8.0 + (detail_w - inner) / 2.0).filter(|_| !s.composing) {
+    if let Some(b) = toast(s, &t, 8.0 + (detail_w - inner) / 2.0, inner).filter(|_| !s.composing) {
         body = body.child(b);
     }
     if shown && !wide {
@@ -219,7 +304,7 @@ fn sidebar(s: &App, t: &Theme) -> El {
             .radius(7.0)
             .hover_fill(t.active)
             .child(lead)
-            .child(text(label.to_owned()).font(MEDIUM).color(if on { t.text } else { t.text_2 }).grow(1.0))
+            .child(text(label.to_owned()).font(MEDIUM).color(if on { t.text } else { t.text_2 }).truncate().min_w(0.0).grow(1.0))
             .child(text(n.to_string()).font(SMALL).color(t.text_3).a11y_hidden());
         if on {
             e = e.fill(t.active);
@@ -243,7 +328,7 @@ fn sidebar(s: &App, t: &Theme) -> El {
             .child(text("Twoup").font(MEDIUM.tracking(-0.1)).color(t.text)),
         )
         .child(
-            view("all", icon("M2.500 9 4 3.500h8L13.500 9v3.500h-11zM2.500 9h3l1 1.500h3l1-1.500h3", 16.0, t.text_2), "Inbox", s.count(None), on(Filter::All))
+            view("all", icon("M2.500 9 4 3.500h8L13.500 9v3.500h-11zM2.500 9h3l1 1.500h3l1-1.500h3", 16.0, t.text_2), "Inbox", s.count_in(None, s.repo), on(Filter::All))
                 .on_press(|s: &mut App, tx: &mut Tx| {
                     swap(tx);
                     s.set_filter(Filter::All);
@@ -254,7 +339,7 @@ fn sidebar(s: &App, t: &Theme) -> El {
     let new = s.count(Some(Status::New)) > 0 || s.filter == Filter::Only(Status::New);
     for (st, label) in new.then_some((Status::New, "To review")).into_iter().chain([(Status::Decision, "Needs decision"), (Status::Ready, "Ready to merge"), (Status::Agent, "With the agent")]) {
         e = e.child(
-            swaps(view(label, status(t, st, 15.0), label, s.count(Some(st)), on(Filter::Only(st))))
+            swaps(view(label, status(t, st, 15.0), label, s.count_in(Some(st), s.repo), on(Filter::Only(st))))
                 .enter_delay(0.12)
                 .on_press(move |s: &mut App, tx: &mut Tx| {
                     swap(tx);
@@ -264,10 +349,13 @@ fn sidebar(s: &App, t: &Theme) -> El {
         );
     }
     e = e.child(text("Repositories").key("repositories").role("heading").level(2).font(SMALL).color(t.text_3).pl(9.0).mt(20.0).mb(4.0));
+    let only = if let Filter::Only(st) = s.filter { Some(st) } else { None };
+    // However many there are, the lines under them stay in the window.
+    let mut repos = col().key("repos").w_full().h_full().gap(2.0).scroll(ScrollSpec::default());
     for r in s.repos() {
-        let n = (0..s.prs.len()).filter(|&i| s.prs[i].repo == r && s.status[i] != Status::Merged).count();
+        let n = s.count_in(only, Some(r));
         let lead = icon("M4 2.500v11M4 10.500c0-3 8-1.500 8-5.500M12 5V2.500", 16.0, t.text_3);
-        e = e.child(item(r, lead, r, n, s.repo == Some(r)).checked(s.repo == Some(r)).on_press(move |s: &mut App, tx: &mut Tx| {
+        repos = repos.child(item(r, lead, r, n, s.repo == Some(r)).checked(s.repo == Some(r)).on_press(move |s: &mut App, tx: &mut Tx| {
             swap(tx);
             s.repo = if s.repo == Some(r) { None } else { Some(r) };
             s.settle_selection();
@@ -275,7 +363,7 @@ fn sidebar(s: &App, t: &Theme) -> El {
         }));
     }
     let hidden: u32 = (0..s.prs.len()).filter(|&i| s.status[i] != Status::Merged).map(|i| s.prs[i].nitpicks).sum();
-    e.child(el().grow(1.0))
+    e.child(el().grow(1.0).min_h(0.0).w_full().child(repos))
         .child(text(format!("{hidden} nitpicks hidden")).key("hidden").font(SMALL).color(t.text_3).pl(9.0).help("Naming, formatting and style comments from bots. They never change a decision."))
         .child(text(if s.stories.is_empty() { "Sample data" } else { "Includes sample data" }).key("sample").font(SMALL).color(t.text_3).pl(9.0))
 }
@@ -294,7 +382,9 @@ fn list(s: &App, t: &Theme) -> El {
         .pl(18.0)
         .pr(10.0)
         .items_center()
-        .child(text(title).font(MEDIUM).color(t.text).grow(1.0))
+        .gap(2.0)
+        .child(text(title).font(MEDIUM).color(t.text).single_line().pr(8.0))
+        .child(row().grow(1.0).min_w(0.0).children(s.repo.map(|r| repo_chip(t, r))))
         .child(
             icon_button(t, "theme", if t.dark { "Switch to light theme" } else { "Switch to dark theme" }, "M8 2.500a5.500 5.500 0 1 0 0 11zM8 2.500a5.500 5.500 0 0 1 0 11")
                 .on_press({
@@ -302,6 +392,9 @@ fn list(s: &App, t: &Theme) -> El {
                     move |s: &mut App, tx: &mut Tx| {
                         swap(tx);
                         s.dark = Some(!dark);
+                        if let Some(Err(e)) = s.prefs.as_ref().map(|at| crate::inbox::keep_theme(at, !dark)) {
+                            s.problem = Some(format!("The theme will not be remembered: {e}"));
+                        }
                     }
                 }),
         )
@@ -384,6 +477,32 @@ fn list(s: &App, t: &Theme) -> El {
         .child(el().grow(1.0).min_h(0.0).w_full().child(col().key("list").w_full().h_full().scroll(ScrollSpec::default()).child(rows)))
 }
 
+/// Says the list is held to one repository, also while the sidebar is away, and lifts it.
+fn repo_chip(t: &Theme, repo: &'static str) -> El {
+    pressable(row())
+        .key("clear-repo")
+        .role("button")
+        .label(format!("Only {repo}. Show every repository"))
+        .help("Show every repository")
+        .focusable(true)
+        .max_w(150.0)
+        .h(24.0)
+        .pl(8.0)
+        .pr(4.0)
+        .gap(4.0)
+        .items_center()
+        .radius(6.0)
+        .border(1.0, t.line_strong)
+        .hover_fill(t.active)
+        .on_press(|s: &mut App, tx: &mut Tx| {
+            swap(tx);
+            s.repo = None;
+            s.settle_selection();
+        })
+        .child(text(repo).font(SMALL).color(t.text_2).truncate().min_w(0.0).shrink())
+        .child(icon(CROSS, 14.0, t.text_3))
+}
+
 fn ago(age: &str) -> String {
     if age == "now" { "just now".into() } else { format!("{age} ago") }
 }
@@ -425,7 +544,10 @@ fn list_row(s: &App, t: &Theme, i: usize) -> El {
         .transition_motion(motion::SETTLE, motion::SNAP_EXIT)
         .on_press(move |s: &mut App, tx: &mut Tx| {
             tx.color_motion(Spring::NONE);
-            s.open(i);
+            // Pressing the open one again must not close what is being written or read.
+            if s.sel != i {
+                s.open(i);
+            }
         })
         .child(el().pt(1.500).child(status(t, s.status[i], 15.0)))
         .child(
@@ -454,7 +576,27 @@ fn arrive() -> Transition {
 }
 
 fn detail(s: &App, t: &Theme, k: &Kit, w: f32, inner: f32) -> El {
-    if s.status[s.sel] == Status::Merged {
+    let left = s.count(None);
+    if !s.listed() && left > 0 {
+        let n = if left == 1 { "1 pull request is".to_owned() } else { format!("{left} pull requests are") };
+        return col()
+            .role("main")
+            .label("Nothing in this view")
+            .grow(1.0)
+            .h_full()
+            .center()
+            .gap(6.0)
+            .child(text("Nothing in this view").role("heading").level(1).font(TITLE).color(t.text))
+            .child(text(format!("{n} still in the inbox.")).font(BODY).color(t.text_2))
+            .child(el().h(10.0))
+            .child(button(t, "show-all", "Open the inbox", None, false).on_press(|s: &mut App, tx: &mut Tx| {
+                swap(tx);
+                s.repo = None;
+                s.set_filter(Filter::All);
+                hand_focus(tx, open_row(s));
+            }));
+    }
+    if !s.listed() {
         return col()
             .role("main")
             .label("All clear")
@@ -509,23 +651,25 @@ fn detail(s: &App, t: &Theme, k: &Kit, w: f32, inner: f32) -> El {
     e
 }
 
-fn toast(s: &App, t: &Theme, right: f32) -> Option<El> {
-    let said = s.problem.as_ref().or(s.undo.as_ref().map(|u| &u.2))?;
-    let undo = s.problem.is_none().then(|| button(t, "undo", "Undo", Some("Z"), false).on_press(undo));
+fn toast(s: &App, t: &Theme, right: f32, room: f32) -> Option<El> {
+    let said = s.problem.as_ref().or(s.news.as_ref()).or(s.undo.as_ref().filter(|_| s.notice).map(|u| &u.2))?;
+    let undo = (s.problem.is_none() && s.news.is_none()).then(|| button(t, "undo", "Undo", Some("Z"), false).on_press(undo));
     Some(
-        row().key("toast").role("status").live_region(LiveRegion::Polite).pin(None, None, Some(right), Some(28.0)).transition(Transition::offset(0.0, 12.0).combined(Transition::opacity())).transition_motion(motion::SETTLE, motion::SNAP_EXIT).child(
+        row().key("toast").role("status").live_region(LiveRegion::Polite).on_hover_change(|s: &mut App, over, _| s.held = over).pin(None, None, Some(right), Some(28.0)).transition(Transition::offset(0.0, 12.0).combined(Transition::opacity())).transition_motion(motion::SETTLE, motion::SNAP_EXIT).child(
             row()
                 .h(38.0)
                 .pl(14.0)
-                .pr(if undo.is_some() { 5.0 } else { 14.0 })
-                .gap(14.0)
+                .pr(5.0)
+                .gap(6.0)
                 .items_center()
                 .radius(10.0)
                 .fill(t.popover)
                 .border(1.0, t.line_strong)
                 .shadow(8.0, 24.0, rune::Color::BLACK.alpha(if t.dark { 0.5 } else { 0.12 }))
-                .child(text(said.clone()).font(MEDIUM).color(t.text))
-                .children(undo),
+                .max_w(room)
+                .child(text(said.clone()).font(MEDIUM).color(t.text).truncate().min_w(0.0).shrink().pr(8.0))
+                .children(undo)
+                .child(icon_button(t, "dismiss", "Dismiss", CROSS).on_press(dismiss)),
         ),
     )
 }
@@ -542,12 +686,12 @@ fn actions(s: &App, t: &Theme, inner: f32) -> El {
         .gap(8.0)
         .items_center()
         // The question needs the room in a small window, and the number says enough.
-        .children((!s.confirming || inner >= 640.0).then(|| swaps(text(p.repo).key("repo").font(BODY).color(t.text_2))))
+        .children((!s.confirming || inner >= 640.0).then(|| swaps(text(p.repo).key("repo").font(BODY).color(t.text_2).truncate().min_w(0.0).shrink())))
         .children((!s.confirming || inner >= 640.0).then(|| swaps(icon("M6.500 4.500 10 8l-3.500 3.500", 12.0, t.text_3).key("repo-arrow"))))
         .child(text(format!("#{}", p.id)).key("number").font(NUMBER).color(t.text))
         .child(el().grow(1.0));
     if s.status[s.sel] == Status::Agent {
-        return e.child(status(t, Status::Agent, 15.0)).child(text(if p.added.is_some() { format!("Your answer is ready for {}", p.agent) } else { format!("{} is working on your request", p.agent) }).font(BODY).color(t.text_2));
+        return e.child(status(t, Status::Agent, 15.0)).child(text(if p.added.is_some() { format!("Your answer is ready for {}", p.agent) } else { format!("{} is working on your request", p.agent) }).font(BODY).color(t.text_2).truncate().max_w(inner * 0.6));
     }
     let n = p.findings.len();
     if s.confirming {
@@ -576,6 +720,9 @@ fn meta(s: &App, t: &Theme) -> El {
     let (a, r) = d.iter().fold((0, 0), |(a, r), f| (a + f.additions(), r + f.deletions()));
     let small = |x: String| text(x).font(SMALL).color(t.text_2).single_line();
     let mut e = row().w_full().flex_wrap().gap(16.0).items_center().child(small(format!("{}, {}", p.agent, ago(&p.age()))));
+    if let Some(r) = s.sel.checked_sub(PRS.len()).and_then(|i| s.stories.get(i)).map(|p| p.revision).filter(|r| *r > 1) {
+        e = e.child(small(format!("Revision {r}")));
+    }
     if !d.is_empty() {
         e = e.child(row().gap(6.0).child(small(format!("+{a}"))).child(small(format!("−{r}"))));
     }
@@ -667,12 +814,22 @@ fn evidence_panel(s: &App, t: &Theme, k: &Kit, w: f32) -> El {
         let n = p.findings.iter().filter(|f| f.evidence == i).count();
         tabs = tabs.child(tab(t, &format!("tabs-{}", p.key()), format!("tab-{i}"), ev.name(), s.tab == i, Some(n)).shortcut_hint((i + 1).to_string()).controls("evidence-body").on_press(move |s: &mut App| s.show(i)));
     }
-    let mut tabs = row().w_full().items_center().child(tabs).child(el().grow(1.0));
+    // In a small window the controls take a line of their own.
+    let narrow = w < 700.0;
+    let mut tools = row().gap(8.0).items_center();
+    if let Some(c) = s.zoomable() {
+        if matches!(c, Capture::Shots(_)) && capture::tallest(c) > 640.0 && capture::has_before(c) && !capture::marks(c).is_empty() {
+            // On a long page the change can be far below.
+            tools = tools.child(button(t, "next-change", "Next change", Some("N"), false).on_press(next_change));
+        }
+        tools = tools.child(swaps(zoom_control(s, t)));
+    }
     if let Evidence::Interface(c) = s.evidence()
         && capture::has_before(c)
+        && !s.broken(1)
     {
         let group = format!("mode-{}", p.key());
-        tabs = tabs.child(swaps(
+        tools = tools.child(swaps(
             switch(t)
                 .key("mode")
                 .child(option(t, &group, "mode-slide", "Slider", !s.side_by_side).on_press(|s: &mut App, tx: &mut Tx| {
@@ -685,6 +842,8 @@ fn evidence_panel(s: &App, t: &Theme, k: &Kit, w: f32) -> El {
                 })),
         ));
     }
+    let tabs = row().w_full().items_center().child(tabs).child(el().grow(1.0));
+    let (tabs, below) = if narrow && s.zoomable().is_some() { (tabs, Some(row().w_full().justify_end().child(tools))) } else { (tabs.child(tools), None) };
     let body = match s.evidence() {
         Evidence::Interface(c) => evidence::interface(s, t, c, w),
         Evidence::NoCapture(f) => evidence::no_capture(t, f),
@@ -692,9 +851,41 @@ fn evidence_panel(s: &App, t: &Theme, k: &Kit, w: f32) -> El {
         Evidence::Behavior => evidence::behavior(s, t, w),
         Evidence::Code => code(s, t, k, w),
     };
-    col().w_full().gap(12.0).child(tabs).child(
+    col().w_full().gap(12.0).child(tabs).children(below).child(
         col().key("evidence-body").role("tabpanel").labelled_by(format!("tab-{}", s.tab)).w_full().child(swaps(col().key(format!("evidence-{}", s.tab)).w_full().child(body))),
     )
+}
+
+fn zoom_control(s: &App, t: &Theme) -> El {
+    // One with nowhere to go stays where it is and keeps the focus, only fainter.
+    let step = |key: &str, label: &str, d: &str, by: i32| {
+        icon_button(t, key, label, d).size(26.0, 26.0).opacity(if s.next_zoom(by).is_some() { 1.0 } else { 0.4 }).on_press(move |s: &mut App, tx: &mut Tx| zoom(s, by, tx))
+    };
+    row()
+        .key("zoom")
+        .role("group")
+        .label("Zoom")
+        .h(28.0)
+        .items_center()
+        .radius(8.0)
+        .fill(t.raised)
+        .border(1.0, t.line)
+        .child(step("zoom-out", "Zoom out (−)", "M4 8h8", -1))
+        .child(
+            pressable(row())
+                .key("zoom-fit")
+                .role("button")
+                .label(format!("Zoom {}. Fit the capture", zoom_label(s.zoom)))
+                .help("Fit the capture (0)")
+                .focusable(true)
+                .size(36.0, 26.0)
+                .center()
+                .radius(6.0)
+                .hover_fill(t.active)
+                .on_press(|s: &mut App, tx: &mut Tx| zoom(s, 0, tx))
+                .child(text(zoom_label(s.zoom)).font(SMALL_MEDIUM).color(if s.zoom > 1.0 { t.text } else { t.text_2 }).single_line()),
+        )
+        .child(step("zoom-in", "Zoom in (+)", "M8 4v8M4 8h8", 1))
 }
 
 fn code(s: &App, t: &Theme, k: &Kit, w: f32) -> El {
@@ -803,7 +994,8 @@ fn composer(s: &App, t: &Theme, k: &Kit, w: f32) -> El {
                 .w_full()
                 .mt(8.0)
                 .gap(8.0)
-                .justify_end()
+                .items_center()
+                .child(el().grow(1.0).min_w(0.0).children(s.problem.as_ref().map(|p| text(p.clone()).key("send-problem").role("alert").font(BODY).color(t.red).truncate())))
                 .child(button(t, "cancel", "Cancel", Some("Esc"), false).on_press(cancel))
                 .child(send),
         );
@@ -811,11 +1003,15 @@ fn composer(s: &App, t: &Theme, k: &Kit, w: f32) -> El {
         .key("composer")
         // Before the field hears it: one Escape closes, not two.
         .on_key_preview(|s: &mut App, ev: &KeyEvent, tx: &mut Tx| {
-            let out = ev.key == Key::Escape;
-            if out {
+            if ev.key == Key::Escape {
                 cancel(s, tx);
+            } else if ev.key == Key::Enter && ev.mods.cmd {
+                // From the ticks and the buttons too, not only from the field.
+                send_it(s, tx);
+            } else {
+                return false;
             }
-            out
+            true
         })
         .w_full()
         .items_center()

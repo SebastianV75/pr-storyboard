@@ -526,6 +526,447 @@ fn every_text_can_be_read_in_both_themes() {
     }
 }
 
+fn white_png(w: u32, h: u32) -> Vec<u8> {
+    rune::encode_png_rgba8(w, h, &vec![255; (w * h * 4) as usize]).unwrap()
+}
+
+/// A window that reads `dir`, with its first story open.
+fn start_with(dir: &Dir) -> Rt {
+    let mut rt = start();
+    rt.state.root = dir.0.clone();
+    rt.state.receive(inbox::load_all(&dir.0));
+    rt.update(|s, _| s.open(PRS.len()));
+    settle(&mut rt);
+    rt
+}
+
+#[test]
+fn a_request_being_written_survives_leaving_and_coming_back() {
+    let mut rt = start();
+    press(&mut rt, "r");
+    click(&mut rt, "include-1");
+    rt.state.note = TextEdit::new("Add a test.");
+    // Pressing the button or the open row again is not starting over.
+    click(&mut rt, "request");
+    click(&mut rt, "pr-482");
+    assert!(rt.state.composing);
+    assert_eq!(&*rt.state.note.text, "Add a test.");
+    click(&mut rt, "pr-317");
+    assert!(!rt.state.composing);
+    press(&mut rt, "r");
+    assert_eq!(&*rt.state.note.text, "");
+    key(&mut rt, Key::Escape);
+    click(&mut rt, "pr-482");
+    press(&mut rt, "r");
+    assert_eq!((&*rt.state.note.text, &rt.state.include[..]), ("Add a test.", &[true, false][..]));
+    // Taking back a request that was sent gives it back too.
+    click(&mut rt, "send");
+    press(&mut rt, "z");
+    press(&mut rt, "r");
+    assert_eq!(&*rt.state.note.text, "Add a test.");
+}
+
+#[test]
+fn stray_letters_do_not_decide_while_a_request_is_written() {
+    let dir = Dir::new("stray");
+    dir.add(&["--metric", "Load,900,300,ms", "--metric", "Size,9,3,kB"]).unwrap();
+    let mut rt = start_with(&dir);
+    press(&mut rt, "r");
+    // Looking at the evidence takes the focus off the note.
+    click(&mut rt, "tab-0");
+    for k in ["a", "m", "z"] {
+        press(&mut rt, k);
+    }
+    assert!(rt.state.composing);
+    assert_eq!(dir.reply().0, 2);
+}
+
+#[test]
+fn holding_a_key_or_a_modifier_does_not_decide() {
+    let mut rt = start();
+    click(&mut rt, "pr-322");
+    let m = KeyEvent::from(Key::Text("m".into()));
+    let mut alt = m.clone();
+    alt.mods.alt = true;
+    rt.key(alt.clone());
+    // AltGr, which types text like Option does on macOS.
+    (alt.mods.cmd, alt.mods.ctrl) = (true, true);
+    rt.key(alt);
+    rt.repeat_key(m.clone());
+    settle(&mut rt);
+    assert_eq!(rt.state.count(None), PRS.len());
+    rt.key(m.clone());
+    for _ in 0..5 {
+        rt.repeat_key(m.clone());
+    }
+    settle(&mut rt);
+    assert_eq!(rt.state.count(None), PRS.len() - 1);
+}
+
+#[test]
+fn control_return_sends_from_anywhere_in_the_composer() {
+    let mut rt = start();
+    press(&mut rt, "r");
+    click(&mut rt, "include-1");
+    let mut send = KeyEvent::from(Key::Enter);
+    (send.mods.cmd, send.mods.ctrl) = (true, true);
+    rt.key(send);
+    settle(&mut rt);
+    assert_eq!(rt.state.asked[0], [PRS[0].findings[0].request]);
+}
+
+#[test]
+fn a_request_that_could_not_be_saved_says_so() {
+    let dir = Dir::new("unsent");
+    dir.add(&["--metric", "Load,900,300,ms"]).unwrap();
+    let mut rt = start_with(&dir);
+    press(&mut rt, "r");
+    rt.state.note = TextEdit::new("Faster.");
+    rt.state.root = dir.0.join("gone");
+    click(&mut rt, "send");
+    assert!(rt.state.composing);
+    assert!(rt.presented("send-problem").is_some());
+}
+
+#[test]
+fn an_empty_view_offers_the_inbox_and_nothing_to_decide() {
+    let mut rt = start();
+    click(&mut rt, "nav-Ready to merge");
+    press(&mut rt, "m");
+    press(&mut rt, "m");
+    assert!(rt.presented("merge").is_none() && rt.presented("show-all").is_some());
+    for k in ["m", "r", "n"] {
+        press(&mut rt, k);
+    }
+    assert!(!rt.state.composing && rt.state.count(None) == PRS.len() - 2);
+    click(&mut rt, "show-all");
+    assert!(rt.presented("merge").is_some());
+}
+
+#[test]
+fn a_repository_filter_shows_and_clears_without_the_sidebar() {
+    let mut rt = start_at((960.0, 600.0));
+    assert!(rt.presented("clear-repo").is_none());
+    press(&mut rt, "[");
+    click(&mut rt, "nav-harbor-api");
+    let n = PRS.iter().filter(|p| p.repo == "harbor-api").count();
+    assert_eq!((rt.state.visible().len(), rt.state.count_in(None, rt.state.repo)), (n, n));
+    click(&mut rt, "clear-repo");
+    assert_eq!(rt.state.visible().len(), PRS.len());
+}
+
+#[test]
+fn a_revision_keeps_the_evidence_being_read_and_says_it_changed() {
+    let dir = Dir::new("live");
+    let png = dir.0.join("x.png");
+    std::fs::write(&png, white_png(1, 1)).unwrap();
+    let args = ["--after", png.to_str().unwrap(), "--metric", "Load,900,300,ms"];
+    dir.add(&args).unwrap();
+    let mut rt = start_with(&dir);
+    click(&mut rt, "tab-1");
+    dir.add(&args).unwrap();
+    let now = inbox::load_all(&dir.0);
+    rt.update(move |s, _| {
+        s.receive(now);
+    });
+    settle(&mut rt);
+    assert!(matches!(rt.state.evidence(), Evidence::Performance(_)));
+    assert!(words(&mut rt).contains("revision 2"));
+    // Damaged since it was sent: it says so instead of showing a blank page.
+    std::fs::write(inbox::folder(&dir.0, "acme/shop", 7).join("after-2.png"), "junk").unwrap();
+    rt.update(|s, _| {
+        s.open(0);
+        s.open(PRS.len());
+    });
+    let _ = rt.state.shots[1].as_ref().unwrap().wait();
+    settle(&mut rt);
+    assert!(rt.presented("no-capture").is_some());
+}
+
+#[test]
+fn a_long_page_keeps_a_readable_width() {
+    let shots = |w, h| Capture::Shots(Box::leak(Box::new(data::Shots { before: None, after: (PathBuf::new(), [w, h]), marks: Vec::new() })));
+    for (w, h, width) in [(1280, 800, 1024.0), (1280, 5000, 480.0), (390, 1600, 390.0)] {
+        let c = shots(w, h);
+        assert!((capture::tallest(c) / h as f32 * w as f32 - width).abs() < 1.0, "{w}x{h}");
+    }
+    assert!(capture::tallest(shots(1280, 90_000)) <= 4000.0);
+}
+
+#[test]
+fn a_mistyped_command_is_refused_and_a_long_wait_is_fine() {
+    assert_eq!(cli::run(&strings(&["replay"])), Some(1));
+    assert_eq!(cli::run(&strings(&["--scene", "code"])), None);
+    let dir = Dir::new("wait");
+    dir.add(&["--metric", "Load,900,300,ms"]).unwrap();
+    let s = inbox::load_all(&dir.0).remove(0);
+    s.decide(&dir.0, Some((Verdict::Changes, vec!["One\ntwo".into(), "Three".into()]))).unwrap();
+    let said = cli::reply(&strings(&["--repo", "acme/shop", "--pr", "7", "--wait", &u64::MAX.to_string()]), &dir.0).unwrap();
+    assert_eq!(said.1, "changes\nOne\n  two\nThree");
+}
+
+#[test]
+fn a_capture_taller_than_the_decoder_takes_by_default_opens() {
+    let dir = Dir::new("tall");
+    let png = dir.0.join("tall.png");
+    std::fs::write(&png, white_png(64, 9000)).unwrap();
+    dir.add(&["--after", png.to_str().unwrap(), "--mark", "0,8800,60,60,Footer"]).unwrap();
+    let mut rt = start_with(&dir);
+    assert!(rt.state.shots[1].as_ref().unwrap().wait().is_ok());
+    settle(&mut rt);
+    assert!(rt.presented("mark-spot-0").is_none_or(|r| r.0[1] > 900.0), "it is far below");
+    press(&mut rt, "n");
+    let [_, y, _, h] = rect(&rt, "mark-spot-0");
+    assert!(y > 48.0 && y + h < 900.0, "{y}");
+}
+
+#[test]
+fn looking_closer_keeps_the_place_in_every_mode() {
+    let mut rt = start();
+    let fitted = rect(&rt, "frame-after");
+    press(&mut rt, "+");
+    press(&mut rt, "+");
+    assert_eq!(rt.state.zoom, 2.0);
+    // It starts at the finding pointed at, inside the same room.
+    let (at, spot, frame) = (rt.state.at, rect(&rt, "mark-0"), rect(&rt, "frame-after"));
+    assert!(frame[2] <= fitted[2] + 0.5, "{frame:?}");
+    assert!(overlaps(spot, frame), "{spot:?} {frame:?}");
+    press(&mut rt, "b");
+    press(&mut rt, "b");
+    assert_eq!((rt.state.at, rt.state.zoom), (at, 2.0));
+    assert_eq!(rect(&rt, "mark-0")[..2], spot[..2]);
+    // Next to each other, both sides show the same part.
+    press(&mut rt, "s");
+    assert_eq!(rt.state.at, at);
+    let from = |rt: &Rt, side: &str, mark: &str| rect(rt, mark)[0] - rect(rt, side)[0];
+    assert!((from(&rt, "frame-before", "ghost") - from(&rt, "frame-after", "mark-0") - 3.0).abs() < 0.6);
+    press(&mut rt, "0");
+    assert_eq!(rt.state.zoom, 1.0);
+    assert!(rt.presented("pan").is_none());
+    press(&mut rt, "-");
+    assert_eq!(rt.state.zoom, 1.0);
+}
+
+fn overlaps(a: [f32; 4], b: [f32; 4]) -> bool {
+    a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]
+}
+
+#[test]
+fn a_close_capture_moves_with_the_hand_the_wheel_and_the_keys() {
+    let mut rt = start();
+    for _ in 0..3 {
+        click(&mut rt, "zoom-in");
+    }
+    assert_eq!(rt.state.zoom, 3.0);
+    let [x, y, w, h] = rect(&rt, "frame-after");
+    let (cx, cy) = (x + w * 0.25, y + h * 0.3);
+    let (at, split) = (rt.state.at, rt.state.split);
+    rt.pointer_down(cx, cy);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_move(cx + 90.0, cy + 40.0);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(cx + 90.0, cy + 40.0);
+    settle(&mut rt);
+    let dragged = rt.state.at;
+    assert!(dragged[0] < at[0] && dragged[1] < at[1], "{at:?} {dragged:?}");
+    assert_eq!(rt.state.split, split, "the divider stays");
+
+    let page = rect(&rt, "compare");
+    rt.wheel(cx, cy, -60.0);
+    settle(&mut rt);
+    let up = rt.state.at[1];
+    rt.wheel(cx, cy, 60.0);
+    settle(&mut rt);
+    assert!((rt.state.at[1] - up).abs() > 0.01, "the wheel moves the capture");
+    assert_eq!(rect(&rt, "compare"), page, "not the page");
+
+    let before = rt.state.at[0];
+    let mut ev = KeyEvent::from(Key::Left);
+    ev.mods.shift = true;
+    rt.key(ev);
+    settle(&mut rt);
+    assert!(rt.state.at[0] < before);
+    // The divider still answers where it is.
+    rt.update(|s, _| s.split = 0.5);
+    settle(&mut rt);
+    rt.pointer_down(x + w * 0.5, cy);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_move(x + w * 0.7, cy);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(x + w * 0.7, cy);
+    settle(&mut rt);
+    assert!((rt.state.split - 0.7).abs() < 0.02, "{}", rt.state.split);
+}
+
+#[test]
+fn a_finding_can_be_pressed_and_reached_up_close() {
+    let mut rt = start();
+    press(&mut rt, "+");
+    press(&mut rt, "+");
+    press(&mut rt, "+");
+    press(&mut rt, "n");
+    assert_eq!(rt.state.focus, 1);
+    assert!(overlaps(rect(&rt, "mark-1"), rect(&rt, "frame-after")));
+    rt.update(|s, _| s.focus = 0);
+    settle(&mut rt);
+    click(&mut rt, "chip-1");
+    assert_eq!(rt.state.focus, 1);
+}
+
+#[test]
+fn zoom_keys_are_text_in_the_composer_and_every_capture_starts_whole() {
+    let mut rt = start();
+    press(&mut rt, "r");
+    press(&mut rt, "+");
+    press(&mut rt, "0");
+    assert_eq!((rt.state.zoom, &*rt.state.note.text), (1.0, "+0"));
+    key(&mut rt, Key::Escape);
+    press(&mut rt, "=");
+    assert_eq!(rt.state.zoom, 1.5);
+    press(&mut rt, "j");
+    assert_eq!(rt.state.zoom, 1.0);
+}
+
+#[test]
+fn a_long_page_comes_back_to_where_it_was() {
+    let dir = Dir::new("long-zoom");
+    let png = dir.0.join("long.png");
+    std::fs::write(&png, white_png(320, 2400)).unwrap();
+    let png = png.to_str().unwrap();
+    dir.add(&["--before", png, "--after", png, "--mark", "20,2000,60,60,Footer"]).unwrap();
+    let mut rt = start_with(&dir);
+    press(&mut rt, "n");
+    let was = rect(&rt, "mark-spot-0");
+    press(&mut rt, "+");
+    press(&mut rt, "+");
+    let [_, y, _, h] = rect(&rt, "mark-spot-0");
+    assert!(y > 48.0 && y + h < 900.0, "{y}");
+    press(&mut rt, "0");
+    let now = rect(&rt, "mark-spot-0");
+    assert!(now[1] > 48.0 && now[1] + now[3] < 900.0, "{was:?} {now:?}");
+}
+
+#[test]
+fn the_chosen_theme_is_kept_and_the_system_decides_until_then() {
+    let dir = Dir::new("theme");
+    assert_eq!(inbox::theme(&dir.0), None);
+    let mut rt = start();
+    rt.state.prefs = Some(dir.0.clone());
+    assert_eq!(rt.state.dark, None);
+    click(&mut rt, "theme");
+    let chosen = rt.state.dark;
+    assert!(chosen.is_some());
+    assert_eq!(inbox::theme(&dir.0), chosen);
+    // It is not taken for a story, and a damaged file is as good as none.
+    assert!(inbox::load_all(&dir.0).is_empty());
+    std::fs::write(dir.0.join("settings.json"), "{").unwrap();
+    assert_eq!(inbox::theme(&dir.0), None);
+    // Without a place to keep it, the theme still changes and says so.
+    let file = dir.0.join("file");
+    std::fs::write(&file, "").unwrap();
+    rt.state.prefs = Some(file);
+    click(&mut rt, "theme");
+    assert_ne!(rt.state.dark, chosen);
+    assert!(rt.state.problem.is_some());
+}
+
+#[test]
+fn ages_move_on_by_themselves_and_rest_in_between() {
+    assert_eq!([0, 59, 60, 3599, 3600, 86399, 86400].map(data::next_age), [60, 1, 60, 1, 3600, 1, 86400]);
+    let dir = Dir::new("ages");
+    let png = dir.0.join("a.png");
+    std::fs::write(&png, white_png(64, 64)).unwrap();
+    dir.add(&["--after", png.to_str().unwrap()]).unwrap();
+    let mut rt = start_with(&dir);
+    rt.poll = Some(poll);
+    settle(&mut rt);
+    let due = rt.state.age_due;
+    assert!(due > inbox::now() && due <= inbox::now() + 60);
+    assert!(words(&mut rt).contains("just now"));
+    // Between two changes nothing is asked for.
+    settle(&mut rt);
+    assert_eq!(rt.state.age_due, due);
+    inbox::LATER.set(4 * 60);
+    rt.advance_wall_time(Duration::from_secs(4 * 60));
+    settle(&mut rt);
+    let said = words(&mut rt);
+    assert!(said.contains("4m ago"), "{said}");
+    assert!(rt.state.age_due > due);
+}
+
+#[test]
+fn the_notice_goes_by_itself_and_undo_still_works() {
+    let mut rt = start();
+    rt.poll = Some(poll);
+    let wait = |rt: &mut Rt, secs: usize| {
+        for _ in 0..secs * 60 {
+            rt.frame(1.0 / 60.0);
+        }
+    };
+    click(&mut rt, "pr-322");
+    press(&mut rt, "m");
+    wait(&mut rt, 7);
+    assert!(rt.presented("toast").is_some(), "there is time to read it");
+    wait(&mut rt, 4);
+    assert!(rt.presented("toast").is_none());
+    press(&mut rt, "z");
+    assert_eq!(id(&rt), 322);
+    assert_ne!(rt.state.status[4], Status::Merged);
+
+    // Under the pointer or the keyboard it waits.
+    press(&mut rt, "m");
+    let [x, y, w, h] = rect(&rt, "toast");
+    rt.pointer_move(x + w / 2.0, y + h / 2.0);
+    wait(&mut rt, 12);
+    assert!(rt.presented("toast").is_some());
+    rt.pointer_move(5.0, 5.0);
+    // Walking there takes longer here than for a person.
+    rt.state.notice_due = Some(f64::MAX);
+    tab_to(&mut rt, "undo");
+    rt.state.notice_due = Some(0.0);
+    wait(&mut rt, 12);
+    assert_eq!(focused(&rt), "undo");
+    // Closing it by hand leaves the keyboard on the list.
+    tab_to(&mut rt, "dismiss");
+    key(&mut rt, Key::Enter);
+    assert!(rt.presented("toast").is_none());
+    assert_eq!(focused(&rt), format!("pr-{}", id(&rt)));
+    assert_eq!(rt.state.status[4], Status::Merged);
+}
+
+#[test]
+fn a_label_without_room_says_its_words_when_pointed_at() {
+    let dir = Dir::new("labels");
+    let png = dir.0.join("a.png");
+    std::fs::write(&png, white_png(1000, 500)).unwrap();
+    let png = png.to_str().unwrap();
+    let (one, two) = ("60,200,120,30,The total now includes the tax", "60,240,120,30,Shipping is worked out before paying");
+    let (three, four) = ("60,280,120,30,Coupons moved here", "60,320,120,30,The button says what it does");
+    dir.add(&["--before", png, "--after", png, "--mark", one, "--mark", two, "--mark", three, "--mark", four]).unwrap();
+    let mut rt = start_with(&dir);
+    let chips: Vec<_> = (0..4).map(|i| rect(&rt, &format!("chip-spot-{i}"))).collect();
+    for i in 0..4 {
+        for j in 0..4 {
+            assert!(i == j || !overlaps(chips[i], chips[j]), "labels {i} and {j}: {chips:?}");
+            let mark = rect(&rt, &format!("mark-spot-{j}"));
+            assert!(i == j || chips[i][2] < 30.0 || !overlaps(chips[i], mark), "label {i} on mark {j}: {chips:?}");
+        }
+    }
+    let small = (0..4).find(|&i| chips[i][2] < 30.0).expect("one without room");
+    let [x, y, w, h] = chips[small];
+    rt.pointer_move(x + w / 2.0, y + h / 2.0);
+    settle(&mut rt);
+    assert!(rect(&rt, &format!("chip-spot-{small}"))[2] > 100.0);
+    rt.pointer_move(5.0, 5.0);
+    settle(&mut rt);
+    assert!(rect(&rt, &format!("chip-spot-{small}"))[2] < 30.0);
+    // The keyboard gets there too.
+    for _ in 0..=small {
+        press(&mut rt, "n");
+    }
+    assert!(rect(&rt, &format!("chip-spot-{small}"))[2] > 100.0);
+}
+
 type Json = serde_json::Value;
 
 fn tree(rt: &Rt) -> Json {
@@ -572,7 +1013,28 @@ fn the_audit_finds_nothing_on_any_page() {
                 }
             }
         }
-        rt.update(|s, _| s.open(0));
+        for sides in [false, true] {
+            rt.update(|s, _| {
+                s.open(0);
+                s.side_by_side = sides;
+            });
+            press(&mut rt, "+");
+            assert!(rt.state.zoom > 1.0);
+            check(&rt, &format!("zoomed, sides {sides} at {size:?}"));
+        }
+        rt.update(|s, _| {
+            s.repo = Some("harbor-web");
+            s.set_filter(Filter::Only(Status::New));
+        });
+        settle(&mut rt);
+        check(&rt, "an empty view");
+        let t = tree(&rt);
+        assert!(told(&t).iter().any(|n| n["role"] == "main" && n["name"] == "Nothing in this view"));
+        rt.update(|s, _| {
+            s.repo = None;
+            s.set_filter(Filter::All);
+            s.open(0);
+        });
         press(&mut rt, "[");
         check(&rt, "the other sidebar");
         press(&mut rt, "[");
