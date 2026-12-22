@@ -264,7 +264,7 @@ pub fn performance(s: &App, t: &Theme, p: &'static Perf, w: f32) -> El {
         .gap(14.0)
         .child(head)
         .children((p.xs.len() > 1).then(|| chart(s, t, p, w)))
-        .child(memo("perf-metrics", (t.dark, p.title, s.focus, w.to_bits()), || metrics(s, t, p, w)))
+        .child(memo("perf-metrics", (t.dark, std::ptr::from_ref(p) as usize, s.focus, w.to_bits()), || metrics(s, t, p, w)))
 }
 
 fn chart(s: &App, t: &Theme, p: &'static Perf, w: f32) -> El {

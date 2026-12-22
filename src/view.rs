@@ -167,8 +167,8 @@ fn list(s: &App, t: &Theme) -> El {
                             let on = s.sel == i;
                             let st = s.status[i];
                             let age = p.age();
-                            let key = format!("row-{}", p.key());
-                            memo(&key, (dark, on, st as u8, age.as_str(), p.title), || list_row(s, &t, i))
+                            let key = format!("pr-{}", p.key());
+                            memo(&key, (dark, on, st as u8, age.as_str(), p.uid()), || list_row(s, &t, i))
                         }
                     }
                 },
@@ -254,16 +254,16 @@ fn detail(s: &App, t: &Theme, k: &Kit, w: f32) -> El {
         .pt(26.0)
         .pb(if s.composing { 28.0 } else { 72.0 })
         .child(text(p.title).font(TITLE).color(t.text).wrap())
-        .child(memo("detail-meta", (t.dark, pr_key.as_str(), age.as_str()), || meta(s, t).mt(8.0)));
+        .child(memo("detail-meta", (t.dark, p.uid(), age.as_str()), || meta(s, t).mt(8.0)));
     if !p.prompt.is_empty() || !s.asked[s.sel].is_empty() {
-        page = page.child(memo("detail-ask", (t.dark, pr_key.as_str(), st as u8, &s.asked[s.sel]), || ask(s, t).mt(18.0)));
+        page = page.child(memo("detail-ask", (t.dark, p.uid(), st as u8, &s.asked[s.sel]), || ask(s, t).mt(18.0)));
     }
     if !p.findings.is_empty() {
-        page = page.child(memo("detail-findings", (t.dark, pr_key.as_str(), s.focus), || findings(s, t).mt(18.0)));
+        page = page.child(memo("detail-findings", (t.dark, p.uid(), s.focus), || findings(s, t).mt(18.0)));
     }
     page = page.child(evidence_panel(s, t, k, inner).mt(26.0));
     if !p.results.is_empty() {
-        page = page.child(memo("detail-results", (t.dark, pr_key.as_str(), inner_bits), || results(t, s, inner).mt(32.0)));
+        page = page.child(memo("detail-results", (t.dark, p.uid(), inner_bits), || results(t, s, inner).mt(32.0)));
     }
 
     let scroll = col()

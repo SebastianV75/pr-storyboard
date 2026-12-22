@@ -291,6 +291,56 @@ fn an_answer_reaches_the_agent_and_a_new_revision_asks_again() {
     assert_eq!((rt.state.stories.len(), rt.state.status.last()), (1, Some(&Status::New)));
 }
 
+/// Everything the window says, for checking that nothing stale stays on screen.
+fn words(rt: &mut Rt) -> String {
+    settle(rt);
+    rt.accessibility_json().to_string()
+}
+
+#[test]
+fn a_story_never_shows_what_another_one_said() {
+    let dir = Dir::new("stale");
+    let send = |pr: &str, name: &str| {
+        cli::add(&strings(&["--repo", "acme/shop", "--pr", pr, "--title", "Faster", "--agent", name, "--metric", &format!("{name} load,900,300,ms")]), &dir.0).unwrap();
+    };
+    send("7", "Ada");
+    send("8", "Bob");
+    let mut rt = start();
+    rt.state.root = dir.0.clone();
+    rt.state.receive(inbox::load_all(&dir.0));
+    click(&mut rt, "pr-acme/shop-7");
+    assert!(words(&mut rt).contains("Ada load"));
+    click(&mut rt, "pr-acme/shop-8");
+    let said = words(&mut rt);
+    assert!(said.contains("Bob load") && !said.contains("Ada load"));
+
+    // The same PR again, as a new revision with the same title.
+    send("8", "Cleo");
+    let (tx, rx) = channel();
+    rt.state.arrivals = Some(rx);
+    rt.poll = Some(poll);
+    tx.send(inbox::load_all(&dir.0)).unwrap();
+    let said = words(&mut rt);
+    assert!(said.contains("Cleo load") && !said.contains("Bob"), "{said}");
+}
+
+#[test]
+fn a_new_pr_never_takes_the_place_of_the_one_being_read() {
+    let dir = Dir::new("arrive");
+    let (tx, rx) = channel();
+    let mut rt = start();
+    rt.state.root = dir.0.clone();
+    rt.state.arrivals = Some(rx);
+    rt.poll = Some(poll);
+    tx.send(inbox::load_all(&dir.0)).unwrap();
+    settle(&mut rt);
+    let reading = id(&rt);
+    dir.add(&["--metric", "Load,900,300,ms"]).unwrap();
+    tx.send(inbox::load_all(&dir.0)).unwrap();
+    settle(&mut rt);
+    assert_eq!((rt.state.stories.len(), id(&rt)), (1, reading));
+}
+
 #[test]
 fn a_failed_save_keeps_the_pr_open() {
     let dir = Dir::new("failed");

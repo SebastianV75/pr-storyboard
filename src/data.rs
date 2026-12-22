@@ -141,6 +141,12 @@ impl Pr {
         if self.added.is_some() { format!("{}-{}", self.repo, self.id) } else { self.id.to_string() }
     }
 
+    /// Different for every PR and every revision of it, so nothing drawn for one is reused for
+    /// another. PRs live as long as the program, so an address is never given out twice.
+    pub fn uid(&'static self) -> usize {
+        std::ptr::from_ref(self) as usize
+    }
+
     pub fn age(&self) -> String {
         let Some(added) = self.added else { return self.age.into() };
         match crate::inbox::now().saturating_sub(added) / 60 {

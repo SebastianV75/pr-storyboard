@@ -49,6 +49,8 @@ pub struct App {
     /// The folder shared with agents.
     pub root: PathBuf,
     arrivals: Option<Receiver<Vec<Story>>>,
+    /// The folder has been read once.
+    loaded: bool,
     images: ImageCache,
     /// The open PR's captures, before and after. Letting go of one frees it.
     pub shots: [Option<Image>; 2],
@@ -101,6 +103,7 @@ impl App {
             stories: Vec::new(),
             root: inbox::root(),
             arrivals: None,
+            loaded: false,
             images: ImageCache::new(Arc::new(|| {})).with_default_limits(ImageLimits::default().with_gpu_only(true)),
             shots: [None, None],
             problem: None,
@@ -167,7 +170,8 @@ impl App {
         }
         mix(self.prs.len() as u64);
         for (&st, &p) in self.status.iter().zip(&self.prs) {
-            mix((status_tag(st) << 32) ^ p.id as u64);
+            mix(status_tag(st));
+            mix(p.uid() as u64);
         }
         h
     }
@@ -572,7 +576,8 @@ fn setup(s: &mut App, wake: Waker) {
 
 fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
     let Some(v) = s.arrivals.as_ref().and_then(|r| r.try_iter().last()) else { return false };
-    let fresh = s.stories.is_empty();
+    // Only what was already waiting at launch opens by itself. Later arrivals wait in the list.
+    let fresh = !std::mem::replace(&mut s.loaded, true) && s.stories.is_empty();
     let changed = s.receive(v);
     if fresh
         && s.count(Some(Status::New)) > 0
