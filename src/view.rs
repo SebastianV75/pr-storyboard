@@ -934,13 +934,13 @@ fn detail(s: &App, t: &Theme, k: &Kit, w: f32, inner: f32) -> El {
     let mut request = col().key("asked").gap(12.0);
     if let Some(g) = described {
         request = request.child(
-            col().w_full().gap(4.0).child(text("Description").role("heading").level(2).font(SMALL).color(t.text_3)).child(text(g.body.as_str()).font(BODY).color(t.text_2).wrap().max_w(760.0)),
+            col().w_full().gap(4.0).child(text("Description").role("heading").level(2).font(SMALL).color(t.text_3)).child(long(s, t, "description", g.body.len(), inner, |lines| text(g.body.as_str()).font(BODY).color(t.text_2).wrap().max_lines(lines))),
         );
     }
     if asked {
-        request = request.child(memo("detail-ask", (t.dark, p.uid(), st as u8, &s.asked[s.sel], two_up), || col().w_full().children(head("Asked").filter(|_| described.is_none())).child(ask(s, t))));
+        request = request.child(memo("detail-ask", (t.dark, p.uid(), st as u8, &s.asked[s.sel], two_up, (s.whole, inner.to_bits())), || col().w_full().children(head("Asked").filter(|_| described.is_none())).child(ask(s, t, if two_up { inner / 2.0 } else { inner }))));
     }
-    let found = (!p.findings.is_empty()).then(|| memo("detail-findings", (t.dark, p.uid(), s.focus, two_up), || col().w_full().children(head("Got").map(|h| h.pl(10.0))).child(findings(s, t))));
+    let found = (!p.findings.is_empty()).then(|| memo("detail-findings", (t.dark, p.uid(), s.focus, two_up), || col().w_full().children(head("Got").map(|h| h.pl(10.0))).child(findings(s, t, two_up))));
     if two_up {
         page = page.child(row().w_full().mt(16.0).gap(24.0).child(request.grow(1.0).flex_basis(0.0).min_w(0.0)).child(col().key("got").grow(1.0).flex_basis(0.0).min_w(0.0).children(found)));
     } else {
@@ -1064,9 +1064,9 @@ fn meta(s: &App, t: &Theme) -> El {
     let p = s.pr();
     let d = s.diffs[s.sel].files();
     let small = |x: String| text(x).font(SMALL).color(t.text_2).single_line();
-    let mut e = row().flex_wrap().gap(16.0).items_center().child(small(format!("{}, {}", p.agent, ago(&p.age()))));
+    let mut e = row().flex_wrap().gap(16.0).max_w_full().min_w(0.0).items_center().child(small(format!("{}, {}", p.agent, ago(&p.age()))));
     if let Some(g) = p.github.filter(|g| !g.base.is_empty()) {
-        e = e.child(small(format!("into {}", g.base)));
+        e = e.child(text(format!("into {}", g.base)).font(SMALL).color(t.text_2).truncate().help_when_truncated(g.base.as_str()).max_w(260.0));
     }
     if let Some(r) = s.story(s.sel).map(|p| p.revision).filter(|r| *r > 1) {
         e = e.child(small(format!("Revision {r}")));
@@ -1078,8 +1078,18 @@ fn meta(s: &App, t: &Theme) -> El {
     e
 }
 
+/// Words somebody else wrote, held to a few lines so they never push the evidence out of sight.
+fn long(s: &App, t: &Theme, key: &str, len: usize, w: f32, words: impl FnOnce(usize) -> El) -> El {
+    const LINES: usize = 4;
+    // About what fits. A little less than a line over is not worth a button.
+    let more = len as f32 > w.min(760.0) / 6.6 * LINES as f32;
+    let label = if s.whole { "Show less" } else { "Show all" };
+    let e = col().w_full().max_w(760.0).gap(6.0).items_start().child(words(if more && !s.whole { LINES } else { usize::MAX }));
+    e.children(more.then(|| button(t, &format!("{key}-more"), label, None, false).expanded(s.whole).on_press(|s: &mut App, _: &mut Tx| s.whole = !s.whole)))
+}
+
 /// The request in the person's words, with the part that was missed marked.
-fn ask(s: &App, t: &Theme) -> El {
+fn ask(s: &App, t: &Theme, w: f32) -> El {
     let p = s.pr();
     let (mut full, mut spans) = (String::new(), Vec::new());
     for (part, met) in p.prompt {
@@ -1091,7 +1101,7 @@ fn ask(s: &App, t: &Theme) -> El {
     }
     let mut e = col().w_full().gap(8.0);
     if !full.is_empty() {
-        e = e.child(rich(full, spans).font(LEAD).color(t.text_2).max_w(760.0));
+        e = e.child(long(s, t, "request", full.len(), w, |lines| rich(full, spans).font(LEAD).color(t.text_2).max_lines(lines)));
     }
     if s.status[s.sel] == Status::Agent {
         for a in &s.asked[s.sel] {
@@ -1108,7 +1118,7 @@ fn ask(s: &App, t: &Theme) -> El {
     e
 }
 
-fn findings(s: &App, t: &Theme) -> El {
+fn findings(s: &App, t: &Theme, half: bool) -> El {
     // One highlight that moves to the finding pointed at, in step with its mark on the evidence.
     let total = s.pr().findings.len();
     let mut e = letters_are_shortcuts(col()).role("listbox").label("Findings").w_full().gap(FINDING_STEP - FINDING).focus_group().focus_group_axis(FocusGroupAxis::Vertical).on_focus_group_move(|s: &mut App, to: FocusGroupMove, tx: &mut Tx| point(s, to.index, tx)).child(
@@ -1139,8 +1149,9 @@ fn findings(s: &App, t: &Theme) -> El {
             .hover_fill(if on { t.red.alpha(0.0) } else { t.hover })
             .on_press(move |s: &mut App, tx: &mut Tx| point(s, i, tx))
             .child(evidence::pin(t, i, on))
-            .child(text(f.title).font(MEDIUM).color(t.text).truncate().grow(1.0))
-            .child(text(f.place).font(MONO).color(if on { t.text_2 } else { t.text_3 }).truncate().max_w(220.0).a11y_hidden());
+            .child(text(f.title).font(MEDIUM).color(t.text).truncate().help_when_truncated(f.title).min_w(0.0).grow(1.0))
+            // Where it is gives way before what it is.
+            .child(text(f.place).font(MONO).color(if on { t.text_2 } else { t.text_3 }).truncate().max_w(if half { 140.0 } else { 220.0 }).a11y_hidden());
         e = e.child(r);
     }
     e
