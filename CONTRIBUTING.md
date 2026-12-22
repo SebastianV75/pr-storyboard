@@ -63,7 +63,9 @@ For maintainers. Raise `version` in `Cargo.toml` and `Cargo.lock` on `main`, the
 gh workflow run release.yml --ref main
 ```
 
-It publishes right away, with no draft step. `scripts/package.sh` builds the download for the system you are on. GitHub Actions tests every pull request on Linux and macOS (`.github/workflows/ci.yml`).
+It publishes right away, with no draft step, using the files CI built from that commit. `scripts/package.sh` builds the download for the system you are on.
+
+GitHub Actions tests every pull request on Linux and macOS, and on `main` it also builds both downloads (`.github/workflows/ci.yml`). Changes that only touch documentation skip it.
 
 ## License
 

@@ -167,9 +167,9 @@ fn everything_fits_the_smallest_window() {
     let (w, h) = (960.0, 600.0);
     let mut rt = start_at((w, h));
     for (i, p) in PRS.iter().enumerate() {
-        rt.state.open(i);
+        rt.update(|s, _| s.open(i));
         for tab in 0..p.evidence.len() {
-            rt.state.show(tab);
+            rt.update(|s, _| s.show(tab));
             settle(&mut rt);
             for key in ["request", "merge", "compare", "sides", "chart", &format!("tab-{tab}")] {
                 if let Some(([x, _, ew, _], _)) = rt.presented(key) {
@@ -523,5 +523,201 @@ fn every_text_can_be_read_in_both_themes() {
             }
         }
         assert!(ratio(t.on_button, t.button) >= 4.5);
+    }
+}
+
+type Json = serde_json::Value;
+
+fn tree(rt: &Rt) -> Json {
+    serde_json::from_str(&rt.accessibility_json().to_string()).unwrap()
+}
+
+/// Every element a screen reader is told about, in order.
+fn told(v: &Json) -> Vec<&Json> {
+    let mut out = vec![v];
+    for c in v["children"].as_array().into_iter().flatten() {
+        out.extend(told(c));
+    }
+    out
+}
+
+fn by_key<'a>(all: &[&'a Json], key: &str) -> &'a Json {
+    all.iter().find(|n| n["key"] == key).unwrap_or_else(|| panic!("{key} is not in the tree"))
+}
+
+fn has(n: &Json, state: &str) -> bool {
+    n["states"].as_array().is_some_and(|s| s.iter().any(|s| s == state))
+}
+
+#[test]
+fn the_audit_finds_nothing_on_any_page() {
+    use rune::{A11yAuditOptions, A11yAuditRule};
+    let options = A11yAuditOptions::default().enable(A11yAuditRule::DanglingControls);
+    let check = |rt: &Rt, at: &str| {
+        let found: Vec<String> = rt.a11y_audit_with(&options).iter().map(|i| format!("{:?} {:?} {}", i.rule, i.key, i.detail)).collect();
+        assert!(found.is_empty(), "{at}: {found:#?}");
+    };
+    for size in [(1440.0, 900.0), (960.0, 600.0)] {
+        let mut rt = start_at(size);
+        for (i, p) in PRS.iter().enumerate() {
+            for tab in 0..p.evidence.len() {
+                for sides in [false, true] {
+                    rt.update(|s, _| {
+                        s.open(i);
+                        s.show(tab);
+                        s.side_by_side = sides;
+                    });
+                    settle(&mut rt);
+                    check(&rt, &format!("#{} tab {tab} sides {sides} at {size:?}", p.id));
+                }
+            }
+        }
+        rt.update(|s, _| s.open(0));
+        press(&mut rt, "[");
+        check(&rt, "the other sidebar");
+        press(&mut rt, "[");
+        press(&mut rt, "m");
+        check(&rt, "confirming");
+        press(&mut rt, "m");
+        check(&rt, "merged");
+        press(&mut rt, "z");
+        press(&mut rt, "r");
+        check(&rt, "composing");
+    }
+}
+
+#[test]
+fn figures_say_in_words_what_they_draw() {
+    let mut rt = start();
+    let figure = |rt: &mut Rt, pr: usize, key: &str| {
+        rt.update(|s, _| s.open(pr));
+        settle(rt);
+        let t = tree(rt);
+        let all = told(&t);
+        let f = by_key(&all, key);
+        assert_eq!(f["role"], "figure", "{key}");
+        // What is drawn inside is not read out piece by piece.
+        assert!(told(f).iter().all(|n| n["role"] != "image" && n["role"] != "label"), "{f:#}");
+        f["description"].as_str().unwrap_or_default().to_owned()
+    };
+    let said = figure(&mut rt, 0, "interface");
+    assert!(said.contains("Finding 1: All 1,284 rows") && said.contains("Finding 2: Nobody asked"), "{said}");
+    let said = figure(&mut rt, 4, "chart");
+    assert!(said.contains("Before: ") && said.contains("After: "), "{said}");
+    assert!(figure(&mut rt, 2, "lane-before").contains("Nothing is sent again"));
+    assert!(figure(&mut rt, 2, "lane-after").contains("charged twice"));
+}
+
+#[test]
+fn names_carry_the_counts_and_shortcuts_that_are_seen() {
+    let mut rt = start();
+    let t = tree(&rt);
+    let all = told(&t);
+    let name = |k: &str| by_key(&all, k)["name"].as_str().unwrap().to_owned();
+    assert_eq!(name("nav-all"), format!("Inbox, {}", PRS.len()));
+    assert!(name("tab-0").ends_with(", 2 findings"), "{}", name("tab-0"));
+    assert_eq!((name("merge"), by_key(&all, "merge")["shortcut"].as_str()), ("Merge".into(), Some("M")));
+    assert_eq!(by_key(&all, "finding-0")["description"], PRS[0].findings[0].place);
+    assert_eq!(by_key(&all, "pr-482")["description"], format!("Needs your decision, {} ago", PRS[0].age));
+    assert_eq!(name("theme"), "Switch to light theme");
+    assert!(has(by_key(&all, "toggle-side"), "expanded"));
+    click(&mut rt, "theme");
+    press(&mut rt, "[");
+    let t = tree(&rt);
+    let all = told(&t);
+    assert_eq!(by_key(&all, "theme")["name"], "Switch to dark theme");
+    assert!(has(by_key(&all, "toggle-side"), "collapsed"));
+}
+
+#[test]
+fn lists_views_and_tabs_have_their_own_roles() {
+    let rt = start();
+    let t = tree(&rt);
+    let all = told(&t);
+    for (key, role) in [("list-rows", "list-box"), ("pr-482", "list-box-option"), ("finding-0", "list-box-option"), ("tab-0", "tab"), ("evidence-body", "tab-panel"), ("nav-all", "button")] {
+        assert_eq!(by_key(&all, key)["role"], role, "{key}");
+    }
+    assert!(has(by_key(&all, "pr-482"), "selected") && has(by_key(&all, "finding-1"), "unselected"));
+    assert_eq!(by_key(&all, "nav-all")["current"], "page");
+    assert!(by_key(&all, "nav-Ready to merge")["current"].is_null());
+    assert!(by_key(&all, "tab-0")["controls"].as_array().is_some_and(|c| c.len() == 1));
+    // Counted without the headings between the groups, in the order they are drawn.
+    let at: Vec<_> = all.iter().filter(|n| n["key"].as_str().is_some_and(|k| k.starts_with("pr-"))).map(|n| n["position"].as_u64()).collect();
+    assert_eq!(at, (1..=PRS.len() as u64).map(Some).collect::<Vec<_>>());
+    assert_eq!(by_key(&all, "list-rows")["setSize"], PRS.len());
+}
+
+#[test]
+fn letters_stay_shortcuts_while_a_list_has_the_focus() {
+    let mut rt = start();
+    tab_to(&mut rt, "pr-482");
+    press(&mut rt, "j");
+    let second = id(&rt);
+    assert_ne!(second, 482);
+    // Nothing is called this, and typing it must not go looking for a title either.
+    press(&mut rt, "u");
+    assert_eq!((id(&rt), focused(&rt)), (second, format!("pr-{second}")));
+    press(&mut rt, "k");
+    tab_to(&mut rt, "finding-0");
+    press(&mut rt, "n");
+    assert_eq!(rt.state.focus, 1);
+    press(&mut rt, "m");
+    assert!(rt.state.confirming);
+}
+
+#[test]
+fn the_page_has_landmarks_and_headings() {
+    let mut rt = start();
+    let t = tree(&rt);
+    let all = told(&t);
+    let named = |role: &str| all.iter().filter(|n| n["role"] == role).map(|n| n["name"].as_str().unwrap_or_default()).collect::<Vec<_>>();
+    assert_eq!((named("navigation"), named("region"), named("main")), (vec!["Views"], vec!["Pull requests"], vec![PRS[0].title]));
+    let heads: Vec<_> = all.iter().filter(|n| n["role"] == "heading").map(|n| (n["name"].as_str().unwrap_or_default(), n["level"].as_u64())).collect();
+    for h in [(PRS[0].title, Some(1)), ("Repositories", Some(2)), ("Needs your decision", Some(2)), ("What you asked, what you got", Some(2))] {
+        assert!(heads.contains(&h), "{h:?} in {heads:?}");
+    }
+    assert_eq!(heads.iter().filter(|h| h.1 == Some(1)).count(), 1);
+
+    // F6 goes around them, and enters the list on the open PR.
+    let mut stops = Vec::new();
+    for _ in 0..3 {
+        key(&mut rt, Key::Function(6));
+        stops.push(focused(&rt));
+    }
+    stops.sort();
+    assert_eq!(stops, ["nav-all", "pr-482", "request"]);
+
+    press(&mut rt, "m");
+    let t = tree(&rt);
+    let q = told(&t).into_iter().find(|n| n["key"] == "merge-question").cloned().unwrap();
+    assert_eq!(q["role"], "alert");
+    assert!(has(&q, "live-assertive"));
+    press(&mut rt, "m");
+    let t = tree(&rt);
+    assert!(has(by_key(&told(&t), "toast"), "live-polite"));
+}
+
+#[test]
+fn captures_waiting_at_launch_are_decoded_at_the_size_of_the_window() {
+    let dir = Dir::new("launch");
+    let png = dir.0.join("wide.png");
+    let (w, h) = (2880, 1800);
+    std::fs::write(&png, rune::encode_png_rgba8(w, h, &page(w, h, &[]).rgba).unwrap()).unwrap();
+    let png = png.to_str().unwrap();
+    dir.add(&["--before", png, "--after", png]).unwrap();
+
+    let mut app = App::new();
+    app.root = dir.0.clone();
+    let (tx, rx) = channel();
+    app.arrivals = Some(rx);
+    tx.send(inbox::load_all(&dir.0)).unwrap();
+    // The folder is read before anything is drawn, so nobody knows the scale yet.
+    let mut rt = Runtime::new(app, view::view, (1440.0, 900.0), Env::new(true, 1.0));
+    rt.poll = Some(poll);
+    settle(&mut rt);
+    assert_eq!((rt.state.pr().id, rt.state.scale.get()), (7, 1.0));
+    for i in rt.state.shots.iter().map(|i| i.as_ref().expect("a capture")) {
+        i.wait().unwrap();
+        assert_eq!(i.with_mip(0, |w, h, _| (w, h)), Some((1024, 640)));
     }
 }
