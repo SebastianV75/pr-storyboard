@@ -18,3 +18,15 @@ export function downloads(version: string) {
 export const title = "Twoup: see what your agents changed";
 export const description =
   "A native review inbox for pull requests written by coding agents. Compare before and after, then approve or ask for changes. For Linux and macOS, open source.";
+
+/** For search engines. */
+export const structured = {
+  "@context": "https://schema.org",
+  "@type": "SoftwareSourceCode",
+  name: "Twoup",
+  description,
+  codeRepository: repo,
+  programmingLanguage: "Rust",
+  runtimePlatform: ["Linux", "macOS"],
+  license: "https://opensource.org/license/mit",
+};

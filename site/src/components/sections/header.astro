@@ -1,0 +1,26 @@
+---
+import Logo from "@/components/twoup/logo.astro";
+import ThemeToggle from "@/components/twoup/theme-toggle.astro";
+import { repo } from "@/config";
+
+const base = import.meta.env.BASE_URL.replace(/\/?$/, "/");
+const links = [
+  { name: "What works", href: "#expect" },
+  { name: "Install", href: "#install" },
+  { name: "GitHub", href: repo },
+];
+---
+
+<div class="mx-auto max-w-site px-page">
+  {/* Every target is 44 px tall. On the narrowest phones the menu takes a second row. */}
+  <header class="flex min-h-header flex-wrap content-center items-center">
+    <a href={base} class="mr-auto flex h-11 items-center gap-2 type-brand"><Logo />Twoup</a>
+    <div class="ml-auto flex items-center">
+      <nav aria-label="Main" class="flex items-center type-note">
+        {links.map(({ name, href }) => <a href={href} class="link-line flex h-11 items-center px-2 whitespace-nowrap text-soft after:inset-x-2 after:bottom-2.5 hover:text-foreground active:text-foreground sm:px-3 sm:after:inset-x-3">{name}</a>)}
+      </nav>
+      {/* Its icon lines up with the edge of the page. */}
+      <ThemeToggle class="-mr-3.5" />
+    </div>
+  </header>
+</div>
