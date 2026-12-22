@@ -72,7 +72,11 @@ For maintainers. Raise `version` in `Cargo.toml` and `Cargo.lock` and add a `## 
 gh workflow run release.yml --ref main
 ```
 
-It publishes right away, with no draft step, using the files CI built from that commit. `scripts/package.sh` builds the download for the system you are on, with the license texts that `scripts/licenses.py` collects. That script stops on a license nobody has checked yet.
+It publishes right away, without waiting for your approval, using the files CI built from that commit. The files are uploaded to a draft that becomes public once all of them are there.
+
+**A published release can't be corrected.** Immutable releases are on in this repository: the files can't be changed or deleted, the tag can't move, and its name can't be used again even if the release is deleted. Only the title and the notes can be edited. To fix anything else, raise the version and publish a new one. If the workflow fails, look at what it left on the releases page before running it again.
+
+`scripts/package.sh` builds the download for the system you are on, with the license texts that `scripts/licenses.py` collects. That script stops on a license nobody has checked yet.
 
 Installed copies update themselves from the release marked as latest. They count on the tag being `v<version>`, on the file names and `.sha256` files that `scripts/package.sh` makes, and on `twoup --version` printing `twoup <version>`: changing any of them leaves those copies without updates. On Linux only the program is replaced, so a new icon or launcher entry reaches people when they run `install.sh`. Only builds from `scripts/package.sh` replace themselves (`TWOUP_RELEASE`).
 
