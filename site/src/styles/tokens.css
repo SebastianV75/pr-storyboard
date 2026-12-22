@@ -55,6 +55,11 @@
   --section: 3.5rem;
   --band: 1rem;
   --middle: 50vh; /* where the handle of the line stands before lib/line.ts places it */
+  --stage: 29rem; /* the height of a comparison of two pages */
+  @variant wide {
+    /* What is left of the first screen under the hero's copy, so its whole comparison is in view. */
+    --stage: clamp(29rem, 100svh - 26rem, 35rem);
+  }
   @variant sm {
     --page: 1.5rem;
   }
@@ -107,6 +112,13 @@
   --color-capture-tag-hover: #171817;
   --color-on-capture-tag: #ffffff;
 
+  /* A diff is dark in both themes, as a capture is light in both. */
+  --color-diff: #121212;
+  --color-diff-text: #c9c9c3;
+  --color-diff-soft: #a3a39d;
+  --color-diff-added: rgb(88 184 132 / 0.16);
+  --color-diff-removed: rgb(242 101 92 / 0.16);
+
   /* What the shadcn/ui components ask for, so new ones arrive in Twoup's colors. */
   --color-border: var(--input);
   --color-card: var(--panel);
@@ -132,6 +144,7 @@
   --spacing-header: var(--header); /* the height of the header */
   --spacing-section: var(--section); /* above and below a section */
   --spacing-band: var(--band); /* above what takes the full width of a section */
+  --spacing-stage: var(--stage);
   --spacing-stack: 1.5rem; /* between the parts of a section */
   --spacing-gutter: 4rem; /* between two columns */
   --spacing-half-gutter: 2rem; /* from a column to the seam */
@@ -142,6 +155,7 @@
   --container-text-narrow: 46ch;
   --container-text-short: 42ch;
   --aspect-capture: 880 / 420; /* `size` in lib/sample.ts */
+  --container-wide-capture: 37.5rem; /* under this, a capture draws its narrow page */
 
   /* BORDERS. 1 px for lines, 2 px for marks, and the seam. */
   --spacing-seam: 3px;
@@ -277,6 +291,16 @@
   font-size: 0.75rem;
   line-height: calc(16 / 12);
   font-weight: 500;
+}
+/* A diff. Its lines never wrap, so a narrow stage takes smaller ones. */
+@utility type-diff {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  /* The whole diff fits the stage at any width, so none of its lines is cut in half. */
+  line-height: 1.125rem;
+  @variant wide {
+    font-size: 0.8125rem;
+  }
 }
 /* A block of commands, and a name or a number inside other text. */
 @utility type-code {
