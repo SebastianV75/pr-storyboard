@@ -4,6 +4,7 @@ use crate::github;
 use crate::inbox::{self, Number, Region, Shot, Story, Verdict};
 use crate::shoot;
 use std::fs;
+use std::io::{self, ErrorKind, Write};
 use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -15,6 +16,7 @@ twoup                 Open the window
 twoup add             Put a PR in the inbox, or a new revision of it
 twoup reply           Read what the person decided
 twoup guide           Instructions to paste into AGENTS.md or CLAUDE.md
+twoup --version       Which version this is
 
 add
   --repo NAME --pr NUMBER --title TEXT
@@ -60,30 +62,27 @@ When you open or update a pull request that changes what people see, or that cha
 /// Runs a command if the arguments name one. `None` means the window should open.
 pub fn run(args: &[String]) -> Option<i32> {
     let done = match args.first()?.as_str() {
-        "add" => add(&args[1..], &inbox::root()).map(|s| {
-            println!("{s}");
-            0
-        }),
-        "reply" => reply(&args[1..], &inbox::root()).map(|(code, s)| {
-            println!("{s}");
-            code
-        }),
-        "guide" => {
-            println!("{GUIDE}");
-            Ok(0)
-        }
-        "help" | "--help" | "-h" => {
-            println!("{HELP}");
-            Ok(0)
-        }
+        "add" => add(&args[1..], &inbox::root()).map(|s| (0, s)),
+        "reply" => reply(&args[1..], &inbox::root()),
+        "guide" => Ok((0, GUIDE.into())),
+        "help" | "--help" | "-h" => Ok((0, HELP.into())),
+        "version" | "--version" | "-V" => Ok((0, format!("twoup {}", env!("CARGO_PKG_VERSION")))),
         // A mistyped command must not open a window and leave an agent waiting on it.
         word if !word.starts_with('-') => Err(format!("unknown command {word}; see twoup help")),
         _ => return None,
     };
-    Some(done.unwrap_or_else(|e| {
+    Some(done.and_then(|(code, said)| say(&mut io::stdout().lock(), &said).map(|()| code)).unwrap_or_else(|e| {
         eprintln!("twoup: {e}");
         1
     }))
+}
+
+/// Prints a line. Whoever reads it may stop early, as `head` does, and that is not a failure.
+fn say(out: &mut impl Write, said: &str) -> Result<(), String> {
+    match writeln!(out, "{said}").and_then(|()| out.flush()) {
+        Err(e) if e.kind() != ErrorKind::BrokenPipe => Err(format!("can't print the answer: {e}")),
+        _ => Ok(()),
+    }
 }
 
 /// `--name value` pairs, in order.
@@ -256,5 +255,44 @@ pub fn reply(args: &[String], root: &Path) -> Result<(i32, String), String> {
             return Ok((2, "waiting".into()));
         }
         thread::sleep(Duration::from_millis(300));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Out(Option<ErrorKind>, Vec<u8>);
+
+    impl Write for Out {
+        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+            if let Some(e) = self.0 {
+                return Err(e.into());
+            }
+            self.1.extend(b);
+            Ok(b.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_reader_that_leaves_early_is_not_a_failure() {
+        assert_eq!(say(&mut Out(Some(ErrorKind::BrokenPipe), Vec::new()), HELP), Ok(()));
+        // A full disk is: an agent must not take an empty file for an answer.
+        assert!(say(&mut Out(Some(ErrorKind::StorageFull), Vec::new()), HELP).is_err());
+        let mut out = Out(None, Vec::new());
+        assert_eq!((say(&mut out, "approved"), out.1.as_slice()), (Ok(()), &b"approved\n"[..]));
+    }
+
+    #[test]
+    fn asking_for_the_version_never_opens_the_window() {
+        for word in ["--version", "-V", "version", "--help", "-h", "help", "guide"] {
+            assert_eq!(run(&[word.into()]), Some(0), "{word}");
+        }
+        // What the framework takes still reaches it.
+        assert_eq!(run(&["--list-scenes".into()]), None);
     }
 }
