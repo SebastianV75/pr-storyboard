@@ -2,6 +2,10 @@
 
 What changed in each version of Twoup. The section of a version is also its release notes.
 
+## Unreleased
+
+- `twoup setup` connects a project in one step: it shows the instructions for your agent, asks, and writes them in `AGENTS.md` or `CLAUDE.md`. Running it again updates only that part, and `--undo` takes it out.
+
 ## 0.1.0
 
 The first version of Twoup: a native review inbox for pull requests written by coding agents.

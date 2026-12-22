@@ -10,6 +10,7 @@ mod flow;
 mod github;
 mod inbox;
 mod outbox;
+mod setup;
 mod shoot;
 mod theme;
 mod ui;
