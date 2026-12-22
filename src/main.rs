@@ -754,6 +754,11 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     if let Key::Text(k) = &ev.key {
+        // Option on macOS and AltGr elsewhere type text, so they are not command chords. They are
+        // needed for "[" on some keyboards, but a letter with them is not one of the shortcuts.
+        if ev.mods.alt && k.chars().all(char::is_alphanumeric) {
+            return false;
+        }
         let k = k.to_lowercase();
         // One press, one answer: holding a key down must not decide the PRs that follow. And a
         // stray letter must not decide while a request is being written.

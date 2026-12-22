@@ -588,6 +588,9 @@ fn holding_a_key_or_a_modifier_does_not_decide() {
     let m = KeyEvent::from(Key::Text("m".into()));
     let mut alt = m.clone();
     alt.mods.alt = true;
+    rt.key(alt.clone());
+    // AltGr, which types text like Option does on macOS.
+    (alt.mods.cmd, alt.mods.ctrl) = (true, true);
     rt.key(alt);
     rt.repeat_key(m.clone());
     settle(&mut rt);
