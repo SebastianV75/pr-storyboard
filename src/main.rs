@@ -28,7 +28,6 @@ use rune_kit::diff::{Annotation, DiffMode, DiffState, FileDiff, LineRef, Side};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, UNIX_EPOCH};
@@ -49,20 +48,14 @@ const OUTBOX_WAKE: WakeKey = WakeKey::new(4);
 /// Seconds after a decision or a question in which a second press is taken for the same one.
 const CALM: f64 = 0.6;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum ListEntry {
-    /// The heading over what waits. What is to be decided is the list itself, and has none.
-    Waiting,
-    Pr(usize),
-}
-
 #[derive(Default)]
 pub struct ListCache {
     fingerprint: u64,
     valid: bool,
-    entries: Vec<ListEntry>,
-    /// Which PR of the list each entry is, from 1. Headings are none.
-    positions: Rc<[Option<usize>]>,
+    /// The PRs in view: what is to be decided, then what waits.
+    entries: Vec<usize>,
+    /// How many of them are to be decided.
+    decide: usize,
 }
 
 /// What is known from GitHub besides the pull requests themselves.
@@ -228,16 +221,14 @@ pub struct App {
     pub dark: Option<bool>,
     /// Where choices are kept. Unset outside the real window, so pictures and tests leave no trace.
     prefs: Option<PathBuf>,
-    /// The repositories are at the left of the list.
+    /// The list is at the left of the open PR.
     pub sidebar: bool,
+    /// The menu that is open.
+    pub menu: Option<view::Menu>,
     /// The shortcuts are up, over everything else.
     pub keys: bool,
     /// A long description or request is open in full.
     pub whole: bool,
-    /// Whether the last frame drew the sidebar, so a toggle always changes what is on screen.
-    pub sidebar_shown: Cell<bool>,
-    /// The window has room for the sidebar. Without it, the sidebar opens over the list.
-    pub wide: Cell<bool>,
     /// The list is scrolled to its start.
     pub list_top: Cell<bool>,
     /// Came in while the window was open and hasn't been opened yet.
@@ -313,11 +304,10 @@ impl App {
             age_due: 0,
             dark: None,
             prefs: None,
-            sidebar: false,
+            sidebar: true,
+            menu: None,
             keys: false,
             whole: false,
-            sidebar_shown: Cell::new(false),
-            wide: Cell::new(true),
             list_top: Cell::new(true),
             arrived: HashSet::new(),
             scale: Cell::new(0.0),
@@ -381,44 +371,30 @@ impl App {
             let here = |i: usize| self.repo.is_none_or(|r| self.prs[i].repo == r);
             let groups: Vec<Option<Group>> = (0..self.prs.len()).map(|i| self.group(i).filter(|_| here(i))).collect();
             for st in [Status::New, Status::Decision, Status::Ready] {
-                cache.entries.extend((0..groups.len()).filter(|&i| groups[i] == Some(Group::Decide) && self.status[i] == st).map(ListEntry::Pr));
+                cache.entries.extend((0..groups.len()).filter(|&i| groups[i] == Some(Group::Decide) && self.status[i] == st));
             }
+            cache.decide = cache.entries.len();
             let kept = self.kept();
-            let mut waiting = (0..groups.len()).filter(|&i| groups[i] == Some(Group::Waiting) && (self.waiting_open || kept && i == self.sel)).peekable();
-            if waiting.peek().is_some() {
-                cache.entries.push(ListEntry::Waiting);
-                cache.entries.extend(waiting.map(ListEntry::Pr));
-            }
-            let mut n = 0;
-            cache.positions = cache
-                .entries
-                .iter()
-                .map(|e| {
-                    matches!(e, ListEntry::Pr(_)).then(|| {
-                        n += 1;
-                        n
-                    })
-                })
-                .collect();
+            cache.entries.extend((0..groups.len()).filter(|&i| groups[i] == Some(Group::Waiting) && (self.waiting_open || kept && i == self.sel)));
             cache.fingerprint = fp;
             cache.valid = true;
         }
         (fp, cache.entries.len())
     }
 
-    pub fn list_positions(&self) -> Rc<[Option<usize>]> {
-        self.list_cache.borrow().positions.clone()
+    /// How many rows are to be decided, and how many wait.
+    pub fn list_split(&self) -> (usize, usize) {
+        let (_, all) = self.ensure_list_cache();
+        let decide = self.list_cache.borrow().decide;
+        (decide, all - decide)
     }
 
-    pub fn list_entry(&self, idx: usize) -> ListEntry {
+    pub fn list_entry(&self, idx: usize) -> usize {
         self.list_cache.borrow().entries[idx]
     }
 
     pub fn list_entry_key(&self, idx: usize) -> String {
-        match self.list_entry(idx) {
-            ListEntry::Waiting => "group-waiting".into(),
-            ListEntry::Pr(i) => format!("pr-{}", self.prs[i].key()),
-        }
+        format!("pr-{}", self.prs[self.list_entry(idx)].key())
     }
 
     /// Where a PR is shown, if it is open at all. An agent's evidence is to be judged whatever its
@@ -453,21 +429,13 @@ impl App {
     /// The PRs in view, in the order the list shows them.
     pub fn visible(&self) -> Vec<usize> {
         self.ensure_list_cache();
-        self.list_cache
-            .borrow()
-            .entries
-            .iter()
-            .filter_map(|&e| match e {
-                ListEntry::Pr(i) => Some(i),
-                ListEntry::Waiting => None,
-            })
-            .collect()
+        self.list_cache.borrow().entries.clone()
     }
 
     /// Whether the open PR is in the list. It isn't when the view is empty.
     pub fn listed(&self) -> bool {
         self.ensure_list_cache();
-        self.list_cache.borrow().entries.contains(&ListEntry::Pr(self.sel))
+        self.list_cache.borrow().entries.contains(&self.sel)
     }
 
     /// How many PRs are in a group, or open at all, in the repository the list is held to.
@@ -1522,10 +1490,6 @@ impl App {
         self.open(i);
     }
 
-    pub fn toggle_sidebar(&mut self) {
-        self.sidebar = !self.sidebar_shown.get();
-    }
-
     fn flip(&mut self) {
         if matches!(self.evidence(), Evidence::Interface(c) if capture::has_before(c)) {
             self.side_by_side = false;
@@ -1612,6 +1576,10 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             keys::close(s, tx);
         }
         return done;
+    }
+    if s.menu.is_some() {
+        // It takes the arrows, Return and Escape itself. No letter acts on what is behind it.
+        return matches!(ev.key, Key::Text(_)) && !ev.is_command_chord();
     }
     if ev.key == Key::Escape {
         let notice = s.notice && s.undo.is_some();

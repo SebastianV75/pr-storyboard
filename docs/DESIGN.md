@@ -2,14 +2,16 @@
 
 ## Direction
 
-**Cuarto oscuro** is the approved first direction for Twoup. Twoup is a focused review tool for developers to inspect evidence from agent-written pull requests and decide what to do. Its brand should feel like precise review software, not a generic AI product or a marketing dashboard.
+Twoup looks and works like the desktop tools its users already have open: a sidebar with everything that needs them, one panel with what is open, and the same few keys everywhere. Two things come before the rest. The captures are the proof of the work, so they are the first thing seen and the largest. And everything there is to decide is in sight at once.
+
+Twoup is a focused review tool for developers to inspect evidence from agent-written pull requests and decide what to do. Its brand should feel like precise review software, not a generic AI product or a marketing dashboard.
 
 ## Visual system
 
-- Keep the interface neutral, with dark and light themes. Dark anchors: `#0A0A0A` ground, `#121212` panel, `#242422` raised surface, `#F2F2EF` text. Light anchors: `#F2F2EF` ground, `#FFFFFF` panel, `#E8E8E4` raised surface, `#171817` text.
+- Keep the interface neutral, with dark and light themes. Dark anchors: `#0A0A0A` ground, `#121212` panel, `#1C1C1B` raised surface, `#F2F2EF` text. Light anchors: `#F2F2EF` ground, `#FFFFFF` panel, `#F5F5F2` raised surface, `#171817` text.
 - Amber `#FFB020` is the signature seam between before and after. Use it only where a before meets an after: the comparison and its handle, and the line in the pictures of the list. It never marks a selection, a warning or a button.
 - Keep semantic red for problems (`#F2655C`) and green for improvements (`#58B884`). Do not use either as general decoration.
-- Keep Inter for readable interface text and IBM Plex Mono for repository names, PR numbers, measurements, and compact labels. Inter Tight may be used for large display copy where bundled and available.
+- Keep Inter for readable interface text and IBM Plex Mono for repository names, measurements, and compact labels. The number of a pull request is Inter Medium with tabular figures, so it stands out from the repository next to it. Inter Tight may be used for large display copy where bundled and available.
 - Preserve the existing two-panel icon. The amber seam can inform the slider, but should not add ornamental marks to the icon.
 
 ## Composition
@@ -19,7 +21,9 @@ Everything in the window is two sides and what is between them.
 - The page of a pull request starts with what was asked. With findings, it starts as a before and after: what was asked on the left, what came back on the right. In a small window they stack, in that order. Without findings, the evidence itself is what came back.
 - The evidence is the largest thing in the window. In the window the app opens with, all of a capture is in sight without scrolling. What goes above it earns its line.
 - Nothing opens empty. Without captures or measurements, the page starts on the checks if they fail, and on the code if they don't.
-- The list is a contact sheet. Each row carries a small before and after with the seam in the same place in every row: the part of the capture that changed, the first measurement, or the code taken away and added, drawn as in the logo (before in outline, after solid). A small window leaves them out so the words fit.
+- The sidebar is the list. It sits on the ground, and what is open is the one panel over it. What is to be decided goes first; what waits is folded under it, with its count always in sight. Repositories are a menu, not a column of their own.
+- Every row is three lines: its number, its repository and how old it is; what it is; and the one reason it needs you. The number comes first, in full contrast and never cut, because it is what a pull request is looked for by. The name of the repository gives way. The reason is the most pressing fact, never a list of them, and never a guess: what can't be known isn't said.
+- A row with captures ends in a small before and after, cut around the part that changed. A row without them has nothing there. Code and measurements are not drawn, because the drawing would pass for a capture.
 - No dead ends. Whatever stops the window says what happened, what to do about it, and offers that as a button in the same place: sign in, try again, see why a check failed. Trying again always answers, even with the same words. The amber stays out of it.
 - Controls give way before evidence does: in a small window they become icons on the line of the tabs.
 

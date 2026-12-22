@@ -201,9 +201,17 @@ fn the_evidence_is_the_largest_thing_in_the_window() {
 fn the_sidebar_toggle_always_does_something() {
     for size in [(1440.0, 900.0), (960.0, 600.0)] {
         let mut rt = start_at(size);
-        for shown in [true, false] {
+        for shown in [false, true] {
             press(&mut rt, "[");
-            assert_eq!(rt.presented("nav-all").is_some(), shown);
+            assert_eq!(rt.presented("list-rows").is_some(), shown);
+            assert!(rt.presented("toggle-side").is_some(), "what brings it back is always there");
+        }
+        // The keyboard stays on the button, wherever it is drawn.
+        tab_to(&mut rt, "toggle-side");
+        for shown in [false, true] {
+            rt.key(KeyEvent::from(Key::Enter));
+            settle(&mut rt);
+            assert_eq!((rt.state.sidebar, focused(&rt)), (shown, "toggle-side".into()));
         }
     }
 }
@@ -465,12 +473,24 @@ fn the_divider_moves_with_the_arrows() {
 }
 
 #[test]
-fn picking_a_repository_closes_the_sidebar_that_covers_the_page() {
+fn the_repositories_are_a_menu_the_keyboard_can_use() {
     let mut rt = start_at((960.0, 600.0));
-    press(&mut rt, "[");
-    click(&mut rt, "nav-harbor-api");
-    assert!(rt.presented("nav-all").is_none());
-    assert_eq!(rt.state.repo, Some("harbor-api"));
+    tab_to(&mut rt, "repos");
+    key(&mut rt, Key::Enter);
+    assert_eq!(focused(&rt), "nav-all");
+    let [x, y, w, h] = rect(&rt, "repos-menu");
+    assert!(x >= 0.0 && y >= 0.0 && x + w <= 960.0 && y + h <= 600.0);
+    // Nothing is decided under it.
+    let was = id(&rt);
+    press(&mut rt, "j");
+    press(&mut rt, "m");
+    assert_eq!((id(&rt), rt.state.confirming), (was, false));
+    key(&mut rt, Key::Escape);
+    assert_eq!((rt.presented("repos-menu").is_none(), focused(&rt)), (true, "repos".into()));
+    key(&mut rt, Key::Enter);
+    key(&mut rt, Key::Down);
+    key(&mut rt, Key::Enter);
+    assert_eq!((rt.state.repo, focused(&rt)), (Some(rt.state.repos()[0]), "repos".into()));
 }
 
 #[test]
@@ -680,14 +700,14 @@ fn an_empty_list_says_what_is_left_and_where() {
 }
 
 #[test]
-fn a_repository_filter_shows_and_clears_without_the_sidebar() {
+fn a_repository_filter_shows_and_clears() {
     let mut rt = start_at((960.0, 600.0));
-    assert!(rt.presented("clear-repo").is_none());
-    press(&mut rt, "[");
+    click(&mut rt, "repos");
     click(&mut rt, "nav-harbor-api");
     let n = PRS.iter().zip(&rt.state.status).filter(|(p, st)| p.repo == "harbor-api" && **st != Status::Agent).count();
     assert_eq!((rt.state.visible().len(), rt.state.count(Some(Group::Decide))), (n, n));
-    click(&mut rt, "clear-repo");
+    click(&mut rt, "repos");
+    click(&mut rt, "nav-all");
     assert_eq!(rt.state.visible().len(), rt.state.count(Some(Group::Decide)));
 }
 
@@ -1084,8 +1104,12 @@ fn the_audit_finds_nothing_on_any_page() {
         check(&rt, "no evidence open");
         press(&mut rt, "1");
         press(&mut rt, "[");
-        check(&rt, "the sidebar");
+        check(&rt, "no sidebar");
         press(&mut rt, "[");
+        click(&mut rt, "repos");
+        check(&rt, "the repositories");
+        rt.key(KeyEvent::from(Key::Escape));
+        settle(&mut rt);
         press(&mut rt, "m");
         check(&rt, "confirming");
         press(&mut rt, "m");
@@ -1121,11 +1145,10 @@ fn figures_say_in_words_what_they_draw() {
 #[test]
 fn names_carry_the_counts_and_shortcuts_that_are_seen() {
     let mut rt = start();
-    press(&mut rt, "[");
     let t = tree(&rt);
     let all = told(&t);
     let name = |k: &str| by_key(&all, k)["name"].as_str().unwrap().to_owned();
-    assert_eq!(name("nav-all"), format!("All repositories, {} to decide", PRS.len() - 1));
+    assert_eq!(name("repos"), "All repositories");
     assert_eq!((name("waiting"), has(by_key(&all, "waiting"), "collapsed")), ("Waiting, 1".into(), true));
     assert!(name("tab-0").ends_with(", 2 findings"), "{}", name("tab-0"));
     assert_eq!((name("merge"), by_key(&all, "merge")["shortcut"].as_str()), ("Merge".into(), Some("M")));
@@ -1134,29 +1157,33 @@ fn names_carry_the_counts_and_shortcuts_that_are_seen() {
     assert_eq!(name("theme"), "Switch to light theme");
     assert!(has(by_key(&all, "toggle-side"), "expanded"));
     click(&mut rt, "theme");
+    let t = tree(&rt);
+    assert_eq!(by_key(&told(&t), "theme")["name"], "Switch to dark theme");
     press(&mut rt, "[");
     let t = tree(&rt);
     let all = told(&t);
-    assert_eq!(by_key(&all, "theme")["name"], "Switch to dark theme");
     assert!(has(by_key(&all, "toggle-side"), "collapsed"));
+    press(&mut rt, "[");
+    click(&mut rt, "repos");
+    let t = tree(&rt);
+    assert_eq!(by_key(&told(&t), "nav-all")["name"], format!("All repositories, {} to decide", PRS.len() - 1));
 }
 
 #[test]
 fn lists_and_tabs_have_their_own_roles() {
     let mut rt = start();
-    press(&mut rt, "[");
     press(&mut rt, "w");
     let t = tree(&rt);
     let all = told(&t);
-    for (key, role) in [("list-rows", "list-box"), ("pr-482", "list-box-option"), ("finding-0", "list-box-option"), ("tab-0", "tab"), ("evidence-body", "tab-panel"), ("nav-all", "button")] {
+    for (key, role) in [("list-rows", "list-box"), ("pr-482", "list-box-option"), ("finding-0", "list-box-option"), ("tab-0", "tab"), ("evidence-body", "tab-panel"), ("repos", "button")] {
         assert_eq!(by_key(&all, key)["role"], role, "{key}");
     }
     assert!(has(by_key(&all, "pr-482"), "selected") && has(by_key(&all, "finding-1"), "unselected"));
     assert!(by_key(&all, "tab-0")["controls"].as_array().is_some_and(|c| c.len() == 1));
-    // Counted without the heading between the groups, in the order they are drawn.
+    // Each list counts its own.
     let at: Vec<_> = all.iter().filter(|n| n["key"].as_str().is_some_and(|k| k.starts_with("pr-"))).map(|n| n["position"].as_u64()).collect();
-    assert_eq!(at, (1..=PRS.len() as u64).map(Some).collect::<Vec<_>>());
-    assert_eq!(by_key(&all, "list-rows")["setSize"], PRS.len());
+    assert_eq!(at, (1..PRS.len() as u64).chain([1]).map(Some).collect::<Vec<_>>());
+    assert_eq!((&by_key(&all, "list-rows")["setSize"], &by_key(&all, "waiting-rows")["setSize"]), (&(PRS.len() - 1).into(), &1.into()));
 }
 
 #[test]
@@ -1180,26 +1207,25 @@ fn letters_stay_shortcuts_while_a_list_has_the_focus() {
 #[test]
 fn the_page_has_landmarks_and_headings() {
     let mut rt = start();
-    press(&mut rt, "[");
     press(&mut rt, "w");
     let t = tree(&rt);
     let all = told(&t);
     let named = |role: &str| all.iter().filter(|n| n["role"] == role).map(|n| n["name"].as_str().unwrap_or_default()).collect::<Vec<_>>();
-    assert_eq!((named("navigation"), named("region"), named("main")), (vec!["Repositories"], vec!["Pull requests"], vec![PRS[0].title]));
+    assert_eq!((named("region"), named("main")), (vec!["Pull requests"], vec![PRS[0].title]));
     let heads: Vec<_> = all.iter().filter(|n| n["role"] == "heading").map(|n| (n["name"].as_str().unwrap_or_default(), n["level"].as_u64())).collect();
-    for h in [(PRS[0].title, Some(1)), ("To decide", Some(2)), ("Waiting", Some(2))] {
+    for h in [(PRS[0].title, Some(1)), ("To decide", Some(2))] {
         assert!(heads.contains(&h), "{h:?} in {heads:?}");
     }
     assert_eq!(heads.iter().filter(|h| h.1 == Some(1)).count(), 1);
 
     // F6 goes around them, and enters the list on the open PR.
     let mut stops = Vec::new();
-    for _ in 0..3 {
+    for _ in 0..2 {
         key(&mut rt, Key::Function(6));
         stops.push(focused(&rt));
     }
     stops.sort();
-    assert_eq!(stops, ["later", "nav-all", "pr-482"]);
+    assert_eq!(stops, ["later", "pr-482"]);
 
     press(&mut rt, "m");
     let t = tree(&rt);

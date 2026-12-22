@@ -104,6 +104,23 @@ pub fn facts(p: &Pr, failed: &[&str]) -> Vec<String> {
     v
 }
 
+/// Why the list shows it, in a line: what is wrong with it if something is, what changed if it can
+/// be seen, or else how its checks went and what there is to look at.
+pub fn why(p: &Pr, failed: &[&str]) -> Vec<String> {
+    let mut v = facts(p, failed);
+    let what = v.pop().unwrap_or_default();
+    let pressing: Vec<String> = v.iter().filter(|f| !matches!(f.as_str(), "Checks pass" | "No checks")).cloned().collect();
+    if !pressing.is_empty() {
+        return pressing;
+    }
+    if p.evidence.iter().any(|e| matches!(e, Evidence::Interface(_))) {
+        return vec![what];
+    }
+    let bare = p.note.is_none() && !p.evidence.iter().any(|e| !e.on_demand());
+    v.push(if bare { "Only code".into() } else { what });
+    v
+}
+
 /// "One. Two." or only "One", which reads better alone in a list.
 pub fn sentence(v: &[String]) -> String {
     if let [one] = v { one.clone() } else { v.join(". ") + "." }
