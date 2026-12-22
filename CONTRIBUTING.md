@@ -33,7 +33,8 @@ cargo run -- --list-scenes
 | File | What it holds |
 | --- | --- |
 | `src/main.rs` | State, keyboard and the scenes used for screenshots |
-| `src/view.rs` | Window layout: sidebar, list and the open PR |
+| `src/view.rs` | Window layout: list, repositories and the open PR |
+| `src/flow.rs` | What each PR asks of a person: its group, the facts said about it, its next step and what changed since the last look |
 | `src/evidence.rs` | Before/after panels and their pins |
 | `src/capture.rs` | Captures from agents, and drawn stand-ins for the samples |
 | `src/data.rs` | What a PR holds, and the samples |

@@ -152,32 +152,25 @@ impl Pull {
 
     /// What is known about it, the most pressing first.
     pub fn facts(&self) -> Vec<&'static str> {
-        let mut v = Vec::new();
-        if self.draft {
-            v.push("Draft");
-        }
-        v.push(match self.ci {
-            Ci::None => "No checks",
-            Ci::Running => "Checks are running",
-            Ci::Pass => "Checks pass",
-            Ci::Fail => "Checks fail",
-        });
-        if self.fits == Fits::Conflicts {
-            v.push("Has conflicts");
-        }
-        match self.review {
-            Review::Changes => v.push("Changes requested"),
-            Review::Needed if self.mine => v.push("Needs a review"),
-            _ => {}
-        }
-        v
+        let has = |on: bool, said| on.then_some(said);
+        let all = [
+            has(self.draft, "Draft"),
+            has(self.ci == Ci::Fail, "Checks fail"),
+            has(self.fits == Fits::Conflicts, "Has conflicts"),
+            has(self.review == Review::Changes, "Changes requested"),
+            has(self.ci == Ci::Running, "Checks are running"),
+            has(self.review == Review::Needed && self.mine, "Needs a review"),
+            has(self.ci == Ci::Pass, "Checks pass"),
+            has(self.ci == Ci::None, "No checks"),
+        ];
+        all.into_iter().flatten().collect()
     }
 
     /// Adds what GitHub knows to a PR an agent sent, or to a [`Pull::blank`] one.
     pub fn dress(&self, mut p: Pr) -> Pr {
         let g: &'static Pull = Box::leak(Box::new(self.clone()));
         (p.repo, p.title, p.github) = (&g.repo, &g.title, Some(g));
-        p.evidence = [p.evidence, &[Evidence::Code]].concat().leak();
+        p.evidence = [p.evidence, &[Evidence::Code, Evidence::Checks, Evidence::Comments]].concat().leak();
         p
     }
 
@@ -198,7 +191,6 @@ impl Pull {
             evidence: &[],
             code: &[],
             notes: &[],
-            nitpicks: 0,
             working_on: None,
             note: None,
             github: None,
@@ -245,6 +237,8 @@ pub struct Note {
     pub said: String,
     /// The file it is about, if it is about one.
     pub place: String,
+    /// A warning about security. Those are never left behind a tab.
+    pub alarm: bool,
     at: u64,
 }
 
@@ -706,12 +700,25 @@ fn note(r: &RawNote) -> Option<Note> {
         ("", line) => line.into(),
         (did, line) => format!("{did}: {line}"),
     };
+    let who = r.user.as_ref().map_or("ghost", |u| u.login.trim_end_matches("[bot]"));
     Some(Note {
-        who: r.user.as_ref().map_or("ghost", |u| u.login.trim_end_matches("[bot]")).into(),
+        who: who.into(),
+        alarm: alarm(who, &line),
         said,
         place: r.path.clone().unwrap_or_default(),
         at: r.submitted_at.as_deref().or(r.created_at.as_deref()).and_then(seconds).unwrap_or(0),
     })
+}
+
+/// Whether a comment warns about security: by who wrote it, or by its first line. One that says all
+/// is well doesn't.
+fn alarm(who: &str, line: &str) -> bool {
+    const BOTS: &[&str] = &["github-advanced-security", "gitguardian", "snyk-bot", "socket-security", "semgrep-app", "semgrep-code"];
+    const WORDS: &[&str] = &["security", "vulnerab", "cve-", "leaked secret", "exposed secret"];
+    const FINE: &[&str] = &["no security", "no new security", "no vulnerab", "no known vulnerab", "0 vulnerab", "0 security", "no new alerts", "no secrets", "no issues"];
+    let line = line.to_lowercase();
+    let who = who.to_lowercase();
+    !line.is_empty() && !FINE.iter().any(|w| line.contains(w)) && (BOTS.iter().any(|b| who.starts_with(b)) || WORDS.iter().any(|w| line.contains(w)))
 }
 
 /// The first line with words in it. Bots start with comments nobody sees and with callouts and boxes to tick.

@@ -64,15 +64,28 @@ pub enum Evidence {
     Performance(&'static Perf),
     Behavior,
     Code,
+    Checks,
+    /// What people and bots wrote on GitHub.
+    Comments,
+    /// What was asked next to what was done.
+    Results,
 }
 
 impl Evidence {
+    /// It is there for whoever wants it. The rest is what the decision is made on, so it starts open.
+    pub fn on_demand(&self) -> bool {
+        matches!(self, Evidence::Code | Evidence::Checks | Evidence::Comments | Evidence::Results)
+    }
+
     pub fn name(&self) -> &'static str {
         match self {
             Evidence::Interface(_) | Evidence::NoCapture(_) => "Interface",
             Evidence::Performance(_) => "Performance",
             Evidence::Behavior => "Behavior",
             Evidence::Code => "Code",
+            Evidence::Checks => "Checks",
+            Evidence::Comments => "Comments",
+            Evidence::Results => "Request",
         }
     }
 }
@@ -130,7 +143,6 @@ pub struct Pr {
     pub code: &'static [(&'static str, &'static str, &'static str)],
     /// (file, line on the new side, finding)
     pub notes: &'static [(usize, u32, usize)],
-    pub nitpicks: u32,
     pub working_on: Option<&'static str>,
     /// What the list says about it, when no one has reviewed it.
     pub note: Option<&'static str>,
@@ -148,18 +160,6 @@ impl Pr {
     /// another. PRs live as long as the program, so an address is never given out twice.
     pub fn uid(&'static self) -> usize {
         std::ptr::from_ref(self) as usize
-    }
-
-    /// What is known about it when no one has judged it: facts, never a verdict.
-    pub fn facts(&self) -> String {
-        let mut v = match self.github {
-            Some(g) => g.facts(),
-            None if self.checks.is_empty() => Vec::new(),
-            None => vec![if self.checks.iter().all(|c| c.2) { "Checks pass" } else { "A check fails" }],
-        };
-        let captures = self.evidence.iter().any(|e| matches!(e, Evidence::Interface(_)));
-        v.push(self.note.unwrap_or(if captures { "Has captures" } else { "No captures" }));
-        if let [one] = v[..] { one.into() } else { v.join(". ") + "." }
     }
 
     pub fn age(&self) -> String {
@@ -222,7 +222,7 @@ pub const PRS: &[Pr] = &[
         ],
         checks: &[("CI", "passed", true), ("E2E", "14 of 14", true)],
         undo: "Safe to revert. No data changes.",
-        evidence: &[Evidence::Interface(Capture::Invoices), Evidence::Code],
+        evidence: &[Evidence::Interface(Capture::Invoices), Evidence::Code, Evidence::Checks, Evidence::Results],
         code: &[
             (
                 "api/invoices/export.ts",
@@ -279,7 +279,6 @@ export async function exportInvoices(req: Request) {
             ),
         ],
         notes: &[(0, 12, 0), (1, 8, 1)],
-        nitpicks: 19,
         working_on: None,
         note: None,
         github: None,
@@ -313,7 +312,7 @@ export async function exportInvoices(req: Request) {
         ],
         checks: &[("CI", "passed", true), ("E2E", "31 of 31", true)],
         undo: "Reverting does not bring the dropped table back.",
-        evidence: &[Evidence::Performance(&SESSIONS), Evidence::Code],
+        evidence: &[Evidence::Performance(&SESSIONS), Evidence::Code, Evidence::Checks, Evidence::Results],
         code: &[
             (
                 "src/session/store.ts",
@@ -335,7 +334,6 @@ export async function getSession(id: string) {
             ("migrations/0047_sessions.sql", "", "DROP TABLE sessions;\n"),
         ],
         notes: &[(0, 5, 0), (1, 1, 1)],
-        nitpicks: 22,
         working_on: None,
         note: None,
         github: None,
@@ -364,7 +362,7 @@ export async function getSession(id: string) {
         ],
         checks: &[("CI", "passed", true), ("E2E", "8 of 9", false)],
         undo: "Safe to revert. The new column can stay.",
-        evidence: &[Evidence::Behavior, Evidence::Code],
+        evidence: &[Evidence::Behavior, Evidence::Code, Evidence::Checks, Evidence::Results],
         code: &[(
             "src/webhooks/send.ts",
             "export async function send(event: Event, url: string) {
@@ -389,7 +387,6 @@ export async function send(event: Event, url: string, attempt = 0) {
 ",
         )],
         notes: &[(0, 9, 0)],
-        nitpicks: 10,
         working_on: None,
         note: None,
         github: None,
@@ -414,7 +411,7 @@ export async function send(event: Event, url: string, attempt = 0) {
         ],
         checks: &[("CI", "passed", true), ("E2E", "14 of 14", true)],
         undo: "Safe to revert.",
-        evidence: &[Evidence::NoCapture("projects/Empty.tsx"), Evidence::Code],
+        evidence: &[Evidence::NoCapture("projects/Empty.tsx"), Evidence::Code, Evidence::Checks, Evidence::Results],
         code: &[(
             "projects/Empty.tsx",
             "export function Empty() {
@@ -433,7 +430,6 @@ export async function send(event: Event, url: string, attempt = 0) {
 ",
         )],
         notes: &[],
-        nitpicks: 6,
         working_on: None,
         note: None,
         github: None,
@@ -453,7 +449,7 @@ export async function send(event: Event, url: string, attempt = 0) {
         ],
         checks: &[("CI", "passed", true), ("E2E", "31 of 31", true)],
         undo: "Safe to revert. The index can be dropped at any time.",
-        evidence: &[Evidence::Performance(&INVOICES), Evidence::Code],
+        evidence: &[Evidence::Performance(&INVOICES), Evidence::Code, Evidence::Checks, Evidence::Results],
         code: &[(
             "migrations/0048_invoice_index.sql",
             "",
@@ -462,7 +458,6 @@ export async function send(event: Event, url: string, attempt = 0) {
 ",
         )],
         notes: &[],
-        nitpicks: 5,
         working_on: None,
         note: None,
         github: None,
@@ -479,7 +474,7 @@ export async function send(event: Event, url: string, attempt = 0) {
         results: &[(Met::Yes, "Date picker fits on phones", "Fits every width from 320 px up", "ui/DatePicker.tsx")],
         checks: &[("CI", "passed", true), ("E2E", "14 of 14", true)],
         undo: "Safe to revert.",
-        evidence: &[Evidence::Interface(Capture::DatePicker), Evidence::Code],
+        evidence: &[Evidence::Interface(Capture::DatePicker), Evidence::Code, Evidence::Checks, Evidence::Results],
         code: &[(
             "ui/DatePicker.tsx",
             "const style = {
@@ -496,7 +491,6 @@ export async function send(event: Event, url: string, attempt = 0) {
 ",
         )],
         notes: &[],
-        nitpicks: 6,
         working_on: None,
         note: None,
         github: None,
@@ -532,7 +526,7 @@ export async function send(event: Event, url: string, attempt = 0) {
         ],
         checks: &[("CI", "passed", true), ("E2E", "14 of 14", true)],
         undo: "Safe to revert.",
-        evidence: &[Evidence::Interface(Capture::Charts), Evidence::Performance(&CHARTS), Evidence::Code],
+        evidence: &[Evidence::Interface(Capture::Charts), Evidence::Performance(&CHARTS), Evidence::Code, Evidence::Checks, Evidence::Results],
         code: &[(
             "charts/theme.ts",
             "export const theme = {
@@ -547,7 +541,6 @@ export async function send(event: Event, url: string, attempt = 0) {
 ",
         )],
         notes: &[(0, 2, 0)],
-        nitpicks: 8,
         working_on: Some("Keep the old series colors."),
         note: None,
         github: None,

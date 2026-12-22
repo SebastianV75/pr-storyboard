@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::data::{PRS, Status};
+use crate::flow::{self, Group, Step, Tone};
 use crate::{App, inbox, poll, view};
 use rune::{Env, Key, KeyEvent, Runtime};
 use std::sync::Arc;
@@ -81,6 +82,11 @@ fn words(rt: &mut Rt) -> String {
 
 fn row(s: &App, number: u32) -> usize {
     (0..s.prs.len()).find(|&i| s.prs[i].id == number && s.on_github(i).is_some()).unwrap()
+}
+
+/// What the window says about a PR, in one line.
+fn facts(p: &Pr) -> String {
+    flow::sentence(&flow::facts(p, &[]))
 }
 
 /// What the background would send after reading a PR.
@@ -395,7 +401,7 @@ fn without_gh_the_samples_stay_and_the_window_says_why() {
         s.show_samples(false);
         assert_eq!(s.count(None), 0);
         let mut rt = window(s, (960.0, 600.0));
-        assert!(words(&mut rt).contains("Reading your pull requests from GitHub"));
+        assert!(words(&mut rt).contains("Reading GitHub"));
         rt.update(|s, _| {
             s.hear(News::Trouble(t.clone()));
         });
@@ -415,7 +421,7 @@ fn real_prs_replace_the_samples_each_in_its_group() {
     assert_eq!([4, 6, 7].map(|n| s.status[row(&s, n)]), [Status::Ready, Status::Decision, Status::New]);
     assert_eq!(s.repos(), ["SebastianV75/twoup", "acme/shop"]);
     assert_eq!(s.pr().github.unwrap().head_sha.len(), 40);
-    assert_eq!([4, 6, 7].map(|n| s.prs[row(&s, n)].facts()), ["Checks pass. No captures.", "Checks are running. No captures.", "Checks fail. No captures."]);
+    assert_eq!([4, 6, 7].map(|n| facts(s.prs[row(&s, n)])), ["Checks pass. No captures.", "Checks are running. No captures.", "Checks fail. No captures."]);
 
     // An empty inbox is good news, not a reason to show samples.
     s.hear(News::Inbox(Inbox { login: "me".into(), ..Inbox::default() }));
@@ -433,13 +439,13 @@ fn only_what_is_green_is_ready() {
     for (p, facts) in [
         (Pull { draft: true, ..p.clone() }, "Draft. Checks pass. No captures."),
         (Pull { ci: Ci::None, ..p.clone() }, "No checks. No captures."),
-        (Pull { fits: Fits::Conflicts, ..p.clone() }, "Checks pass. Has conflicts. No captures."),
+        (Pull { fits: Fits::Conflicts, ..p.clone() }, "Has conflicts. Checks pass. No captures."),
         (Pull { fits: Fits::Unknown, ..p.clone() }, "Checks pass. No captures."),
-        (Pull { review: Review::Changes, ..p.clone() }, "Checks pass. Changes requested. No captures."),
-        (Pull { review: Review::Needed, ..p.clone() }, "Checks pass. Needs a review. No captures."),
+        (Pull { review: Review::Changes, ..p.clone() }, "Changes requested. Checks pass. No captures."),
+        (Pull { review: Review::Needed, ..p.clone() }, "Needs a review. Checks pass. No captures."),
     ] {
-        assert_eq!(p.dress(p.blank()).facts(), facts);
-        assert_eq!(crate::standing(None, Some(&p)), Status::Decision, "{facts}");
+        assert_eq!(self::facts(&p.dress(p.blank())), facts);
+        assert_eq!(crate::standing(false, None, Some(&p)), Status::Decision, "{facts}");
     }
     // While GitHub works it out again, what it said about the same commit stands.
     let last = Inbox { pulls: vec![p.clone()], ..Inbox::default() };
@@ -452,7 +458,7 @@ fn only_what_is_green_is_ready() {
 fn a_pr_without_findings_is_told_in_facts() {
     let s = App::new();
     for p in s.prs.iter().filter(|p| p.findings.is_empty()) {
-        assert_eq!(p.facts(), if p.id == 322 { "Checks pass. No captures." } else { "Checks pass. Has captures." });
+        assert_eq!(facts(p), if p.id == 322 { "Checks pass. No captures." } else { "Checks pass. Has captures." });
     }
     let mut rt = window(s, (1440.0, 900.0));
     assert!(!words(&mut rt).contains("Does what you asked"));
@@ -468,16 +474,18 @@ fn a_real_pr_shows_its_code_and_cannot_be_decided_here() {
         let at = row(&s, 7);
         s.open(at);
         let mut rt = window(s, size);
+        assert!(rt.presented("code").is_none(), "the code waits to be asked for");
+        press(&mut rt, "1");
         assert!(words(&mut rt).contains("Reading the code from GitHub"));
         rt.update(|s, _| {
             s.hear(read_pull(&fake, &i.pulls[2]));
         });
         let said = words(&mut rt);
-        assert!(said.contains("Read only") && said.contains("Open on GitHub") && said.contains("Said on GitHub") && !said.contains("Reading the code"), "{said}");
+        assert!(said.contains("Open on GitHub") && said.contains("Comments") && !said.contains("Approve") && !said.contains("Request changes") && !said.contains("Reading the code"), "{said}");
         assert!(rt.presented("code").is_some());
-        for k in ["a", "r"] {
+        for (k, why) in [("a", "Twoup only reads GitHub for now"), ("r", "This one isn't yours to change")] {
             press(&mut rt, k);
-            assert!(words(&mut rt).contains("Twoup only reads GitHub for now"));
+            assert!(words(&mut rt).contains(why));
             assert_eq!((rt.state.status[at], rt.state.composing, rt.state.undo.is_some()), (Status::New, false, false));
             rt.key(KeyEvent::from(Key::Escape));
         }
@@ -518,8 +526,8 @@ fn evidence_joins_the_pr_it_is_about_whichever_comes_first() {
         let at = row(&s, 4);
         let p = s.prs[at];
         assert_eq!((p.repo, p.agent, s.status[at]), ("SebastianV75/twoup", "Ada", Status::New));
-        assert_eq!(p.evidence.iter().map(Evidence::name).collect::<Vec<_>>(), ["Performance", "Code"]);
-        assert_eq!(p.facts(), "Checks pass. New measurements.");
+        assert_eq!(p.evidence.iter().map(Evidence::name).collect::<Vec<_>>(), ["Performance", "Code", "Checks", "Comments"]);
+        assert_eq!(facts(p), "Checks pass. New measurements.");
 
         // Approving the evidence tells the agent. The PR is still open, so it stays to be merged.
         s.open(at);
@@ -664,4 +672,233 @@ fn dates_and_odd_files_are_read_right() {
     assert_eq!((f.old_path.as_deref(), f.new_path.as_deref(), f.hunks.len()), (Some("logo.png"), None, 0));
     let f = file(&RawFile { previous_filename: Some("old.rs".into()), ..raw("new.rs", "renamed", None) });
     assert_eq!((f.old_path.as_deref(), f.new_path.as_deref(), f.status), (Some("old.rs"), Some("new.rs"), FileStatus::Renamed));
+}
+
+/// The list of the recorded answer, with one PR as `change` leaves it, open.
+fn with(fake: &Fake, number: u32, change: impl Fn(&mut Pull)) -> (App, Inbox) {
+    let mut i = fake.inbox();
+    change(i.pulls.iter_mut().find(|p| p.number == number).unwrap());
+    let mut s = fake.app();
+    s.hear(News::Inbox(i.clone()));
+    let at = row(&s, number);
+    s.open(at);
+    (s, i)
+}
+
+#[test]
+fn each_state_has_its_group_its_reason_and_one_step() {
+    let fake = Fake::new("states");
+    type Case = (fn(&mut Pull), Group, Tone, &'static str, (Step, Option<Step>));
+    let cases: [Case; 8] = [
+        (|_| (), Group::Decide, Tone::Good, "Checks pass.", (Step::Open, Some(Step::Request))),
+        (|p| p.ci = Ci::Running, Group::Waiting, Tone::Waiting, "Checks are running.", (Step::Open, Some(Step::Request))),
+        (|p| p.ci = Ci::Fail, Group::Decide, Tone::Problem, "Checks fail.", (Step::Fix, Some(Step::Open))),
+        (|p| p.fits = Fits::Conflicts, Group::Decide, Tone::Problem, "Has conflicts.", (Step::Fix, Some(Step::Open))),
+        // A conflict doesn't go away when the checks end.
+        (|p| (p.fits, p.ci) = (Fits::Conflicts, Ci::Running), Group::Decide, Tone::Problem, "Has conflicts.", (Step::Fix, Some(Step::Open))),
+        (|p| (p.draft, p.ci) = (true, Ci::Fail), Group::Waiting, Tone::Waiting, "Draft.", (Step::Fix, Some(Step::Open))),
+        (|p| p.review = Review::Changes, Group::Decide, Tone::Problem, "Changes requested.", (Step::Fix, Some(Step::Open))),
+        (|p| p.mine = false, Group::Decide, Tone::Plain, "Checks pass.", (Step::Open, None)),
+    ];
+    for (change, group, tone, why, steps) in cases {
+        let (s, _) = with(&fake, 4, change);
+        assert_eq!((s.group(s.sel), s.tone(s.sel), s.steps()), (Some(group), tone, steps), "{why}");
+        assert!(facts(s.pr()).starts_with(why), "{} {why}", facts(s.pr()));
+        let mut rt = window(s, (1440.0, 900.0));
+        let said = words(&mut rt);
+        assert!(said.contains(why) && said.contains("No captures.") && !said.contains("Does what you asked"));
+        let first = if steps.0 == Step::Fix { "Ask for a fix" } else { "Open on GitHub" };
+        assert!(said.contains(first), "{first} {why}");
+        assert_eq!(rt.presented("later").is_some(), group == Group::Decide);
+    }
+}
+
+#[test]
+fn what_waits_is_folded_and_one_key_away() {
+    let fake = Fake::new("fold");
+    let mut s = fake.app();
+    s.hear(News::Inbox(fake.inbox()));
+    let mut rt = window(s, (1440.0, 900.0));
+    let key = |s: &App, n| format!("pr-{}", s.prs[row(s, n)].key());
+    let running = key(&rt.state, 6);
+    assert_eq!((rt.state.count(Some(Group::Decide)), rt.state.count(Some(Group::Waiting))), (2, 1));
+    assert!(rt.presented(running.as_str()).is_none() && rt.presented("waiting").is_some());
+    press(&mut rt, "w");
+    assert!(rt.presented(running.as_str()).is_some());
+    for _ in 0..3 {
+        press(&mut rt, "j");
+    }
+    assert_eq!(rt.state.pr().id, 6);
+    press(&mut rt, "w");
+    assert!(rt.state.pr().id != 6 && rt.state.listed() && rt.presented(running.as_str()).is_none());
+}
+
+#[test]
+fn a_new_push_brings_a_pr_back_and_says_what_changed() {
+    let fake = Fake::new("since");
+    let (s, mut i) = with(&fake, 4, |_| ());
+    let at = s.sel;
+    let mut rt = window(s, (1440.0, 900.0));
+    settled(&mut rt);
+    assert!(rt.state.known.contains_key(&rt.state.prs[at].key()), "a second in front of someone is a look");
+
+    // It changes while another one is open, which stays.
+    let other = row(&rt.state, 7);
+    rt.update(move |s, _| s.open(other));
+    settled(&mut rt);
+    (i.pulls[0].head_sha, i.pulls[0].ci) = ("abc1".into(), Ci::Fail);
+    let now = i.clone();
+    rt.update(move |s, _| {
+        s.hear(News::Inbox(now.clone()));
+    });
+    assert_eq!((rt.state.sel, rt.state.since(at)), (other, vec!["New commits".to_owned(), "Checks fail now".into()]));
+    assert!(words(&mut rt).contains("New commits. Checks fail. No captures."));
+    rt.update(move |s, _| s.open(at));
+    settled(&mut rt);
+    settled(&mut rt);
+    assert!(words(&mut rt).contains("Since you last looked: New commits. Checks fail now."), "it stays while it is read");
+    rt.update(move |s, _| s.open(other));
+    assert!(rt.state.since(at).is_empty());
+
+    // Its checks run again while it is open: it waits now, and stays where it is until it is left.
+    rt.update(move |s, _| s.open(at));
+    i.pulls[0].ci = Ci::Running;
+    rt.update(move |s, _| {
+        s.hear(News::Inbox(i.clone()));
+    });
+    settled(&mut rt);
+    assert_eq!((rt.state.sel, rt.state.group(at), rt.state.listed()), (at, Some(Group::Waiting), true));
+    rt.update(move |s, _| s.open(other));
+    assert!(!rt.state.visible().contains(&at));
+}
+
+#[test]
+fn a_fix_is_asked_for_here_and_a_push_answers_it() {
+    let fake = Fake::new("fix");
+    let (mut s, mut i) = with(&fake, 4, |p| (p.fits, p.ci) = (Fits::Conflicts, Ci::Fail));
+    let at = s.sel;
+    s.github.details.entry(at).or_default().checked = i.pulls[0].head_sha.clone();
+    s.github.details.get_mut(&at).unwrap().checks = vec![Check { name: "lint".into(), passed: Some(false) }, Check { name: "test".into(), passed: Some(true) }];
+    let reply = |repo: &str| crate::cli::reply(&["--repo", repo, "--pr", "4"].map(String::from), &fake.0);
+    assert!(reply("twoup").is_err());
+    let mut rt = window(s, (1440.0, 900.0));
+    assert!(words(&mut rt).contains("Checks fail: lint. Has conflicts."));
+    press(&mut rt, "r");
+    assert_eq!(rt.state.note.text.to_string(), "Resolve the conflicts with the base branch. Fix the failing checks: lint.");
+    assert!(words(&mut rt).contains("not on GitHub"));
+    let mut send = KeyEvent::from(Key::Enter);
+    (send.mods.cmd, send.mods.ctrl) = (true, true);
+    rt.key(send);
+    settled(&mut rt);
+    assert_eq!((rt.state.status[at], rt.state.group(at)), (Status::Agent, Some(Group::Waiting)));
+    assert!(rt.state.sel != at && rt.state.undo.as_ref().unwrap().2.ends_with("not on GitHub"));
+    let said = "changes\nResolve the conflicts with the base branch. Fix the failing checks: lint.";
+    for repo in ["twoup", "SebastianV75/twoup"] {
+        assert_eq!(reply(repo).unwrap(), (0, said.into()));
+    }
+    assert!(reply("someone/twoup").is_err());
+
+    // Opening the app again remembers it, and it can be taken back.
+    let start = |i: &Inbox| {
+        let mut s = fake.app();
+        s.hear(News::Inbox(i.clone()));
+        s
+    };
+    let mut again = start(&i);
+    let at = row(&again, 4);
+    assert_eq!((again.status[at], again.asked[at].len()), (Status::Agent, 1));
+    again.open(at);
+    assert_eq!(again.steps(), (Step::Copy, None));
+    // A push may have done it.
+    i.pulls[0].head_sha = "abc1".into();
+    again.hear(News::Inbox(i.clone()));
+    assert_eq!((again.group(at), again.asked[at].len()), (Some(Group::Decide), 0));
+    i.pulls[0].head_sha = fake.inbox().pulls[0].head_sha.clone();
+    again.hear(News::Inbox(i.clone()));
+    assert_eq!(again.status[at], Status::Agent);
+    again.decide_again();
+    assert_eq!((again.group(at), again.sel), (Some(Group::Decide), at));
+    assert!(reply("twoup").is_err());
+}
+
+#[test]
+fn postponing_lasts_a_day_or_until_there_is_something_new() {
+    let fake = Fake::new("later");
+    let (mut s, mut i) = with(&fake, 4, |_| ());
+    s.prefs = Some(fake.0.clone());
+    let at = s.sel;
+    let mut rt = window(s, (1440.0, 900.0));
+    press(&mut rt, "h");
+    assert!(rt.state.sel != at && !rt.state.visible().contains(&at));
+    press(&mut rt, "z");
+    assert_eq!((rt.state.sel, rt.state.group(at)), (at, Some(Group::Decide)));
+    press(&mut rt, "h");
+    press(&mut rt, "w");
+    assert!(words(&mut rt).contains("Postponed, back in 2"), "it can be seen");
+    rt.update(move |s, _| s.open(at));
+    settled(&mut rt);
+    assert!(words(&mut rt).contains("Bring it back"));
+    press(&mut rt, "h");
+    assert_eq!((rt.state.sel, rt.state.group(at)), (at, Some(Group::Decide)));
+    press(&mut rt, "h");
+
+    // Remembered, until the day is over or somebody pushes.
+    let start = |i: &Inbox| {
+        let mut s = fake.app();
+        s.known = inbox::seen(&fake.0);
+        s.hear(News::Inbox(i.clone()));
+        s
+    };
+    let s = start(&i);
+    assert_eq!(s.group(row(&s, 4)), Some(Group::Waiting));
+    inbox::LATER.set(flow::LATER + 60);
+    let s = start(&i);
+    assert_eq!(s.group(row(&s, 4)), Some(Group::Decide));
+    rt.advance_wall_time(Duration::from_secs(flow::LATER + 60));
+    settled(&mut rt);
+    assert_eq!(rt.state.group(at), Some(Group::Decide), "it comes back by itself");
+    inbox::LATER.set(0);
+    i.pulls[0].head_sha = "abc1".into();
+    let s = start(&i);
+    assert_eq!(s.group(row(&s, 4)), Some(Group::Decide));
+}
+
+#[test]
+fn an_empty_inbox_and_no_network_are_calm_and_clear() {
+    let fake = Fake::new("calm");
+    let mut s = fake.app();
+    s.hear(News::Inbox(Inbox { login: "me".into(), read: inbox::now(), ..Inbox::default() }));
+    s.hear(News::Trouble(Trouble::Offline));
+    let mut rt = window(s, (960.0, 600.0));
+    let said = words(&mut rt);
+    assert!(said.contains("Nothing to decide") && said.contains("Can't reach GitHub. Read just now") && !said.contains("Sample data"));
+    for k in ["j", "a", "m", "r", "h", "o", "w", "1", "n"] {
+        press(&mut rt, k);
+    }
+    assert!(!rt.state.composing && rt.state.undo.is_none() && rt.state.problem.is_none());
+}
+
+#[test]
+fn a_warning_about_security_is_never_behind_a_tab() {
+    for (who, line, yes) in [
+        ("socket-security", "Alert: a new install script", true),
+        ("octocat", "Security: the token ends up in the log", true),
+        ("dependabot", "Fixes CVE-2026-1234", true),
+        ("snyk-bot", "No issues found", false),
+        ("coderabbitai", "No security problems found", false),
+        ("octocat", "Looks good", false),
+    ] {
+        assert_eq!(alarm(who, line), yes, "{who}: {line}");
+    }
+    let fake = Fake::new("alarm");
+    let (mut s, _) = with(&fake, 4, |_| ());
+    let note = |who: &str, said: &str, alarm| Note { who: who.into(), said: said.into(), place: String::new(), alarm, at: 0 };
+    s.github.details.entry(s.sel).or_default().notes = vec![note("octocat", "Nice", false), note("octocat", "Security: it logs the token", true)];
+    let mut rt = window(s, (960.0, 600.0));
+    let said = words(&mut rt);
+    assert!(rt.state.shut && said.contains("it logs the token") && !said.contains("Nice"));
+    press(&mut rt, "2");
+    assert!(words(&mut rt).contains("Nice"));
+    let found = rt.a11y_audit_with(&rune::A11yAuditOptions::default().enable(rune::A11yAuditRule::DanglingControls));
+    assert!(found.is_empty(), "{:?}", found.iter().map(|i| (&i.rule, &i.key, &i.detail)).collect::<Vec<_>>());
 }

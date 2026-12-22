@@ -1,13 +1,13 @@
-//! The window: views on the left, the list, and the open pull request.
+//! The window: what to decide, what waits, and the open pull request.
 
 use crate::capture;
 use crate::data::{Capture, Evidence, Met, Status};
-use crate::github::Ci;
+use crate::flow::{self, Group, Step};
 use crate::theme::*;
 use crate::ui::*;
-use crate::{App, Filter, ListEntry, evidence, group_label};
+use crate::{App, ListEntry, evidence};
 use rune::tok::motion;
-use rune::{Align, Anim, Current, Curve, Cx, Edge, Effect, El, FocusGroupAxis, FocusGroupMove, GrowthSpec, Key, KeyEvent, LiveRegion, ScrollSpec, Span, Spring, Transition, Tx, col, el, memo, rich, row, text};
+use rune::{Align, Anim, Curve, Cx, Edge, Effect, El, FocusGroupAxis, FocusGroupMove, GrowthSpec, Key, KeyEvent, LiveRegion, ScrollSpec, Span, Spring, Transition, Tx, col, el, memo, rich, row, text};
 use rune_kit::diff::{Annotation, DiffView, LineRef, Side};
 use rune_kit::{Kit, TextArea};
 
@@ -155,6 +155,44 @@ pub fn undo(s: &mut App, tx: &mut Tx) {
     }
 }
 
+/// Puts the open PR away until tomorrow, or takes it back.
+pub fn postpone(s: &mut App, tx: &mut Tx) {
+    let was = s.later.len();
+    s.postpone();
+    if s.later.len() > was {
+        hand_focus(tx, open_row(s));
+    } else if s.later.len() < was {
+        tx.announce(format!("#{} is back in the list", s.pr().id), LiveRegion::Polite);
+        hand_focus(tx, "later".into());
+    }
+}
+
+/// Lists what waits, or folds it again.
+pub fn toggle_waiting(s: &mut App, tx: &mut Tx) {
+    if s.count(Some(Group::Waiting)) == 0 && !s.waiting_open {
+        return;
+    }
+    swap(tx);
+    s.toggle_waiting();
+    if s.waiting_open {
+        tx.scroll_into_view_in("list", "group-waiting");
+    }
+}
+
+/// Copies what was asked, to give it to an agent that isn't reading the answers.
+fn copy_request(s: &mut App, tx: &mut Tx) {
+    let p = s.pr();
+    let there = p.github.map(|g| format!("\n{}", g.url)).unwrap_or_default();
+    let asked: Vec<String> = s.asked[s.sel].iter().map(|a| format!("- {}", a.replace('\n', "\n  "))).collect();
+    tx.copy(format!("{} #{}: {}{there}\n\n{}\n", p.repo, p.id, p.title, asked.join("\n")));
+    s.news = Some("Request copied".into());
+}
+
+fn decide_again(s: &mut App, tx: &mut Tx) {
+    s.decide_again();
+    hand_focus(tx, open_row(s));
+}
+
 /// Closes the notice that is up. Undo stays on `z`.
 fn dismiss(s: &mut App, tx: &mut Tx) {
     leave_toast(s, tx);
@@ -215,6 +253,7 @@ fn travel(s: &mut App, tx: &mut Tx) {
             }
             "code".into()
         }
+        Evidence::Checks | Evidence::Comments | Evidence::Results => return,
     };
     tx.scroll_center_unless_visible_in(page, spot);
 }
@@ -229,8 +268,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     cx.focus_ring(2.0, 2.0, t.ring);
     let wide = w >= 1200.0;
     s.wide.set(wide);
-    s.list_top.set(cx.window_layout_with("list-rows", |r| r[1] >= 34.0).unwrap_or(true));
-    let shown = s.sidebar.unwrap_or(wide);
+    s.list_top.set(cx.window_layout_with("list-rows", |r| r[1] >= 48.0).unwrap_or(true));
+    let shown = s.sidebar;
     s.sidebar_shown.set(shown);
     let side = shown && wide;
     let detail_w = w - if side { SIDEBAR } else { 8.0 } - 8.0 - LIST;
@@ -273,7 +312,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
                 .fill(t.ground)
                 .border_sides([0.0, 1.0, 0.0, 0.0], t.line_strong)
                 .shadow(0.0, 24.0, rune::Color::BLACK.alpha(if t.dark { 0.5 } else { 0.14 }))
-                .modal(true, |s: &mut App| s.sidebar = None)
+                .modal(true, |s: &mut App| s.sidebar = false)
                 .transition(Transition::move_edge(Edge::Leading).fade_last(0.01))
                 .transition_motion(motion::SNAP, motion::SNAP_EXIT)
                 .child(sidebar(s, &t)),
@@ -298,17 +337,18 @@ fn letters_are_shortcuts(list: El) -> El {
 /// Something in the sidebar was chosen. Over the list, it has to get out of the way.
 fn picked(s: &mut App) {
     if !s.wide.get() {
-        s.sidebar = None;
+        s.sidebar = false;
     }
 }
 
+/// Every repository, or only one. It stays out of the way until someone asks for it.
 fn sidebar(s: &App, t: &Theme) -> El {
-    let item = |key: &str, lead: El, label: &str, n: usize, on: bool| {
-        // The callers say what `on` means: a view is the current one, a repository is pressed.
+    let item = |key: &str, label: &str, n: usize, on: bool| {
         let mut e = row()
             .key(format!("nav-{key}"))
             .role("button")
-            .label(format!("{label}, {n}"))
+            .label(format!("{label}, {n} to decide"))
+            .checked(on)
             .focusable(true)
             .w_full()
             .h(30.0)
@@ -317,7 +357,6 @@ fn sidebar(s: &App, t: &Theme) -> El {
             .items_center()
             .radius(7.0)
             .hover_fill(t.active)
-            .child(lead)
             .child(text(label.to_owned()).font(MEDIUM).color(if on { t.text } else { t.text_2 }).truncate().min_w(0.0).grow(1.0))
             .child(text(n.to_string()).font(SMALL).color(t.text_3).a11y_hidden());
         if on {
@@ -325,13 +364,25 @@ fn sidebar(s: &App, t: &Theme) -> El {
         }
         e
     };
-    let view = |key: &str, lead: El, label: &str, n: usize, on: bool| {
-        let e = item(key, lead, label, n, on);
-        if on { e.current(Current::Page) } else { e }
-    };
-    let on = |f| s.filter == f;
-    let mut e = col().key("sidebar").role("navigation").label("Views").focus_group().focus_group_axis(FocusGroupAxis::Vertical).w(SIDEBAR).h_full().px(10.0).pt(14.0).pb(12.0).gap(2.0);
-    e = e
+    let count = |r| s.count_in(Some(Group::Decide), r);
+    // However many there are, the line under them stays in the window.
+    let mut repos = col().key("repos").w_full().h_full().gap(2.0).scroll(ScrollSpec::default()).child(item("all", "All repositories", count(None), s.repo.is_none()).on_press(|s: &mut App, tx: &mut Tx| only(s, None, tx)));
+    for r in s.repos() {
+        let on = s.repo == Some(r);
+        repos = repos.child(item(r, short_name(s, r), count(Some(r)), on).help(r).on_press(move |s: &mut App, tx: &mut Tx| only(s, (!on).then_some(r), tx)));
+    }
+    col()
+        .key("sidebar")
+        .role("navigation")
+        .label("Repositories")
+        .focus_group()
+        .focus_group_axis(FocusGroupAxis::Vertical)
+        .w(SIDEBAR)
+        .h_full()
+        .px(10.0)
+        .pt(14.0)
+        .pb(12.0)
+        .gap(2.0)
         .child(
             row().h(30.0).px(9.0).mb(10.0).gap(9.0).items_center().child(
                 // The logo: before in outline, after raised and solid. Whole pixels at this size.
@@ -341,64 +392,21 @@ fn sidebar(s: &App, t: &Theme) -> El {
             )
             .child(text("Twoup").font(MEDIUM.tracking(-0.1)).color(t.text)),
         )
-        .child(
-            view("all", icon("M2.500 9 4 3.500h8L13.500 9v3.500h-11zM2.500 9h3l1 1.500h3l1-1.500h3", 16.0, t.text_2), "Inbox", s.count_in(None, s.repo), on(Filter::All))
-                .on_press(|s: &mut App, tx: &mut Tx| {
-                    swap(tx);
-                    s.set_filter(Filter::All);
-                    picked(s);
-                }),
-        );
-    // Only there when an agent has sent something.
-    let new = s.count(Some(Status::New)) > 0 || s.filter == Filter::Only(Status::New);
-    for (st, label) in new.then_some((Status::New, "To review")).into_iter().chain([(Status::Decision, "Needs decision"), (Status::Ready, "Ready to merge"), (Status::Agent, "With the agent")]) {
-        e = e.child(
-            swaps(view(label, status(t, st, 15.0), label, s.count_in(Some(st), s.repo), on(Filter::Only(st))))
-                .enter_delay(0.12)
-                .on_press(move |s: &mut App, tx: &mut Tx| {
-                    swap(tx);
-                    s.set_filter(Filter::Only(st));
-                    picked(s);
-                }),
-        );
-    }
-    e = e.child(text("Repositories").key("repositories").role("heading").level(2).font(SMALL).color(t.text_3).pl(9.0).mt(20.0).mb(4.0));
-    let only = if let Filter::Only(st) = s.filter { Some(st) } else { None };
-    // However many there are, the lines under them stay in the window.
-    let mut repos = col().key("repos").w_full().h_full().gap(2.0).scroll(ScrollSpec::default());
-    for r in s.repos() {
-        let n = s.count_in(only, Some(r));
-        let lead = icon("M4 2.500v11M4 10.500c0-3 8-1.500 8-5.500M12 5V2.500", 16.0, t.text_3);
-        repos = repos.child(item(r, lead, short_name(s, r), n, s.repo == Some(r)).help(r).checked(s.repo == Some(r)).on_press(move |s: &mut App, tx: &mut Tx| {
-            swap(tx);
-            s.repo = if s.repo == Some(r) { None } else { Some(r) };
-            s.settle_selection();
-            picked(s);
-        }));
-    }
-    let hidden: u32 = (0..s.prs.len()).filter(|&i| s.status[i] != Status::Merged).map(|i| s.prs[i].nitpicks).sum();
-    e.child(el().grow(1.0).min_h(0.0).w_full().child(repos))
-        .children((hidden > 0).then(|| text(format!("{hidden} nitpicks hidden")).key("hidden").font(SMALL).color(t.text_3).pl(9.0).help("Naming, formatting and style comments from bots. They never change a decision.")))
-        .children(source(s).map(|said| text(said).key("sample").font(SMALL).color(t.text_3).pl(9.0).truncate()))
+        .child(el().grow(1.0).min_h(0.0).w_full().child(repos))
+        .children(s.github.inbox.as_ref().map(|i| text(format!("GitHub: {}", i.login)).key("source").font(SMALL).color(t.text_3).pl(9.0).truncate()))
 }
 
-/// Where the PRs in the list come from.
-fn source(s: &App) -> Option<String> {
-    match &s.github.inbox {
-        _ if s.samples => Some(if s.stories.is_empty() { "Sample data" } else { "Includes sample data" }.into()),
-        Some(i) => Some(format!("GitHub: {}", i.login)),
-        None => s.github.connecting.then(|| "Reading GitHub".into()),
-    }
+/// Holds the list to a repository, or to none.
+fn only(s: &mut App, repo: Option<&'static str>, tx: &mut Tx) {
+    swap(tx);
+    s.repo = repo;
+    s.settle_selection();
+    picked(s);
 }
 
 fn list(s: &App, t: &Theme) -> El {
-    let title = match s.filter {
-        Filter::All => "Inbox",
-        Filter::Only(Status::New) => "To review",
-        Filter::Only(Status::Decision) => "Needs decision",
-        Filter::Only(Status::Ready) => "Ready to merge",
-        Filter::Only(_) => "With the agent",
-    };
+    let title = "To decide";
+    let waiting = s.count(Some(Group::Waiting));
     let head = row()
         .w_full()
         .h(48.0)
@@ -406,7 +414,7 @@ fn list(s: &App, t: &Theme) -> El {
         .pr(10.0)
         .items_center()
         .gap(2.0)
-        .child(text(title).font(MEDIUM).color(t.text).single_line().pr(8.0))
+        .child(text(title).role("heading").level(2).font(MEDIUM).color(t.text).single_line().pr(8.0))
         .child(row().grow(1.0).min_w(0.0).children(s.repo.map(|r| repo_chip(t, r, short_name(s, r)))))
         .child(
             icon_button(t, "theme", if t.dark { "Switch to light theme" } else { "Switch to dark theme" }, "M8 2.500a5.500 5.500 0 1 0 0 11zM8 2.500a5.500 5.500 0 0 1 0 11")
@@ -423,15 +431,16 @@ fn list(s: &App, t: &Theme) -> El {
         )
         .child({
             let shown = s.sidebar_shown.get();
-            let b = icon_button(t, "toggle-side", "Show or hide the sidebar", "M2.500 3.500h11v9h-11zM6.500 3.500v9").shortcut_hint("[").expanded(shown).on_press(toggle_sidebar);
+            let b = icon_button(t, "toggle-side", "Show or hide the repositories", "M2.500 3.500h11v9h-11zM6.500 3.500v9").shortcut_hint("[").expanded(shown).on_press(toggle_sidebar);
             if shown { b.controls("sidebar") } else { b }
         });
     let (list_fp, count) = s.ensure_list_cache();
     let dark = t.dark;
     let positions = s.list_positions();
     let total = positions.iter().flatten().count();
+    let many = s.repo.is_none() && s.repos().len() > 1;
     let rows = if count == 0 {
-        col().w_full().px(8.0).pb(12.0).gap(1.0).child(text("Nothing here").font(BODY).color(t.text_3).pl(10.0).mt(8.0))
+        col().w_full().px(8.0).pb(12.0).gap(1.0).child(text("Nothing to decide").font(BODY).color(t.text_3).pl(10.0).mt(8.0))
     } else {
         letters_are_shortcuts(col())
             .key("list-rows")
@@ -440,8 +449,6 @@ fn list(s: &App, t: &Theme) -> El {
             // F6 lands on the open PR, not on the buttons over the list.
             .landmark_entry()
             .w_full()
-            // Every group leaves the same room above, so a new first group doesn't resize the next.
-            .mt(-14.0)
             .px(8.0)
             .pb(12.0)
             .gap(1.0)
@@ -461,28 +468,13 @@ fn list(s: &App, t: &Theme) -> El {
                 move |s: &App, idx| {
                     let t = theme(dark);
                     match s.list_entry(idx) {
-                        ListEntry::Group(st) => {
-                            let label = group_label(st);
-                            let key = format!("group-{label}");
-                            memo(&key, dark, || {
-                                text(label)
-                                    .key(key.clone())
-                                    .role("heading")
-                                    .level(2)
-                                    .font(SMALL)
-                                    .color(t.text_3)
-                                    .pl(10.0)
-                                    .mt(16.0)
-                                    .mb(5.0)
-                            })
-                        }
+                        ListEntry::Waiting => memo("group-waiting", dark, || text("Waiting").key("group-waiting").role("heading").level(2).font(SMALL).color(t.text_3).pl(10.0).mt(16.0).mb(5.0)),
                         ListEntry::Pr(i) => {
                             let p = s.prs[i];
                             let on = s.sel == i;
-                            let st = s.status[i];
-                            let age = p.age();
+                            let (age, said) = (p.age(), summary(s, i));
                             let key = format!("pr-{}", p.key());
-                            memo(&key, (dark, on, st as u8, age.as_str(), p.uid(), s.arrived.contains(&i)), || list_row(s, &t, i))
+                            memo(&key, (dark, on, many, s.status[i] as u8, (age.as_str(), said.as_str()), p.uid(), s.arrived.contains(&i)), || list_row(s, &t, i, &said, many))
                         }
                     }
                 },
@@ -498,9 +490,38 @@ fn list(s: &App, t: &Theme) -> El {
         .border_sides([0.0, 1.0, 0.0, 0.0], t.line)
         .child(head)
         .child(el().grow(1.0).min_h(0.0).w_full().child(col().key("list").w_full().h_full().scroll(ScrollSpec::default()).child(rows)))
+        .children((waiting > 0 || s.waiting_open).then(|| waiting_row(s, t, waiting)))
+        .children(s.samples.then(|| text(if s.stories.is_empty() { "Sample data" } else { "Includes sample data" }).key("sample").font(SMALL).color(t.text_3).w_full().px(18.0).py(10.0).border_sides([1.0, 0.0, 0.0, 0.0], t.line)))
         .children(s.github_note().map(|said| {
             text(said).key("github-note").role("status").live_region(LiveRegion::Polite).font(SMALL).color(t.text_2).wrap().w_full().px(18.0).py(10.0).border_sides([1.0, 0.0, 0.0, 0.0], t.line)
         }))
+}
+
+/// What is nobody's turn here yet: folded, but never out of sight.
+fn waiting_row(s: &App, t: &Theme, n: usize) -> El {
+    let open = s.waiting_open;
+    row()
+        .key("waiting")
+        .role("button")
+        .label(format!("Waiting, {n}"))
+        .help("Checks running, drafts, requests on their way and what you postponed")
+        .expanded(open)
+        .shortcut_hint("W")
+        .focusable(true)
+        .w_full()
+        .h(40.0)
+        .px(18.0)
+        .gap(8.0)
+        .items_center()
+        .border_sides([1.0, 0.0, 0.0, 0.0], t.line)
+        .hover_fill(t.hover)
+        .press_fill(t.active)
+        .on_press(toggle_waiting)
+        .child(icon(if open { "M4.500 6.500 8 10l3.500-3.500" } else { "M6.500 4.500 10 8l-3.500 3.500" }, 14.0, t.text_3))
+        .child(text("Waiting").font(MEDIUM).color(t.text_2))
+        .child(text(n.to_string()).font(SMALL).color(t.text_3))
+        .child(el().grow(1.0))
+        .child(keycap(t, "W", false))
 }
 
 /// Without the owner, unless another repository in the list has the same name.
@@ -539,24 +560,40 @@ pub fn ago(age: &str) -> String {
     if age == "now" { "just now".into() } else { format!("{age} ago") }
 }
 
-/// What the list says about a PR: the worst thing found, or what happens next.
-fn summary(s: &App, i: usize) -> String {
-    let p = s.prs[i];
-    match s.status[i] {
-        Status::Agent if p.added.is_some() => format!("Waiting for {}", p.agent),
-        Status::Agent => format!("{} is working on it", p.agent),
-        _ => p.findings.first().map_or_else(|| p.facts(), |f| f.title.into()),
+/// Why a PR waits, or nothing if it doesn't.
+fn waits(s: &App, i: usize) -> Option<String> {
+    if let Some(until) = s.later.get(&i) {
+        return Some(format!("Postponed, {}", flow::back_in(until.saturating_sub(crate::inbox::now()))));
     }
+    let who = s.worker(i);
+    (s.status[i] == Status::Agent).then(|| if s.prs[i].added.is_some() { format!("Waiting for {who}") } else { format!("{who} is working on it") })
 }
 
-fn list_row(s: &App, t: &Theme, i: usize) -> El {
+/// What the list says about a PR: why it waits, what is new in it, and the worst thing known.
+fn summary(s: &App, i: usize) -> String {
+    let p = s.prs[i];
+    if let Some(why) = waits(s, i) {
+        return why;
+    }
+    if let Some(f) = p.findings.first() {
+        return f.title.into();
+    }
+    let mut v = s.since(i);
+    v.truncate(1);
+    // "Checks pass now. Checks pass." says it twice.
+    let first = v.first().and_then(|n| n.split(' ').next()).unwrap_or_default().to_owned();
+    v.extend(flow::facts(p, &s.failed(i)).into_iter().filter(|f| first.is_empty() || !f.contains(&first)));
+    flow::sentence(&v)
+}
+
+fn list_row(s: &App, t: &Theme, i: usize, said: &str, many: bool) -> El {
     let p = s.prs[i];
     let on = s.sel == i;
     let mut e = row()
         .key(format!("pr-{}", p.key()))
         .role("option")
-        .label(format!("{}. {}", p.title, summary(s, i)))
-        .description(format!("{}, {}", group_label(s.status[i]), ago(&p.age())))
+        .label(format!("{}. {said}", p.title))
+        .description(format!("{}, {} #{}, {}", if s.group(i) == Some(Group::Waiting) { "Waiting" } else { "To decide" }, p.repo, p.id, ago(&p.age())))
         .checked(on)
         .focusable(true)
         .focus_selected(on)
@@ -581,7 +618,7 @@ fn list_row(s: &App, t: &Theme, i: usize) -> El {
                 s.open(i);
             }
         })
-        .child(el().pt(1.500).child(status(t, s.status[i], 15.0)))
+        .child(el().pt(1.500).child(tone(t, s.tone(i), 15.0)))
         .child(
             col()
                 .grow(1.0)
@@ -594,12 +631,93 @@ fn list_row(s: &App, t: &Theme, i: usize) -> El {
                         .child(text(p.title).font(MEDIUM).color(t.text).truncate().grow(1.0))
                         .child(text(p.age()).font(SMALL.lh(19.0)).color(t.text_3).a11y_hidden()),
                 )
-                .child(text(summary(s, i)).font(SMALL.lh(17.0)).color(t.text_2).truncate()),
+                .child(
+                    row()
+                        .w_full()
+                        .gap(7.0)
+                        .children(many.then(|| text(short_name(s, p.repo)).font(MONO.lh(17.0)).color(t.text_3).truncate().max_w(110.0).a11y_hidden()))
+                        .child(text(said.to_owned()).font(SMALL.lh(17.0)).color(t.text_2).truncate().min_w(0.0).grow(1.0)),
+                ),
         );
     if on {
         e = e.fill(t.active);
     }
     e
+}
+
+/// Nothing is open: what is left, and the way to it.
+fn empty(s: &App, t: &Theme) -> El {
+    let page = |title: &str, said: String| {
+        col()
+            .role("main")
+            .label(title.to_owned())
+            .grow(1.0)
+            .h_full()
+            .center()
+            .gap(6.0)
+            .child(text(title.to_owned()).role("heading").level(1).font(TITLE).color(t.text))
+            .child(text(said).font(BODY).color(t.text_2))
+            .child(el().h(10.0))
+    };
+    if s.github.connecting {
+        return page("Reading GitHub", "Your open pull requests are on their way.".into());
+    }
+    let (elsewhere, waiting) = (s.count_in(Some(Group::Decide), None), s.count(Some(Group::Waiting)));
+    if let Some(r) = s.repo.filter(|_| elsewhere > 0) {
+        let n = if elsewhere == 1 { "1 pull request is".to_owned() } else { format!("{elsewhere} pull requests are") };
+        return page(&format!("Nothing to decide in {}", short_name(s, r)), format!("{n} waiting for you in other repositories.")).child(button(t, "show-all", "Show every repository", None, true).on_press(|s: &mut App, tx: &mut Tx| {
+            only(s, None, tx);
+            hand_focus(tx, open_row(s));
+        }));
+    }
+    if waiting > 0 {
+        let said = if waiting == 1 { "1 pull request is waiting for something else.".to_owned() } else { format!("{waiting} pull requests are waiting for something else.") };
+        return page("Nothing to decide", said).child(button(t, "show-waiting", "Show waiting", Some("W"), false).on_press(|s: &mut App, tx: &mut Tx| {
+            toggle_waiting(s, tx);
+            hand_focus(tx, open_row(s));
+        }));
+    }
+    page("Nothing to decide", "New pull requests show up here.".into())
+}
+
+/// The state of the open PR in one sentence, and what changed since the last look.
+fn headline(s: &App, t: &Theme) -> El {
+    let i = s.sel;
+    let mut v = flow::facts(s.pr(), &s.failed(i));
+    v.splice(0..0, waits(s, i));
+    let since = s.since(i);
+    col()
+        .key("headline")
+        .w_full()
+        .gap(4.0)
+        .child(row().w_full().gap(9.0).child(el().pt(3.0).child(tone(t, s.tone(i), 16.0))).child(text(flow::sentence(&v)).font(LEAD).color(t.text).wrap().min_w(0.0).shrink()))
+        .children((!since.is_empty()).then(|| text(format!("Since you last looked: {}", flow::sentence(&since))).key("since").font(BODY).color(t.text_2).wrap().pl(25.0)))
+}
+
+/// Warnings about security are never left behind a tab.
+fn alarms(s: &App, t: &Theme) -> Option<El> {
+    const MOST: usize = 3;
+    let all: Vec<_> = s.github.details.get(&s.sel)?.notes.iter().filter(|n| n.alarm).collect();
+    if all.is_empty() {
+        return None;
+    }
+    let mut e = col().key("alarms").role("group").label("Security").w_full().gap(6.0);
+    for n in all.iter().take(MOST) {
+        e = e.child(
+            row()
+                .w_full()
+                .px(12.0)
+                .py(9.0)
+                .gap(10.0)
+                .radius(8.0)
+                .fill(t.red_soft)
+                .child(text("Security").font(MEDIUM).color(t.red).single_line())
+                .child(text(format!("{}: {}", n.who, n.said)).font(BODY).color(t.text).wrap().grow(1.0).min_w(0.0))
+                .children((!n.place.is_empty()).then(|| text(n.place.clone()).font(MONO.lh(19.0)).color(t.text_2).truncate().max_w(240.0))),
+        );
+    }
+    let more = all.len().saturating_sub(MOST);
+    Some(e.children((more > 0).then(|| text(format!("{more} more under Comments")).font(SMALL).color(t.text_2).pl(12.0))))
 }
 
 /// Another PR takes the place of the last one: nearly whole from its first frame.
@@ -608,57 +726,21 @@ fn arrive() -> Transition {
 }
 
 fn detail(s: &App, t: &Theme, k: &Kit, w: f32, inner: f32) -> El {
-    let left = s.count(None);
-    if !s.listed() && left > 0 {
-        let n = if left == 1 { "1 pull request is".to_owned() } else { format!("{left} pull requests are") };
-        return col()
-            .role("main")
-            .label("Nothing in this view")
-            .grow(1.0)
-            .h_full()
-            .center()
-            .gap(6.0)
-            .child(text("Nothing in this view").role("heading").level(1).font(TITLE).color(t.text))
-            .child(text(format!("{n} still in the inbox.")).font(BODY).color(t.text_2))
-            .child(el().h(10.0))
-            .child(button(t, "show-all", "Open the inbox", None, false).on_press(|s: &mut App, tx: &mut Tx| {
-                swap(tx);
-                s.repo = None;
-                s.set_filter(Filter::All);
-                hand_focus(tx, open_row(s));
-            }));
-    }
-    if !s.listed() && s.github.connecting {
-        return col()
-            .role("main")
-            .label("Reading GitHub")
-            .grow(1.0)
-            .h_full()
-            .center()
-            .child(text("Reading your pull requests from GitHub").role("heading").level(1).font(BODY).color(t.text_2));
-    }
     if !s.listed() {
-        return col()
-            .role("main")
-            .label("All clear")
-            .grow(1.0)
-            .h_full()
-            .center()
-            .gap(6.0)
-            .child(text("All clear").role("heading").level(1).font(TITLE).color(t.text))
-            .child(text("New pull requests show up here.").font(BODY).color(t.text_2));
+        return empty(s, t);
     }
     let p = s.pr();
     let st = s.status[s.sel];
     let age = p.age();
-    let inner_bits = inner.to_bits();
     let mut page = col()
         .key(format!("page-{}", p.key()))
         .w(inner)
         .pt(26.0)
         .pb(if s.composing { 28.0 } else { 72.0 })
         .child(text(p.title).role("heading").level(1).font(TITLE).color(t.text).wrap())
-        .child(memo("detail-meta", (t.dark, p.uid(), age.as_str(), s.github.version), || meta(s, t).mt(8.0)));
+        .child(headline(s, t).mt(10.0))
+        .child(memo("detail-meta", (t.dark, p.uid(), age.as_str(), s.github.version), || meta(s, t).mt(8.0)))
+        .children(alarms(s, t).map(|e| e.mt(16.0)));
     if let Some(g) = p.github.filter(|g| p.prompt.is_empty() && !g.body.is_empty()) {
         // Whoever opened it wrote this, so it doesn't pass for the person's request.
         page = page.child(text("Description").role("heading").level(2).font(SMALL).color(t.text_3).mt(18.0)).child(text(g.body.as_str()).font(BODY).color(t.text_2).wrap().max_w(760.0).mt(4.0));
@@ -670,12 +752,6 @@ fn detail(s: &App, t: &Theme, k: &Kit, w: f32, inner: f32) -> El {
         page = page.child(memo("detail-findings", (t.dark, p.uid(), s.focus), || findings(s, t).mt(18.0)));
     }
     page = page.child(evidence_panel(s, t, k, inner).mt(26.0));
-    if s.github.details.get(&s.sel).is_some_and(|d| !d.notes.is_empty()) {
-        page = page.child(memo("detail-notes", (t.dark, p.uid(), s.github.version), || notes(s, t).mt(32.0)));
-    }
-    if !p.results.is_empty() {
-        page = page.child(memo("detail-results", (t.dark, p.uid(), inner_bits), || results(t, s, inner).mt(32.0)));
-    }
 
     let scroll = col()
         .key(format!("detail-{}", p.key()))
@@ -734,16 +810,10 @@ fn actions(s: &App, t: &Theme, inner: f32) -> El {
         .gap(8.0)
         .items_center()
         // The question needs the room in a small window, and the number says enough.
-        .children((!s.confirming || inner >= 640.0).then(|| swaps(text(p.repo).key("repo").font(BODY).color(t.text_2).truncate().min_w(0.0).shrink())))
+        .children((!s.confirming || inner >= 640.0).then(|| swaps(text(p.repo).key("repo").font(MONO_BODY).color(t.text_2).truncate().min_w(0.0).shrink())))
         .children((!s.confirming || inner >= 640.0).then(|| swaps(icon("M6.500 4.500 10 8l-3.500 3.500", 12.0, t.text_3).key("repo-arrow"))))
-        .child(text(format!("#{}", p.id)).key("number").font(NUMBER).color(t.text))
+        .child(text(format!("#{}", p.id)).key("number").font(MONO_BODY).color(t.text))
         .child(el().grow(1.0));
-    if s.status[s.sel] == Status::Agent {
-        return e.child(status(t, Status::Agent, 15.0)).child(text(if p.added.is_some() { format!("Your answer is ready for {}", p.agent) } else { format!("{} is working on your request", p.agent) }).font(BODY).color(t.text_2).truncate().max_w(inner * 0.6));
-    }
-    if s.read_only() {
-        return e.child(text("Read only").font(BODY).color(t.text_3).single_line()).child(button(t, "open-there", "Open on GitHub", Some("O"), false).on_press(open_there).transition_motion(motion::SNAP, Anim::INSTANT));
-    }
     let n = p.findings.len();
     if s.confirming {
         let what = if n == 1 { "this finding".to_owned() } else { format!("{n} findings") };
@@ -753,16 +823,29 @@ fn actions(s: &App, t: &Theme, inner: f32) -> El {
             .child(button(t, "merge", "Merge anyway", Some("M"), true).on_press(merge).transition_motion(motion::SNAP, Anim::INSTANT));
         return e;
     }
-    if s.status[s.sel] == Status::New {
-        // Nobody has judged this one, so neither answer is suggested.
-        return e
-            .child(button(t, "request", "Request changes", Some("R"), false).on_press(|s: &mut App, tx: &mut Tx| compose(s, tx)).transition_motion(motion::SNAP, Anim::INSTANT))
-            .child(button(t, "merge", "Approve", Some("A"), false).on_press(merge).transition_motion(motion::SNAP, Anim::INSTANT));
+    if matches!(s.group(s.sel), Some(Group::Decide)) {
+        e = e.child(icon_button(t, "later", "Postpone until tomorrow (H)", "M8 1.700A6.300 6.300 0 1 1 8 14.300A6.300 6.300 0 1 1 8 1.700ZM8 4.500V8l2.500 1.500").shortcut_hint("H").on_press(postpone));
     }
-    // The likely next step is the filled one.
-    let ready = n == 0;
-    e.child(button(t, "request", "Request changes", Some("R"), !ready).on_press(|s: &mut App, tx: &mut Tx| compose(s, tx)).transition_motion(motion::SNAP, Anim::INSTANT))
-        .child(button(t, "merge", "Merge", Some("M"), ready).on_press(merge).transition_motion(motion::SNAP, Anim::INSTANT))
+    // A sample an agent works on has nothing to take back or to give anyone.
+    let answered = s.status[s.sel] == Status::Agent && p.added.is_some();
+    let (first, other) = s.steps();
+    e.children(answered.then(|| button(t, "again", "Decide again", None, false).on_press(decide_again)))
+        .children(other.map(|o| step(t, o, false)))
+        .children((first != Step::Copy || !s.asked[s.sel].is_empty()).then(|| step(t, first, true)))
+}
+
+/// A way to go on from the open PR. The one offered first is the filled one.
+fn step(t: &Theme, what: Step, first: bool) -> El {
+    let b = |key, label, shortcut| button(t, key, label, shortcut, first).transition_motion(motion::SNAP, Anim::INSTANT);
+    match what {
+        Step::Approve => b("merge", "Approve", Some("A")).on_press(merge),
+        Step::Merge => b("merge", "Merge", Some("M")).on_press(merge),
+        Step::Request => b("request", "Request changes", Some("R")).on_press(compose),
+        Step::Fix => b("request", "Ask for a fix", Some("R")).on_press(compose),
+        Step::Open => b("open-there", "Open on GitHub", Some("O")).on_press(open_there),
+        Step::Copy => b("copy", "Copy request", None).on_press(copy_request),
+        Step::Resume => b("later", "Bring it back", Some("H")).on_press(postpone),
+    }
 }
 
 fn meta(s: &App, t: &Theme) -> El {
@@ -778,33 +861,6 @@ fn meta(s: &App, t: &Theme) -> El {
     let (a, r) = p.github.map_or((a, r), |g| (g.additions as usize, g.deletions as usize));
     if !d.is_empty() || p.github.is_some() {
         e = e.child(row().gap(6.0).child(small(format!("+{a}"))).child(small(format!("−{r}"))));
-    }
-    if let Some(g) = p.github {
-        let checks = s.github.details.get(&s.sel).filter(|d| d.checked == g.head_sha).map_or(&[][..], |d| &d.checks);
-        let (mark, c, said) = match g.ci {
-            Ci::None => (None, t.text_2, "No checks".into()),
-            Ci::Running => (None, t.text_2, "Checks are running".into()),
-            Ci::Pass => (Some(CHECK), t.green, "Checks pass".into()),
-            Ci::Fail => {
-                let names: Vec<_> = checks.iter().filter(|c| c.passed == Some(false)).map(|c| c.name.as_str()).collect();
-                (Some("M5 5l6 6M11 5l-6 6"), t.red, if names.is_empty() { "Checks fail".into() } else { format!("Failed: {}", names.join(", ")) })
-            }
-        };
-        let words = text(said).key("ci").font(SMALL).color(if g.ci == Ci::Fail { t.red } else { t.text_2 }).truncate().min_w(0.0).shrink();
-        e = e.child(row().min_w(0.0).max_w(420.0).gap(5.0).items_center().children(mark.map(|d| icon(d, 14.0, c))).child(words));
-        for said in g.facts().into_iter().filter(|f| !f.contains("hecks")) {
-            e = e.child(small(said.into()));
-        }
-    }
-    for (name, result, ok) in p.checks {
-        let c = if *ok { t.green } else { t.red };
-        e = e.child(
-            row()
-                .gap(5.0)
-                .items_center()
-                .child(icon(if *ok { CHECK } else { "M5 5l6 6M11 5l-6 6" }, 14.0, c))
-                .child(text(format!("{name} {result}")).font(SMALL).color(if *ok { t.text_2 } else { t.red })),
-        );
     }
     e
 }
@@ -880,9 +936,12 @@ fn findings(s: &App, t: &Theme) -> El {
 fn evidence_panel(s: &App, t: &Theme, k: &Kit, w: f32) -> El {
     let p = s.pr();
     let mut tabs = letters_are_shortcuts(row()).role("tablist").label("Evidence").focus_group().focus_group_axis(FocusGroupAxis::Horizontal).gap(6.0).items_center();
-    for (i, ev) in p.evidence.iter().enumerate() {
+    for (at, i) in s.tabs().into_iter().enumerate() {
+        let ev = &p.evidence[i];
         let n = p.findings.iter().filter(|f| f.evidence == i).count();
-        tabs = tabs.child(tab(t, &format!("tabs-{}", p.key()), format!("tab-{i}"), ev.name(), s.tab == i, Some(n)).shortcut_hint((i + 1).to_string()).controls("evidence-body").on_press(move |s: &mut App| s.show(i)));
+        let on = s.tab == i && !s.shut;
+        let e = tab(t, &format!("tabs-{}", p.key()), format!("tab-{i}"), ev.name(), on, Some(n)).shortcut_hint((at + 1).to_string()).on_press(move |s: &mut App| s.flip_tab(i));
+        tabs = tabs.child(if on { e.controls("evidence-body") } else { e });
     }
     // In a small window the controls take a line of their own.
     let narrow = w < 700.0;
@@ -897,6 +956,7 @@ fn evidence_panel(s: &App, t: &Theme, k: &Kit, w: f32) -> El {
     if let Evidence::Interface(c) = s.evidence()
         && capture::has_before(c)
         && !s.broken(1)
+        && !s.shut
     {
         let group = format!("mode-{}", p.key());
         tools = tools.child(swaps(
@@ -914,12 +974,18 @@ fn evidence_panel(s: &App, t: &Theme, k: &Kit, w: f32) -> El {
     }
     let tabs = row().w_full().items_center().child(tabs).child(el().grow(1.0));
     let (tabs, below) = if narrow && s.zoomable().is_some() { (tabs, Some(row().w_full().justify_end().child(tools))) } else { (tabs.child(tools), None) };
+    if s.shut {
+        return tabs;
+    }
     let body = match s.evidence() {
         Evidence::Interface(c) => evidence::interface(s, t, c, w),
         Evidence::NoCapture(f) => evidence::no_capture(t, f),
         Evidence::Performance(d) => evidence::performance(s, t, d, w),
         Evidence::Behavior => evidence::behavior(s, t, w),
         Evidence::Code => code_there(s, t, k, w).unwrap_or_else(|| code(s, t, k, w)),
+        Evidence::Checks => checks(s, t),
+        Evidence::Comments => notes(s, t),
+        Evidence::Results => results(t, s, w),
     };
     col().w_full().gap(12.0).child(tabs).children(below).child(
         col().key("evidence-body").role("tabpanel").labelled_by(format!("tab-{}", s.tab)).w_full().child(swaps(col().key(format!("evidence-{}", s.tab)).w_full().child(body))),
@@ -958,11 +1024,52 @@ fn zoom_control(s: &App, t: &Theme) -> El {
         .child(step("zoom-in", "Zoom in (+)", "M8 4v8M4 8h8", 1))
 }
 
+/// Every check, the failed ones first.
+fn checks(s: &App, t: &Theme) -> El {
+    let p = s.pr();
+    let d = s.github.details.get(&s.sel);
+    let there = d.iter().flat_map(|d| &d.checks).map(|c| {
+        let said = match c.passed {
+            Some(true) => "passed",
+            Some(false) => "failed",
+            None => "running",
+        };
+        (c.name.as_str(), said, c.passed)
+    });
+    let mut all: Vec<_> = p.checks.iter().map(|&(name, said, ok)| (name, said, Some(ok))).chain(there).collect();
+    all.sort_by_key(|c| match c.2 {
+        Some(false) => 0,
+        None => 1,
+        Some(true) => 2,
+    });
+    let old = d.zip(p.github).is_some_and(|(d, g)| d.checked != g.head_sha);
+    let mut e = col().w_full().children(old.then(|| text("These are the checks before the last push").font(BODY).color(t.text_2).pb(10.0)));
+    for (name, said, passed) in all {
+        let mark = match passed {
+            Some(true) => icon(CHECK, 16.0, t.green),
+            Some(false) => icon("M5 5l6 6M11 5l-6 6", 16.0, t.red),
+            None => icon("M8 5v3l2 1.500", 16.0, t.text_3),
+        };
+        e = e.child(
+            row()
+                .w_full()
+                .min_h(36.0)
+                .py(8.0)
+                .gap(10.0)
+                .border_sides([1.0, 0.0, 0.0, 0.0], t.line)
+                .child(el().pt(1.500).child(mark))
+                .child(text(name.to_owned()).font(BODY).color(t.text).wrap().grow(1.0).min_w(0.0))
+                .child(text(said).font(BODY).color(if passed == Some(false) { t.red } else { t.text_2 }).single_line()),
+        );
+    }
+    e
+}
+
 /// What people and bots wrote about it on GitHub, newest first.
 fn notes(s: &App, t: &Theme) -> El {
     const MOST: usize = 8;
     let all = s.github.details.get(&s.sel).map_or(&[][..], |d| &d.notes);
-    let mut e = col().w_full().child(text("Said on GitHub").role("heading").level(2).font(MEDIUM).color(t.text).mb(8.0));
+    let mut e = col().w_full();
     for n in all.iter().take(MOST) {
         e = e.child(
             row()
@@ -1034,7 +1141,7 @@ fn code(s: &App, t: &Theme, k: &Kit, w: f32) -> El {
 fn results(t: &Theme, s: &App, w: f32) -> El {
     let p = s.pr();
     let ask_w = (w * 0.27).min(240.0);
-    let mut e = col().w_full().child(text("What you asked, what you got").role("heading").level(2).font(MEDIUM).color(t.text).mb(8.0));
+    let mut e = col().w_full();
     for (met, asked, got, place) in p.results {
         let (d, c, said) = match met {
             Met::Yes => (CHECK, t.green, "Done"),
@@ -1060,7 +1167,7 @@ fn results(t: &Theme, s: &App, w: f32) -> El {
             .w_full()
             .pt(10.0)
             .border_sides([1.0, 0.0, 0.0, 0.0], t.line)
-            .child(text(format!("{} {} nitpicks hidden.", p.undo, p.nitpicks)).font(SMALL).color(t.text_3)),
+            .child(text(p.undo).font(SMALL).color(t.text_3)),
     )
 }
 
@@ -1094,6 +1201,8 @@ fn composer(s: &App, t: &Theme, k: &Kit, w: f32) -> El {
     }
     let send = button(t, "send", "Send", Some(if cfg!(target_os = "macos") { "⌘ ↵" } else { "Ctrl ↵" }), true);
     let send = if s.can_send() { send.on_press(send_it) } else { send.disabled(true).opacity(0.4) };
+    // Where it goes, before it goes.
+    let reads = (p.added.is_some() && s.problem.is_none()).then(|| text(format!("Stays on this machine, not on GitHub. {} reads it with twoup reply", if s.story(s.sel).is_some() { p.agent } else { "Your agent" })).key("send-where").font(SMALL).color(t.text_2).wrap().min_w(0.0).shrink());
     let field = TextArea::new(&s.note)
         .plain()
         .auto_grow(1, 6)
@@ -1112,7 +1221,7 @@ fn composer(s: &App, t: &Theme, k: &Kit, w: f32) -> El {
                 .mt(8.0)
                 .gap(8.0)
                 .items_center()
-                .child(el().grow(1.0).min_w(0.0).children(s.problem.as_ref().map(|p| text(p.clone()).key("send-problem").role("alert").font(BODY).color(t.red).truncate())))
+                .child(el().grow(1.0).min_w(0.0).children(reads).children(s.problem.as_ref().map(|p| text(p.clone()).key("send-problem").role("alert").font(BODY).color(t.red).truncate())))
                 .child(button(t, "cancel", "Cancel", Some("Esc"), false).on_press(cancel))
                 .child(send),
         );

@@ -89,7 +89,6 @@ fn make_500_pr_app() -> App {
             },
             code: &[("src/worker.rs", "fn run() {}\n", "fn run() { work(); }\n")],
             notes: &[],
-            nitpicks: (i % 12) as u32,
             working_on: None,
             note: None,
             github: None,
@@ -260,7 +259,6 @@ fn perf_stress_5000_line_diff() {
         evidence: &[Evidence::Code],
         code: Box::leak(Box::new([("src/handlers.rs", old_s, new_s)])),
         notes: &[],
-        nitpicks: 0,
         working_on: None,
         note: None,
         github: None,
@@ -294,7 +292,11 @@ fn perf_stress_5000_line_diff() {
         settle(&mut rt);
 
         let t0 = Instant::now();
-        rt.update(|s, _| s.open(idx));
+        // Code is opened on demand: this measures the frame that shows both the PR and all of it.
+        rt.update(|s, _| {
+            s.open(idx);
+            s.shut = false;
+        });
         rt.frame(1.0 / 60.0);
         let open_dt = t0.elapsed().as_secs_f64() * 1000.0;
         settle(&mut rt);
