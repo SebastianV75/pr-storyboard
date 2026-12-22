@@ -172,6 +172,24 @@ describe("site", { concurrency: 4 }, () => {
     });
   });
 
+  test("without scripts it keeps the system's theme and offers nothing that can't work", async () => {
+    for (const [colorScheme, background] of [
+      ["dark", "rgb(10, 10, 10)"],
+      ["light", "rgb(242, 242, 239)"],
+    ]) {
+      await visit({ javaScriptEnabled: false, colorScheme }, async (page) => {
+        assert.equal(await page.locator("html").evaluate((e) => getComputedStyle(e).backgroundColor), background);
+        assert.equal(await page.locator("[data-hero] button:visible").count(), 0);
+        assert.equal(await page.getByText("Drag the line").isVisible(), false);
+        const shots = await page
+          .locator("picture:visible img")
+          .evaluateAll((all) => all.map((e) => e.getAttribute("src")));
+        assert.equal(shots.length, 1);
+        assert.match(shots[0], new RegExp(`window-${colorScheme}-`));
+      });
+    }
+  });
+
   test("letters do nothing outside the demo", async () => {
     await visit({}, async (page) => {
       await page.keyboard.press("a");
