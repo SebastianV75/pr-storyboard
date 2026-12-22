@@ -89,19 +89,20 @@ pub fn answer(dir: &Path, d: Option<&Decision>) -> io::Result<()> {
 }
 
 fn write_answer(dir: &Path, d: Option<&Decision>, wait: u64) -> io::Result<()> {
-    if d.is_some_and(|d| d.verdict == Verdict::Changes) {
-        if d.is_some_and(|d| d.repo.is_some()) {
+    let new = d.filter(|d| d.verdict == Verdict::Changes && wake::state(dir, d).is_none());
+    if let Some(d) = new {
+        if d.repo.is_some() {
             fs::create_dir_all(dir)?;
         }
-        // Before the answer, so an agent that reads it right away is known to have it. A disk without
-        // locks tells nobody, and `twoup reply` still works.
-        match wake::note(dir, d, wait) {
-            Err(e) if e.kind() != io::ErrorKind::Unsupported => return Err(e),
-            _ => return put_answer(dir, d),
-        }
+        // Before the answer, so an agent that reads it right away is known to have it. What waited stays
+        // until this one is saved.
+        let _ = wake::expect(dir, d, wait);
     }
-    put_answer(dir, d)?;
-    // The answer is saved, which is what counts: nothing goes out for one that isn't there.
+    if let Err(e) = put_answer(dir, d) {
+        new.map(|d| wake::withdraw(dir, d));
+        return Err(e);
+    }
+    // The answer is saved, which is what counts: `twoup reply` gives it even if telling can't be noted.
     let _ = wake::note(dir, d, wait);
     Ok(())
 }

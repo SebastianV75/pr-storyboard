@@ -111,6 +111,8 @@ pub struct Undo {
     pub said: String,
     /// The answer it replaced.
     was: Option<Decision>,
+    /// The answer that was given.
+    gave: Option<Decision>,
     later: bool,
 }
 
@@ -1244,7 +1246,7 @@ impl App {
     /// The open PR was decided or put away. What comes after it opens.
     fn leave_with(&mut self, to: Status, later: Option<u64>, said: String) {
         self.leave(|s| {
-            s.undo = Some(Undo { at: s.sel, status: s.status[s.sel], said, was: None, later: later.is_some() });
+            s.undo = Some(Undo { at: s.sel, status: s.status[s.sel], said, was: None, gave: s.answer_to(s.sel), later: later.is_some() });
             (s.notice, s.notice_due, s.held) = (true, None, false);
             s.status[s.sel] = to;
             if let Some(until) = later {
@@ -1417,7 +1419,12 @@ impl App {
             self.come_back(i);
             return;
         }
-        let asked = self.home(i).zip(self.answer_to(i));
+        let now = self.answer_to(i);
+        if u.gave.is_some() && now.is_some() && now != u.gave {
+            self.news = Some(format!("#{} was answered again somewhere else, so this can't be undone here", self.prs[i].id));
+            return;
+        }
+        let asked = self.home(i).zip(now);
         let told = asked.as_ref().and_then(|(dir, d)| wake::withdraw(dir, d));
         // An answer given before this one counts again.
         let kept = match (&u.was, self.home(i)) {
@@ -1450,13 +1457,20 @@ impl App {
         let old = self.told_off.clone().unwrap_or_else(|| wrong.clone());
         self.told_off.get_or_insert_default().extend(wrong);
         self.github.version += 1;
+        let mut lost = Vec::new();
         for i in 0..self.prs.len() {
             let Some(now @ (State::Failed(_) | State::Unsure)) = self.told(i) else { continue };
             if self.home(i).is_some_and(|dir| self.told.get(&dir).is_some_and(|came| old.contains(&(dir, came.clone())))) {
                 continue;
             }
             let (who, id) = (self.worker(i), self.prs[i].id);
-            self.news = Some(if *now == State::Unsure { format!("Not sure your request on #{id} reached {who}. Its page says more") } else { format!("Your request on #{id} was not sent to {who}. Its page says why") });
+            lost.push(if *now == State::Unsure { format!("Not sure your request on #{id} reached {who}. Its page says more") } else { format!("Your request on #{id} was not sent to {who}. Its page says why") });
+        }
+        // There is room for one line.
+        match lost.len() {
+            0 => {}
+            1 => self.news = lost.pop(),
+            n => self.news = Some(format!("{n} requests may not have reached their agents. The page of each one says why")),
         }
     }
 

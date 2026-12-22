@@ -68,7 +68,9 @@ impl Box5 {
     }
 
     fn reply(&self) -> String {
-        cli::reply(&["--repo", "Ana/shop", "--pr", "5"].map(String::from), self.root()).unwrap().1
+        let mut out = Vec::new();
+        cli::hand_over(&["--repo", "Ana/shop", "--pr", "5"].map(String::from), self.root(), &mut out).unwrap();
+        String::from_utf8(out).unwrap().trim_end().to_owned()
     }
 }
 
@@ -352,6 +354,29 @@ fn the_window_says_what_came_of_it() {
         });
         assert_eq!(rt.state.news.is_some(), says, "{due}");
     }
+    // Several at once are said together, and a row that isn't open changes too.
+    let other = inbox::folder(b.root(), "Ana/shop", 9);
+    cli::add(&["--repo", "Ana/shop", "--pr", "9", "--title", "Other", "--metric", "Load,8,3,ms"].map(String::from), b.root()).unwrap();
+    inbox::answer(&other, Some(&Decision { revision: 1, ..d.clone() })).unwrap();
+    for (dir, due) in [(b.dir(), 3), (other, 4)] {
+        edit(&dir, |v| (v[0].state, v[0].due) = (State::Failed("no".into()), due)).unwrap();
+    }
+    let (now, all) = (told(b.root()), inbox::load_all(b.root()));
+    rt.update(move |s, _| {
+        s.receive(all.clone());
+        s.open(0);
+        s.waiting_open = true;
+        s.hear_told(now.clone());
+    });
+    assert!(rt.state.news.as_ref().is_some_and(|n| n.starts_with("2 requests")), "{:?}", rt.state.news);
+    assert!(words(&mut rt).contains("Not sent to"));
+    for next in [State::Sent, State::Read] {
+        edit(&b.dir(), |v| v[0].state = next.clone()).unwrap();
+        let now = told(b.root());
+        rt.update(move |s, _| s.hear_told(now.clone()));
+        settled(&mut rt);
+        assert!(words(&mut rt).contains(&next.short("An agent").unwrap()), "{next:?}");
+    }
     // Taking it back says that the agent may be at it already.
     edit(&b.dir(), |v| v[0].state = State::Sent).unwrap();
     press(&mut rt, "z");
@@ -440,13 +465,21 @@ fn a_name_without_its_owner_reaches_nobody_elses_thread() {
     git(&there, &["init"]);
     git(&there, &["remote", "add", "origin", "git@github.com:Ana/shop.git"]);
     learn(b.root(), "shop", &there).unwrap();
-    assert_eq!(known(b.root(), "shop").as_deref(), Some("ana/shop"));
+    let d = Decision { revision: 1, verdict: Verdict::Changes, requests: Vec::new(), head: None, repo: None, merged: false };
+    let known = |head: Option<&str>| whole(b.root(), "shop", 5, &Decision { head: head.map(String::from), ..d.clone() });
+    assert_eq!(known(None).as_deref(), Some("ana/shop"));
+    // Someone else's of the same name and number is the one in the list of GitHub.
+    let pull = github::Pull { repo: "Bob/shop".into(), number: 5, head_sha: "abc".into(), ..b.0.inbox().pulls[0].clone() };
+    fs::create_dir_all(b.root().join("github")).unwrap();
+    keep(&b.root().join("github"), "inbox.json", &github::Inbox { read: now(), pulls: vec![pull], ..Default::default() }).unwrap();
+    assert_eq!((known(None), known(Some("abc")).as_deref()), (None, Some("Bob/shop")));
+    fs::remove_dir_all(b.root().join("github")).unwrap();
     for (url, name) in [("https://github.com/Bob/shop", Some("Bob/shop")), ("ssh://git@github.com/Bob/shop.git/", Some("Bob/shop")), ("https://github.com/Bob/other", None)] {
         git(&there, &["remote", "set-url", "origin", url]);
         assert_eq!(owned("shop", &there).as_deref(), name, "{url}");
     }
     learn(b.root(), "bob/shop", &there).unwrap();
-    assert_eq!(known(b.root(), "shop"), None);
+    assert_eq!(known(None), None);
 }
 
 #[test]
@@ -457,4 +490,89 @@ fn taking_it_back_stops_it_or_says_it_is_too_late() {
     let d = b.ask("Smaller");
     edit(&b.dir(), |v| set(v, &d, &State::Waiting, State::Sending)).unwrap();
     assert_eq!((withdraw(&b.dir(), &d), b.state(&d)), (Some(State::Sending), Some(State::Sending)));
+}
+
+#[test]
+fn what_happens_while_the_thread_is_looked_for_still_counts() {
+    // It is read, replaced, taken back or done by then.
+    let done: [(&str, &dyn Fn(&Box5)); 4] = [
+        ("read", &|b| _ = b.reply()),
+        ("replaced", &|b| _ = b.ask("Smaller")),
+        ("undone", &|b| inbox::answer(&b.dir(), None).unwrap()),
+        ("pushed", &|b| b.add()),
+    ];
+    for (name, change) in done {
+        let b = Box5::new(&format!("while-{name}"));
+        b.ask("Bigger");
+        later(WAIT);
+        round(b.root(), &|| (change(&b), b.t3()).1, now());
+        assert_eq!(b.times(), 0, "{name}");
+        b.round();
+        assert_eq!(b.times(), 0, "{name}");
+    }
+}
+
+#[test]
+fn an_answer_that_is_not_saved_leaves_the_one_before_as_it_was() {
+    let b = Box5::new("unsaved");
+    let first = b.ask("Bigger");
+    let second = Decision { requests: vec!["Smaller".into()], ..first.clone() };
+    // Twoup ended between the two.
+    expect(&b.dir(), &second, WAIT).unwrap();
+    later(WAIT);
+    b.round();
+    assert_eq!((b.times(), b.state(&first), b.state(&second)), (1, Some(State::Sent), None));
+    // It was slow, and by then its note was gone.
+    expect(&b.dir(), &second, 0).unwrap();
+    b.round();
+    assert_eq!(b.state(&second), None);
+    inbox::answer(&b.dir(), Some(&second)).unwrap();
+    assert_eq!(b.state(&second), Some(State::Waiting));
+    // Nothing can be written over a folder.
+    let file = b.dir().join("decision.json");
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
+    let third = Decision { requests: vec!["Rounder".into()], ..first.clone() };
+    assert!(inbox::answer(&b.dir(), Some(&third)).is_err());
+    assert_eq!((b.state(&second), b.state(&third)), (Some(State::Waiting), None));
+    // Not being able to note who to tell doesn't lose the answer.
+    fs::remove_dir(&file).unwrap();
+    fs::remove_file(b.root().join("wake.edit")).unwrap();
+    fs::create_dir(b.root().join("wake.edit")).unwrap();
+    inbox::answer(&b.dir(), Some(&third)).unwrap();
+    assert_eq!(b.reply(), "changes\nRounder");
+}
+
+#[test]
+fn an_answer_that_was_not_printed_is_still_told() {
+    struct Shut;
+    impl Write for Shut {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let b = Box5::new("shut");
+    let d = b.ask("Bigger");
+    assert_eq!(cli::hand_over(&["--repo", "Ana/shop", "--pr", "5"].map(String::from), b.root(), &mut Shut), Ok(0));
+    assert_eq!(b.state(&d), Some(State::Waiting));
+}
+
+#[test]
+fn undo_leaves_alone_what_another_window_answered() {
+    let b = Box5::new("other-window");
+    let mut s = b.0.app();
+    s.receive(inbox::load_all(b.root()));
+    let at = s.prs.len() - 1;
+    s.open(at);
+    let mut rt = window(s, (1440.0, 900.0));
+    press(&mut rt, "r");
+    rt.update(|s, _| s.note = rune::TextEdit::new("Bigger"));
+    rt.update(|s, _| s.send());
+    let d = b.ask("Smaller");
+    press(&mut rt, "z");
+    assert!(words(&mut rt).contains("answered again somewhere else"));
+    assert_eq!((b.state(&d), b.reply().as_str()), (Some(State::Waiting), "changes\nSmaller"));
 }

@@ -115,18 +115,27 @@ fn turn(root: &Path) -> io::Result<File> {
     Ok(f)
 }
 
-/// An answer was written, or taken back. Only a request for changes is told, `wait` seconds later. One
-/// that counts again after an undo was told already, or can't be anymore.
+/// An answer is about to be written. Only a request for changes is told, `wait` seconds later.
+pub fn expect(dir: &Path, d: &Decision, wait: u64) -> io::Result<()> {
+    edit(dir, |v| push(v, d, wait))
+}
+
+fn push(v: &mut Vec<Note>, d: &Decision, wait: u64) {
+    if d.verdict == Verdict::Changes && !v.iter().any(|n| n.answer == *d) {
+        v.push(Note { answer: d.clone(), due: now() + wait, since: 0, state: State::Waiting });
+        v.drain(..v.len().saturating_sub(ANSWERS));
+    }
+}
+
+/// An answer was written, or taken back. One that counts again after an undo was told already, or can't
+/// be anymore.
 pub fn note(dir: &Path, d: Option<&Decision>, wait: u64) -> io::Result<()> {
     edit(dir, |v| match d {
         None => v.clear(),
         Some(d) => {
             // Whatever waited was about an answer that no longer counts.
             v.retain(|n| n.answer == *d || n.state != State::Waiting);
-            if d.verdict == Verdict::Changes && !v.iter().any(|n| n.answer == *d) {
-                v.push(Note { answer: d.clone(), due: now() + wait, since: 0, state: State::Waiting });
-                v.drain(..v.len().saturating_sub(ANSWERS));
-            }
+            push(v, d, wait);
         }
     })
 }
@@ -222,13 +231,6 @@ fn folders(root: &Path, repo: &str) -> Vec<PathBuf> {
         }
     }
     v
-}
-
-/// The name with its owner that this machine knows for one without it, if only one can be meant.
-fn known(root: &Path, repo: &str) -> Option<String> {
-    let all: Projects = read(&root.join(PROJECTS)).unwrap_or_default();
-    let mut names = all.into_keys().filter(|name| same_repo(name, repo));
-    names.next().filter(|name| name.contains('/') && names.next().is_none())
 }
 
 /// Two names of a repository, either of which may lack its owner.
@@ -447,24 +449,34 @@ fn about(dir: &Path, d: &Decision) -> Option<(String, u32)> {
     Some((d.repo.clone()?, dir.file_name()?.to_str()?.rsplit_once('-')?.1.parse().ok()?))
 }
 
-/// The name with its owner of a repository an agent left it out of, if only one listed can be meant.
-fn whole(root: &Path, repo: &str, pr: u32) -> Option<String> {
-    let i: github::Inbox = read(&root.join("github/inbox.json"))?;
-    let mut all = i.pulls.into_iter().filter(|p| p.named(repo, pr));
-    all.next().filter(|_| all.next().is_none()).map(|p| p.repo)
+/// The name with its owner of a repository an agent left it out of, if only one can be meant.
+fn whole(root: &Path, repo: &str, pr: u32, d: &Decision) -> Option<String> {
+    if repo.contains('/') {
+        return Some(repo.into());
+    }
+    let listed = read::<github::Inbox>(&root.join("github/inbox.json")).map(|i| i.pulls).unwrap_or_default();
+    let mut names: Vec<String> = listed.into_iter().filter(|p| p.named(repo, pr)).map(|p| p.repo).collect();
+    // One answered with its commit in view is the one in the list. Any other may be of a project here
+    // that is only called the same.
+    if d.head.is_none() || names.is_empty() {
+        let all: Projects = read(&root.join(PROJECTS)).unwrap_or_default();
+        names.extend(all.into_keys().filter(|name| name.contains('/') && same_repo(name, repo)));
+    }
+    let one = names.first()?.clone();
+    names.iter().all(|n| n.eq_ignore_ascii_case(&one)).then_some(one)
 }
 
-/// Tells the agent. The answer is about `repo` as the agent wrote it, and `whole` with its owner if known.
-fn tell(t3: Option<T3>, root: &Path, (repo, pr): &(String, u32), d: &Decision) -> State {
-    let Some(t3) = t3 else { return State::Nowhere };
-    let whole = if repo.contains('/') { Some(repo.clone()) } else { whole(root, repo, *pr).or_else(|| known(root, repo)) };
+/// The thread to tell and the repository with its owner, or what came of looking for it.
+fn reach(t3: &T3, root: &Path, (repo, pr): &(String, u32), d: &Decision) -> Result<(String, String), State> {
     // Another repository may be called the same, and this would go to whoever works there.
-    let Some(whole) = &whole else { return State::Failed(format!("Twoup can't tell whose repository {repo} is. The agent can send it as owner/{repo}")) };
-    let to = match t3.maker(whole, *pr, &folders(root, whole)) {
-        Ok(to) => to,
-        Err(why) => return State::Failed(why),
-    };
-    match t3.run(&["thread", "send", &to, "-"], Some(&message(whole, *pr, repo, d))) {
+    let whole = whole(root, repo, *pr, d).ok_or_else(|| State::Failed(format!("Twoup can't tell whose repository {repo} is. The agent can send it as owner/{repo}")))?;
+    let to = t3.maker(&whole, *pr, &folders(root, &whole)).map_err(State::Failed)?;
+    Ok((to, whole))
+}
+
+/// Tells the agent. The answer is about `repo` as the agent wrote it, and `whole` with its owner.
+fn tell(t3: &T3, (to, whole): &(String, String), (repo, pr): &(String, u32), d: &Decision) -> State {
+    match t3.run(&["thread", "send", to, "-"], Some(&message(whole, *pr, repo, d))) {
         Ran::Done(_) => State::Sent,
         Ran::Never(why) => State::Failed(why),
         Ran::No(why) if refused(&why) => State::Failed(why),
@@ -514,18 +526,26 @@ fn round(root: &Path, find: &impl Fn() -> Option<T3>, began: u64) {
                 let _ = edit(&dir, |v| set(v, &n.answer, &State::Waiting, State::Failed("Twoup could not find it on GitHub to see if there are newer commits".into())));
                 continue;
             }
-            let pr = about.filter(|(repo, pr)| counts(root, repo, *pr, &n.answer));
-            let mine = edit(&dir, |v| match &pr {
-                // Taken back, held or read since it was looked at.
-                Some(_) => v.iter().any(|o| o.answer == n.answer && o.due <= now()) && set(v, &n.answer, &State::Waiting, State::Sending),
-                None => {
-                    v.retain(|o| o.answer != n.answer);
-                    false
+            let Some(pr) = about.filter(|(repo, pr)| counts(root, repo, *pr, &n.answer)) else {
+                let _ = edit(&dir, |v| v.retain(|o| o.answer != n.answer));
+                continue;
+            };
+            // It takes a while, so it still waits: until it is sent it can be read or taken back.
+            let t3 = find();
+            let to = match t3.as_ref().ok_or(State::Nowhere).and_then(|t3| Ok((t3, reach(t3, root, &pr, &n.answer)?))) {
+                Ok(to) => to,
+                Err(end) => {
+                    let _ = edit(&dir, |v| set(v, &n.answer, &State::Waiting, end));
+                    continue;
                 }
+            };
+            // Taken back, held, read, replaced or done since it was looked at.
+            let mine = edit(&dir, |v| {
+                v.iter().any(|o| o.answer == n.answer && o.due <= now()) && counts(root, &pr.0, pr.1, &n.answer) && set(v, &n.answer, &State::Waiting, State::Sending)
             });
             // Without having written it down it could go out again.
-            let (Some(pr), Ok(true)) = (pr, mine) else { continue };
-            let end = tell(find(), root, &pr, &n.answer);
+            let Ok(true) = mine else { continue };
+            let end = tell(to.0, &to.1, &pr, &n.answer);
             let _ = edit(&dir, |v| set(v, &n.answer, &State::Sending, end));
         }
     }
