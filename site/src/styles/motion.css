@@ -23,7 +23,7 @@
    in the way of one that shows. */
 [data-fit] [data-digit] {
   max-width: calc(var(--to-shown) * 2ch);
-  [data-motion="waiting"]& {
+  [data-motion="waiting"] & {
     max-width: calc(var(--from-shown) * 2ch);
   }
 }

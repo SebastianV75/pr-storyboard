@@ -158,7 +158,7 @@ export function Answer() {
             <div className="min-h-0 flex-1 pt-14 pr-half-gutter pl-page">
               <div className="hidden wide:block">{form("request")}</div>
             </div>
-            <div className="h-36 shrink-0 bg-capture">{file(1)}</div>
+            <div className="h-36 shrink-0 bg-capture pl-(--rest-narrow) wide:pl-0">{file(1)}</div>
           </div>
         }
         after={

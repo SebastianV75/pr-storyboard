@@ -199,6 +199,12 @@ describe("answer, queue and numbers", { concurrency: 4 }, () => {
       await toAnswer(page);
       assert.equal(await label(page), "Waiting for revision 2");
       assert.deepEqual(await file(page), FIRST_FILE);
+      // Every digit that shows has room of its own, before anything is sent.
+      const shown = await page.locator("#answer [data-line-clip] [data-digit]").evaluateAll((all) =>
+        all.filter((e) => getComputedStyle(e).opacity === "1").map((e) => e.getBoundingClientRect().width),
+      );
+      assert.equal(shown.length, 8); // "1,284" and "212", the comma too
+      assert.ok(shown.every((width) => width > 0), `digits are ${shown} px wide`);
       assert.equal(await status(page), "");
       assert.doesNotMatch(await terminal(page), /changes|Added/);
       await record(page);
@@ -343,6 +349,19 @@ describe("answer, queue and numbers", { concurrency: 4 }, () => {
         // The whole terminal fits above the file.
         const cut = await page.locator("#answer [role=group]").evaluate((e) => e.scrollHeight - e.clientHeight);
         assert.ok(cut <= 0, `${cut} px of the terminal are cut`);
+        // The line at rest doesn't cross the sentence under the stage.
+        if (wide) {
+          const end = await page.locator("#answer p", { hasText: "A sample with" }).evaluate((e) => {
+            const range = document.createRange();
+            range.selectNodeContents(e);
+            return range.getBoundingClientRect().right;
+          });
+          assert.ok(end <= width * 0.44, `the note ends at ${end}`);
+        } else {
+          // The two files stand in the same place, so the line compares them.
+          const [was, is] = await page.locator("#answer [data-stage]").getByText("invoices.csv").evaluateAll((all) => all.map((e) => e.getBoundingClientRect().x));
+          assert.ok(was !== undefined && was === is, `the files are at ${was} and ${is}`);
+        }
         const [terminalLeft] = await span(page, "#answer [role=group] p:last-child");
         assert.ok(terminalLeft >= (wide ? 44 : 4), `the terminal starts at ${terminalLeft}`);
         for (const selector of ["#queue [data-was]", "#queue [data-was] > div > p:last-child"])

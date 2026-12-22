@@ -8,7 +8,7 @@ import { pr } from "@/lib/sample";
 <Comparison id="answer" rest={44} narrow={4} class="flex flex-col gap-10 py-section">
   <PairedHeading before="You answer once." after="Your agent comes back with it fixed." />
   <Answer client:load />
-  <p class="px-page type-note text-pretty text-soft">
+  <p class="px-page type-note text-pretty text-soft wide:w-(--rest) wide:pr-half-gutter">
     A sample with {pr.agent}. Codex, Cursor or your own script can do the same: the agent only has to run a command.
   </p>
 </Comparison>
