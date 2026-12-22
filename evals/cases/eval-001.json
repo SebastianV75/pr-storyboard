@@ -1,0 +1,88 @@
+{
+  "id": "eval-001",
+  "source": "reverted_pr",
+  "repo": "harbor-api",
+  "agent": "Claude Code",
+  "input": {
+    "title": "Switch invoice list to cursor pagination",
+    "prompt": "Replace offset pagination on GET /api/invoices with cursor pagination so pages never skip or duplicate invoices.",
+    "diff_summary": {
+      "files_changed": 3,
+      "additions": 94,
+      "deletions": 41,
+      "files": [
+        "src/invoices/list.ts",
+        "src/invoices/types.ts",
+        "test/invoices.test.ts"
+      ]
+    },
+    "checks": [
+      { "name": "CI", "detail": "passed", "status": "pass" },
+      { "name": "E2E", "detail": "31 of 31 passed", "status": "pass" }
+    ],
+    "evidence": {
+      "interface": {
+        "status": "not_applicable",
+        "marks": []
+      },
+      "performance": {
+        "status": "not_applicable",
+        "metrics": [],
+        "series": []
+      },
+      "behavior_timelines": [
+        {
+          "name": "Paginating batch-imported invoices with identical created_at",
+          "steps": [
+            "Page 1 (limit=2) returns inv_101 (12:00:00.000) and inv_102 (12:00:00.000); cursor = 12:00:00.000",
+            "Page 2 runs WHERE created_at < '12:00:00.000' without id tie-breaker",
+            "inv_103 (12:00:00.000) is silently skipped"
+          ]
+        }
+      ],
+      "code_notes": [
+        {
+          "file": "src/invoices/list.ts",
+          "line": 48,
+          "summary": "Cursor query filters only by created_at < $cursor with no id tie-breaker."
+        }
+      ]
+    },
+    "raw_bot_comments": [
+      { "kind": "Naming", "file": "src/invoices/list.ts", "line": 14, "body": "Consider renaming `cur` to `cursorTimestamp`." },
+      { "kind": "Naming", "file": "src/invoices/list.ts", "line": 29, "body": "Rename `rows` to `invoiceRows`." },
+      { "kind": "Naming", "file": "src/invoices/types.ts", "line": 7, "body": "Prefer `InvoicePageResult` over `PageRes`." },
+      { "kind": "Formatting", "file": "src/invoices/list.ts", "line": 52, "body": "Add trailing comma in multiline array." },
+      { "kind": "Formatting", "file": "test/invoices.test.ts", "line": 88, "body": "Line exceeds 100 characters." },
+      { "kind": "Docs", "file": "src/invoices/list.ts", "line": 12, "body": "Add JSDoc comment to listInvoices()." },
+      { "kind": "Docs", "file": "src/invoices/types.ts", "line": 1, "body": "Document cursor encoding format in header comment." }
+    ],
+    "agent_trace": {
+      "skills_loaded": [],
+      "commands": ["npm test"],
+      "files_written": [
+        "src/invoices/list.ts",
+        "src/invoices/types.ts",
+        "test/invoices.test.ts"
+      ],
+      "outbound_hosts": []
+    }
+  },
+  "expected": {
+    "verdict": "needs_decision",
+    "finding_ids": [
+      "intent.cursor_skips_tied_timestamps"
+    ],
+    "findings": [
+      {
+        "id": "intent.cursor_skips_tied_timestamps",
+        "rank": 1,
+        "class": "broken_intent",
+        "anchor": "src/invoices/list.ts:48",
+        "summary": "Cursor pagination can skip invoices that share the same created_at timestamp."
+      }
+    ],
+    "hidden_nitpick_count": 7,
+    "shown_only_metrics": []
+  }
+}

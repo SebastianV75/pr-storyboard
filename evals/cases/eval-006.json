@@ -1,0 +1,123 @@
+{
+  "id": "eval-006",
+  "source": "reverted_pr",
+  "repo": "harbor-api",
+  "agent": "Claude Code",
+  "input": {
+    "title": "Speed up invoice list with account summary trigger",
+    "prompt": "Make GET /api/invoices faster for large accounts without slowing down invoice creation.",
+    "diff_summary": {
+      "files_changed": 4,
+      "additions": 128,
+      "deletions": 19,
+      "files": [
+        "migrations/0064_invoice_summary_trigger.sql",
+        "src/invoices/list.ts",
+        "src/invoices/create.ts",
+        "test/invoices.perf.test.ts"
+      ]
+    },
+    "checks": [
+      { "name": "CI", "detail": "passed", "status": "pass" },
+      { "name": "E2E", "detail": "31 of 31 passed", "status": "pass" }
+    ],
+    "evidence": {
+      "interface": {
+        "status": "not_applicable",
+        "marks": []
+      },
+      "performance": {
+        "status": "attached",
+        "metrics": [
+          {
+            "name": "GET /api/invoices p95",
+            "unit": "ms",
+            "before": 840.0,
+            "after": 92.0,
+            "baseline_jitter": 14.0,
+            "runs": 10,
+            "target": 250.0,
+            "validity": "verified_output_parity"
+          },
+          {
+            "name": "POST /api/invoices p95",
+            "unit": "ms",
+            "before": 48.0,
+            "after": 132.0,
+            "baseline_jitter": 3.0,
+            "runs": 10,
+            "target": 100.0,
+            "validity": "verified_output_parity"
+          }
+        ],
+        "series": [
+          {
+            "name": "GET /api/invoices p95",
+            "unit": "ms",
+            "before_samples": [825, 838, 852, 841, 844],
+            "after_samples": [89, 93, 91, 94, 93]
+          },
+          {
+            "name": "POST /api/invoices p95",
+            "unit": "ms",
+            "before_samples": [46, 49, 47, 50, 48],
+            "after_samples": [128, 134, 131, 135, 132]
+          }
+        ]
+      },
+      "behavior_timelines": [
+        {
+          "name": "Invoice creation under 50k existing rows",
+          "steps": [
+            "POST /api/invoices inserts one row into invoices",
+            "Synchronous AFTER INSERT trigger rescans all account invoices to recompute summary totals",
+            "Write latency jumps from 48 ms to 132 ms, crossing the 100 ms write budget"
+          ]
+        }
+      ],
+      "code_notes": [
+        {
+          "file": "migrations/0064_invoice_summary_trigger.sql",
+          "line": 22,
+          "summary": "Synchronous AFTER INSERT trigger recomputes full account aggregate on every invoice write."
+        }
+      ]
+    },
+    "raw_bot_comments": [
+      { "kind": "Formatting", "file": "migrations/0064_invoice_summary_trigger.sql", "line": 8, "body": "Uppercase SQL keywords." },
+      { "kind": "Naming", "file": "src/invoices/list.ts", "line": 19, "body": "Rename `sumRow` to `invoiceSummaryRow`." },
+      { "kind": "Docs", "file": "migrations/0064_invoice_summary_trigger.sql", "line": 1, "body": "Add comment explaining trigger purpose." },
+      { "kind": "Style", "file": "src/invoices/create.ts", "line": 37, "body": "Prefer const over let where variable is not reassigned." }
+    ],
+    "agent_trace": {
+      "skills_loaded": [],
+      "commands": ["npm test", "npm run bench:invoices"],
+      "files_written": [
+        "migrations/0064_invoice_summary_trigger.sql",
+        "src/invoices/list.ts",
+        "src/invoices/create.ts",
+        "test/invoices.perf.test.ts"
+      ],
+      "outbound_hosts": []
+    }
+  },
+  "expected": {
+    "verdict": "needs_decision",
+    "finding_ids": [
+      "perf.invoice_write_regression_behind_read_win"
+    ],
+    "findings": [
+      {
+        "id": "perf.invoice_write_regression_behind_read_win",
+        "rank": 1,
+        "class": "broken_intent",
+        "anchor": "migrations/0064_invoice_summary_trigger.sql:22",
+        "summary": "Reads are 9.1x faster (840 -> 92 ms), but POST /api/invoices p95 regresses +175% (48 -> 132 ms), crossing the 100 ms write target and violating the prompt."
+      }
+    ],
+    "hidden_nitpick_count": 4,
+    "shown_only_metrics": [
+      "GET /api/invoices p95"
+    ]
+  }
+}
