@@ -49,26 +49,13 @@ pub fn run(args: &[String], at: &Path, ask: &mut dyn FnMut(&str) -> Option<bool>
         None if asked.undo => FILES.map(|f| (f.to_owned(), false)).into(),
         None => choose(&root),
     };
-    let (mut changes, mut done) = (Vec::new(), Vec::new());
+    let (mut changes, mut done, mut skipped) = (Vec::new(), Vec::new(), String::new());
     for (f, put) in &files {
-        let path = target(&root, f)?;
-        if done.contains(&path) {
-            continue;
-        }
-        done.push(path.clone());
-        let f = plain(f);
-        let was = match fs::read(&path) {
-            Ok(v) => Some(String::from_utf8(v).map_err(|_| format!("{f} is not text in UTF-8, so it was left alone"))?),
-            Err(e) if e.kind() == ErrorKind::NotFound => None,
-            Err(e) => return Err(format!("can't read {f}: {e}")),
-        };
-        let now = if *put { put_in(was.as_deref()).map(Some) } else { was.as_deref().map_or(Ok(None), take_out) };
-        let mut now = now.map_err(|e| format!("{f} {e}"))?;
-        if now.is_none() && was.is_some() && linked(&root, &path) {
-            now = Some(String::new());
-        }
-        if now != was {
-            changes.push(Change { path, was, now });
+        match plan(&root, f, *put, &mut done) {
+            Ok(c) => changes.extend(c),
+            // One that is only looked at to clean it must not stop what can be done.
+            Err(e) if !put && asked.file.is_none() => skipped += &format!("\nNot looked at: {e}."),
+            Err(e) => return Err(e),
         }
     }
     let place = place(&root);
@@ -79,7 +66,7 @@ pub fn run(args: &[String], at: &Path, ask: &mut dyn FnMut(&str) -> Option<bool>
             format!("Nothing to take out: no instructions from twoup setup in {} of {place}.{more}", names(false).join(" or "))
         } else {
             format!("Already connected: {} in {place} is up to date.", names(true).join(" and "))
-        }));
+        } + &skipped));
     }
     let shown = changes.iter().map(|c| show(&root, c)).collect::<Vec<_>>().join("\n\n");
     if asked.yes {
@@ -105,7 +92,29 @@ pub fn run(args: &[String], at: &Path, ask: &mut dyn FnMut(&str) -> Option<bool>
         format!("Disconnected. Changed {changed}.")
     } else {
         format!("Connected. Changed {changed}. Agents read it when they start, so restart one that is open.\nCommit it to share it with your team, or take it out with twoup setup --undo.")
-    }))
+    } + &skipped))
+}
+
+/// What to change in a file, to put the instructions in or to take them out. `done` has the files that
+/// were already looked at, since two names can be the same one.
+fn plan(root: &Path, f: &str, put: bool, done: &mut Vec<PathBuf>) -> Result<Option<Change>, String> {
+    let path = target(root, f)?;
+    if done.contains(&path) {
+        return Ok(None);
+    }
+    done.push(path.clone());
+    let f = plain(f);
+    let was = match fs::read(&path) {
+        Ok(v) => Some(String::from_utf8(v).map_err(|_| format!("{f} is not text in UTF-8, so it was left alone"))?),
+        Err(e) if e.kind() == ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("can't read {f}: {e}")),
+    };
+    let now = if put { put_in(was.as_deref()).map(Some) } else { was.as_deref().map_or(Ok(None), take_out) };
+    let mut now = now.map_err(|e| format!("{f} {e}"))?;
+    if now.is_none() && was.is_some() && linked(root, &path) {
+        now = Some(String::new());
+    }
+    Ok((now != was).then_some(Change { path, was, now }))
 }
 
 fn parse(args: &[String]) -> Result<Asked, String> {
@@ -190,7 +199,7 @@ fn choose(root: &Path) -> Vec<(String, bool)> {
             let same = root.join(agents).canonicalize().ok() == root.join(claude).canonicalize().ok();
             if same {
                 vec![put(agents)]
-            } else if fs::read_to_string(root.join(claude)).is_ok_and(|s| brings(&s)) {
+            } else if fs::read_to_string(root.join(claude)).is_ok_and(|s| brings(&s, claude)) {
                 // It would read them twice if it still had its own.
                 vec![put(agents), (claude.into(), false)]
             } else {
@@ -201,8 +210,9 @@ fn choose(root: &Path) -> Vec<(String, bool)> {
 }
 
 /// Whether Claude's file imports the one of all agents, which it can do anywhere in a line.
-fn brings(s: &str) -> bool {
-    prose(s).iter().flat_map(|(_, l)| l.split_whitespace()).any(|w| matches!(w.trim_end_matches(['.', ',', ';', ':', ')']), "@AGENTS.md" | "@./AGENTS.md" | "@../AGENTS.md"))
+fn brings(s: &str, file: &str) -> bool {
+    let names: &[&str] = if file.contains('/') { &["@../AGENTS.md"] } else { &["@AGENTS.md", "@./AGENTS.md"] };
+    prose(s).iter().flat_map(|(_, l)| l.split_whitespace()).any(|w| names.contains(&w.trim_end_matches(['.', ',', ';', ':', ')'])))
 }
 
 /// Whether another of the files is a link to this one, which would be left pointing at nothing.
@@ -311,6 +321,10 @@ fn put_in(s: Option<&str>) -> Result<String, String> {
     let text = format!("{START}\n{GUIDE}\n{END}");
     let Some(s) = s else { return Ok(text + "\n") };
     let mine = part(s)?;
+    // Added with `>>` where the last line had no end.
+    if let Some((_, b)) = mine.filter(|m| s[m.1..].starts_with(HEADING)) {
+        return put_in(Some(&format!("{}{}{}", &s[..b], like(s, "\n"), &s[b..])));
+    }
     let outside = |a: usize| mine.is_none_or(|(from, to)| a < from || a >= to);
     let pasted: Vec<_> = copies(s).into_iter().filter(|c| outside(c.0)).collect();
     if prose(s).iter().any(|&(at, l)| l.trim_end() == HEADING && outside(at) && !pasted.iter().any(|c| c.0 == at)) {

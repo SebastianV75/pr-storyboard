@@ -317,3 +317,37 @@ fn it_asks_git_about_this_folder_and_respects_a_read_only_file() {
     assert!(r.run("--yes", None).0.unwrap_err().contains("read-only"));
     assert_eq!(r.get("AGENTS.md"), "One\n");
 }
+
+#[test]
+fn a_file_that_cannot_be_read_does_not_stop_the_undo_of_another() {
+    let r = Repo::new("skips");
+    r.set("AGENTS.md", "One\n");
+    symlink("nowhere", r.0.join("CLAUDE.md")).unwrap();
+    r.yes("");
+    let said = r.yes("--undo");
+    assert!(said.starts_with("Disconnected. Changed AGENTS.md.") && said.contains("Not looked at: CLAUDE.md"), "{said}");
+    assert_eq!(r.get("AGENTS.md"), "One\n");
+    assert!(r.run("--undo --file CLAUDE.md", Some(true)).0.is_err());
+
+    // Nor connecting one that another, out of the project, brings in.
+    let other = Repo::new("skips-other");
+    other.set("mine.md", "@AGENTS.md\n");
+    fs::remove_file(r.0.join("CLAUDE.md")).unwrap();
+    symlink(other.0.join("mine.md"), r.0.join("CLAUDE.md")).unwrap();
+    let said = r.yes("");
+    assert!(said.starts_with("Connected. Changed AGENTS.md.") && said.contains("outside this project"), "{said}");
+    assert_eq!(other.get("mine.md"), "@AGENTS.md\n");
+}
+
+#[test]
+fn an_import_counts_from_where_the_file_is_and_a_copy_can_be_right_after_the_mark() {
+    assert!(brings("@AGENTS.md", "CLAUDE.md") && brings("see @../AGENTS.md.", ".claude/CLAUDE.md"));
+    assert!(!brings("@../AGENTS.md", "CLAUDE.md") && !brings("@AGENTS.md", ".claude/CLAUDE.md"));
+    let r = Repo::new("glued");
+    r.set("AGENTS.md", "One");
+    r.yes("");
+    r.set("AGENTS.md", &(r.get("AGENTS.md") + GUIDE + "\n"));
+    r.yes("");
+    assert_eq!(r.get("AGENTS.md").matches(HEADING).count(), 1);
+    assert!(r.yes("").starts_with("Already connected"));
+}
