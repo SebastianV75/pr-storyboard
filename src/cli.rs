@@ -287,6 +287,7 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
     if let Some(f) = found.as_ref().filter(|f| !f.open) {
         return Err(format!("{} #{}, the pull request of this branch, is closed. Open another one, or say which with --pr NUMBER", f.repo, f.pr));
     }
+    inbox::settle(root, repo, pr).map_err(|e| format!("can't open the folder of {repo} #{pr}: {e}"))?;
     let old = Story::load(root, repo, pr);
     // What was said before still counts.
     let title = match (one(&p, "title"), &old, found) {
@@ -483,6 +484,7 @@ fn read_reply(args: &[String], root: &Path) -> Result<Reply, String> {
     };
     loop {
         let repo = inbox::whole(root, &raw_repo, pr)?;
+        inbox::settle(root, &repo, pr).map_err(|e| format!("can't open the folder of {repo} #{pr}: {e}"))?;
         if let Some(d) = answer(root, &repo, pr)? {
             let canonical = d.repo.as_deref().unwrap_or(&repo);
             let said = match d.verdict {

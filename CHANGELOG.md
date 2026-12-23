@@ -18,7 +18,7 @@ The first version of Twoup: a native review inbox for pull requests written by c
 
 - `twoup add` sends a pull request with its captures and measurements. It takes PNG files, or takes the screenshot of an HTML file or a page address with an installed Chromium-based browser.
 - `twoup reply` gives the agent your answer, and can wait for it.
-- Agents write less: on the branch of a pull request, `twoup add` and `twoup reply` find the repository, the number and the title by themselves, and a new revision keeps what isn't sent again. Sending the same twice asks you once. `--json` prints both for scripts, `twoup add --help` works, and every error says what to change.
+- Agents write less: on the branch of a pull request, `twoup add` and `twoup reply` find the repository, the number and the title by themselves, and a new revision keeps what isn't sent again. Sending the same twice before you answer asks you once. `--json` prints both for scripts, `twoup add --help` works, and every error says what to change.
 - When you request changes, the T3 Code thread that created the pull request gets your words by itself, once. The pull request says whether they arrived. Without T3 Code nothing changes: `twoup reply` still has the answer.
 - `twoup guide` prints the instructions to paste into `AGENTS.md` or `CLAUDE.md`.
 - `twoup setup` connects a project in one step: it shows the instructions for your agent, asks, and writes them in `AGENTS.md` or `CLAUDE.md`. Running it again updates only that part, and `--undo` takes it out.

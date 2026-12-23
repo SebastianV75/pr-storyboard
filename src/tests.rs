@@ -895,6 +895,40 @@ fn an_option_without_its_value_does_not_take_the_next_one() {
 }
 
 #[test]
+fn a_short_name_in_other_capitals_is_the_story_its_folder_has() {
+    let dir = Dir::new("short-case");
+    let send = |repo: &str| cli::add(&strings(&["--repo", repo, "--pr", "7", "--title", "T", "--metric", "Load,2,1,ms"]), &dir.0).unwrap();
+    send("shop");
+    send("other/shop");
+    // As a disk that ignores capitals opens it.
+    std::fs::rename(inbox::folder(&dir.0, "shop", 7), inbox::folder(&dir.0, "SHOP", 7)).unwrap();
+    assert_eq!(inbox::whole(&dir.0, "SHOP", 7), Ok("shop".into()));
+    let (code, said) = cli::reply(&strings(&["--repo", "SHOP", "--pr", "7", "--json"]), &dir.0).unwrap();
+    assert!(code == 2 && said.contains(r#""repo":"shop""#), "{said}");
+}
+
+#[test]
+fn a_folder_in_other_capitals_keeps_its_story_and_its_answer() {
+    // An inbox copied from a disk that ignores capitals to one that doesn't.
+    for (repo, other, asked) in [("acme/shop", "ACME/Shop", "acme/shop"), ("acme/shop", "ACME/Shop", "ACME/Shop"), ("SHOP", "shop", "SHOP")] {
+        let dir = Dir::new("moved");
+        let args = |asked: &str| strings(&["--repo", asked, "--pr", "7", "--title", "T", "--metric", "Load,2,1,ms"]);
+        let away = || std::fs::rename(inbox::folder(&dir.0, repo, 7), inbox::folder(&dir.0, other, 7)).unwrap();
+        cli::add(&args(repo), &dir.0).unwrap();
+        let d = Decision { revision: 1, verdict: Verdict::Approved, requests: vec![], head: None, repo: None, merged: false };
+        inbox::answer(&inbox::folder(&dir.0, repo, 7), Some(&d)).unwrap();
+        away();
+        assert_eq!(cli::reply(&strings(&["--repo", asked, "--pr", "7"]), &dir.0), Ok((0, "approved".into())), "{asked}");
+        away();
+        let said = cli::add(&args(asked), &dir.0).unwrap();
+        assert!(said.contains("revision 2."), "{said}");
+        let all = inbox::load_all(&dir.0);
+        assert_eq!((all.len(), all[0].repo.as_str(), all[0].revision), (1, repo, 2), "{asked}");
+        assert!(inbox::folder(&dir.0, repo, 7).join("story.json").is_file());
+    }
+}
+
+#[test]
 fn a_capture_taller_than_the_decoder_takes_by_default_opens() {
     let dir = Dir::new("tall");
     let png = dir.0.join("tall.png");
