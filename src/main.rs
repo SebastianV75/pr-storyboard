@@ -14,6 +14,7 @@ mod link;
 mod notify;
 mod outbox;
 mod service;
+mod setup;
 mod shoot;
 mod theme;
 mod ui;
