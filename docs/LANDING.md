@@ -194,7 +194,7 @@ Names describe the job. "Starts from" is what `feat/landing-foundation` (PR #22)
 
 | Component | Needed by | Starts from | Contract |
 | --- | --- | --- | --- |
-| Line controller | 1 to 5 | `line/line.astro`, `twoup/seam.tsx` | Finds the sections with a rest, owns `x`, sets `--split`, draws the shared line and handle. Owns the page's only scroll listener and frame loop. Built first |
+| Line controller | 1 to 5 | `line/line.astro`, `lib/line.ts` (in `src/`), `twoup/seam.tsx` | Finds the sections with a rest, owns `x`, sets `--split`, draws the shared line and handle. Owns the page's only scroll listener and frame loop. Built first |
 | Stage | 1 to 5 | `line/stage.tsx` | Two layers of the same size, `before` and `after`, two labels, a fixed height. Has its own line when there is no shared one |
 | Paired heading | 1 to 5 | `twoup/headline.astro` | Two texts and a level. Its columns follow the section's rest. Comes out of the line on arrival, except in the hero |
 | Capture | 1, 2, 3 | `demo/capture.tsx`, `demo/changed-part.tsx` | Sample (`invoices`, `file`, `charts`, `picker`), revision and width. Draws a narrow version under 600px |
