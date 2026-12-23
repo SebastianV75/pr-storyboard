@@ -1,0 +1,21 @@
+---
+// A section the line stops at. It holds a PairedHeading, some copy if it needs it, and one Stage.
+interface Props {
+  /** Where the line stops, in percent of the width. */
+  rest: number;
+  /** The same up to 900 px wide, where the stage has its own line. */
+  narrow?: number;
+  id?: string;
+  class?: string;
+}
+const { rest, narrow = rest, id, class: className } = Astro.props;
+---
+
+<section
+  id={id}
+  data-rest={rest}
+  style={`--rest: ${rest}%; --rest-narrow: ${narrow}%`}
+  class:list={["[--split:var(--rest-narrow)] wide:[--split:var(--rest)]", className]}
+>
+  <slot />
+</section>

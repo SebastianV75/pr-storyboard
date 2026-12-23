@@ -1,0 +1,23 @@
+---
+// The line of the page and everything that moves it. Once per page, right before the first section with
+// a rest: styles/motion.css opens that one.
+import { Seam } from "@/components/twoup/seam";
+---
+
+<script>
+  import { startArrivals } from "@/lib/arrive";
+  import { startLine } from "@/lib/line";
+
+  startLine(document.querySelector<HTMLElement>("[data-line-root]")!);
+  startArrivals();
+</script>
+<div data-line-root class="group pointer-events-none fixed inset-0 z-over hidden overflow-clip shared:block">
+  <input data-line-slider type="range" min="0" max="100" value="50" aria-label="Divider between before and after" class="peer sr-only" />
+  {/* As wide as the window, so moving it is a transform. */}
+  <div data-line-move class="absolute inset-0 translate-x-(--split) peer-focus-visible:[&_span]:ring-3">
+    <Seam
+      handle
+      className="inset-y-0 left-0 forced-color-adjust-none [&>span]:pointer-events-auto [&>span]:top-0 [&>span]:translate-y-[calc(var(--middle)-50%)] [&>span]:cursor-ew-resize [&>span]:touch-pan-y [&>span]:transition-[opacity,scale] [&>span]:duration-press [&>span]:ease-out [&>span]:hover:scale-106 group-data-held:[&>span]:scale-94 group-data-idle:[&>span]:pointer-events-none group-data-idle:[&>span]:opacity-0"
+    />
+  </div>
+</div>

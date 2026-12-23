@@ -258,6 +258,18 @@ pub fn thumb_width(c: Capture) -> f32 {
     THUMB[0] / part.clamp(0.35, 0.8)
 }
 
+/// Which corner of the drawn capture a row's picture starts from. The first thing pointed at goes
+/// where before meets after, even when it sits against the edge of the page: half of it is before
+/// and half is after. With no before it goes in the middle of the only side there is.
+pub fn thumb_from(c: Capture) -> [f32; 2] {
+    let [w, h] = THUMB;
+    let (cw, ch) = capture::size(c);
+    let k = thumb_width(c) / cw;
+    let [mx, my] = capture::marks(c).first().map_or([cw / 2.0, 0.0], |m| [m.rect[0] + m.rect[2] / 2.0, m.rect[1] + m.rect[3] / 2.0]);
+    let x = if capture::has_before(c) { mx * k - w / 2.0 } else { (mx * k - w * 0.75).clamp(-w / 2.0, (cw * k - w).max(-w / 2.0)) };
+    [x, (my * k - h / 2.0).clamp(0.0, (ch * k - h).max(0.0))]
+}
+
 /// A pull request at a glance, before on the left and after on the right: the part of its captures
 /// that changed, its first measurement, or how much code it takes away and adds.
 pub fn thumb(s: &App, t: &Theme, i: usize) -> El {
@@ -273,12 +285,8 @@ pub fn thumb(s: &App, t: &Theme, i: usize) -> El {
     let alone = matches!(capture, Some(Capture::Shots(c)) if c.published && c.before.is_none());
     let frame = el().key(format!("thumb-{}", p.key())).size(w, h).clip_rounded(5.0).fill(t.raised).a11y_hidden();
     let frame = if let Some(c) = capture {
-        let (cw, ch) = capture::size(c);
-        let k = thumb_width(c) / cw;
-        // The first thing pointed at goes in the middle, where before meets after.
-        let at = capture::marks(c).first().map_or([cw / 2.0, 0.0], |m| [m.rect[0] + m.rect[2] / 2.0, m.rect[1] + m.rect[3] / 2.0]);
-        let x = (at[0] * k - w / 2.0).clamp(0.0, (cw * k - w).max(0.0));
-        let y = (at[1] * k - h / 2.0).clamp(0.0, (ch * k - h).max(0.0));
+        let k = thumb_width(c) / capture::size(c).0;
+        let [x, y] = thumb_from(c);
         let shots = s.thumbs(c);
         let drawn = |after: bool| match c {
             // One that is on its way, or can't be opened, leaves its side empty.

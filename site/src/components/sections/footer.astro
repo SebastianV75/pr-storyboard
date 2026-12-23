@@ -1,0 +1,22 @@
+---
+import { repo } from "@/config";
+
+const links = [
+  { name: "Documentation", href: `${repo}#readme` },
+  { name: "Issues", href: `${repo}/issues` },
+  { name: "Security", href: `${repo}/blob/main/SECURITY.md` },
+];
+---
+
+<div class="mx-auto max-w-site px-page">
+  <footer class="flex flex-wrap items-center gap-x-6 py-6 type-note text-soft">
+    <p class="mr-auto py-2">Twoup is open source under the MIT license.</p>
+    <ul class="flex flex-wrap gap-x-6">
+      {links.map(({ name, href }) => (
+        <li>
+          <a href={href} class="link-line flex h-11 min-w-11 items-center after:bottom-2.5 hover:text-foreground active:text-foreground">{name}</a>
+        </li>
+      ))}
+    </ul>
+  </footer>
+</div>

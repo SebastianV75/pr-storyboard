@@ -15,6 +15,8 @@ mod published;
 mod shoot;
 mod theme;
 mod ui;
+mod update;
+mod update_view;
 mod view;
 
 use artifacts::{Gallery, Told, Want};
@@ -34,6 +36,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, UNIX_EPOCH};
+use update::Stuck;
+use update_view::Phase;
 
 /// How much larger than fitted a capture can be seen.
 const ZOOMS: [f32; 7] = [1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0];
@@ -85,6 +89,8 @@ pub struct Github {
     pub trouble: Option<Trouble>,
     /// The person asked to read it again, and there is no answer yet.
     pub trying: bool,
+    /// The same, for a PR that could not be read: the list answers first.
+    trying_pull: Option<usize>,
     /// The person asked for the samples, having nothing of their own.
     pub examples: bool,
     /// What only an open PR needs, for each one opened. The code is in `App::diffs`.
@@ -123,6 +129,10 @@ pub struct Undo {
 
 /// The repository, the commit and the branch it goes into, and the revision of its evidence.
 type Version = (Option<[String; 3]>, u32);
+
+/// A request left unfinished when the app restarted to update: each finding by its title, whether it
+/// was ticked, and what was written.
+type Left = (Vec<(String, bool)>, String);
 
 pub struct App {
     /// The samples, then what agents sent and what is on GitHub, in the order it came. A PR keeps
@@ -213,6 +223,7 @@ pub struct App {
     warned: Vec<github::Warning>,
     /// Decisions on their way to GitHub.
     pub outbox: Outbox,
+    pub updates: update_view::Updates,
     /// No decision is taken before this moment: it would be the end of a double press, or about
     /// something that changed under the finger.
     pub calm: f64,
@@ -235,6 +246,8 @@ pub struct App {
     prefs: Option<PathBuf>,
     /// The repositories are at the left of the list.
     pub sidebar: bool,
+    /// A long description or request is open in full.
+    pub whole: bool,
     /// Whether the last frame drew the sidebar, so a toggle always changes what is on screen.
     pub sidebar_shown: Cell<bool>,
     /// The window has room for the sidebar. Without it, the sidebar opens over the list.
@@ -304,6 +317,7 @@ impl App {
             doubts: Vec::new(),
             warned: Vec::new(),
             outbox: Outbox::default(),
+            updates: update_view::Updates::default(),
             calm: 0.0,
             undo_calm: 0.0,
             asking: Version::default(),
@@ -315,6 +329,7 @@ impl App {
             dark: None,
             prefs: None,
             sidebar: false,
+            whole: false,
             sidebar_shown: Cell::new(false),
             wide: Cell::new(true),
             list_top: Cell::new(true),
@@ -591,6 +606,10 @@ impl App {
                 self.add(pr, status, asked);
             }
         }
+        if self.github.examples && self.stories.iter().any(|s| s.revision > 0) {
+            // As when a pull request comes from GitHub: there is something real to look at.
+            self.examples(false);
+        }
         if changed {
             self.check_orders();
             self.age_due = 0;
@@ -818,7 +837,7 @@ impl App {
             if self.shut && kinds(self.pr()) != had {
                 // It stays closed, and still points at something there is.
                 self.tab = self.pr().evidence.iter().position(|e| Some(e.name()) == named).unwrap_or_else(|| self.start());
-            } else if kinds(self.pr()) != had && self.pr().evidence.get(self.tab).map(Evidence::name) != open {
+            } else if kinds(self.pr()) != had && (open.is_none() || self.pr().evidence.get(self.tab).map(Evidence::name) != open) {
                 self.show_again(open);
             }
             if was.1.is_some() && g.is_some() && g.map(|g| &g.head_sha) != was.1 {
@@ -866,7 +885,8 @@ impl App {
     pub fn tabs(&self) -> Vec<usize> {
         let (p, d) = (self.pr(), self.github.details.get(&self.sel));
         let any = |e: &Evidence| match e {
-            Evidence::Checks => !p.checks.is_empty() || d.is_some_and(|d| !d.checks.is_empty()),
+            // They fail, so there are some, even if their names aren't here.
+            Evidence::Checks => p.github.is_some_and(|g| g.ci == Ci::Fail) || !p.checks.is_empty() || d.is_some_and(|d| !d.checks.is_empty()),
             Evidence::Comments => d.is_some_and(|d| !d.notes.is_empty()),
             _ => true,
         };
@@ -904,17 +924,35 @@ impl App {
 
     /// Reads GitHub now, because the person asked.
     pub fn try_again(&mut self) {
+        if self.trying() {
+            return;
+        }
+        if let Some(limited @ Trouble::Limited(_)) = &self.github.trouble {
+            // Nothing is read until then, so there would be no answer.
+            self.news = Some(limited.say());
+            return;
+        }
         let Some(line) = &self.github.line else { return };
         self.github.trying = line.look.send(Look::Again).is_ok();
         if let Some(line) = &self.github.published {
             let _ = line.want.send(Want::Again);
         }
+        self.github.trying_pull = self.github.details.get(&self.sel).is_some_and(|d| d.trouble.is_some()).then_some(self.sel);
         self.github.version += 1;
+    }
+
+    /// The person asked to read GitHub again, and what they are looking at has no answer yet.
+    pub fn trying(&self) -> bool {
+        self.github.trying || self.github.trying_pull == Some(self.sel)
     }
 
     /// The samples, for someone who has nothing of their own to look at yet.
     pub fn examples(&mut self, on: bool) {
         self.github.examples = on;
+        if on {
+            // They are from repositories of their own.
+            self.repo = None;
+        }
         self.show_samples(on);
         self.settle_selection();
     }
@@ -937,7 +975,7 @@ impl App {
             News::Trouble(t) => {
                 self.github.connecting = false;
                 // The same words as before would look as if nothing had been tried.
-                if std::mem::take(&mut self.github.trying) {
+                if std::mem::take(&mut self.github.trying) | self.github.trying_pull.take().is_some() {
                     self.news = Some(format!("Tried again. {}", t.say()));
                 }
                 self.github.trouble = Some(t);
@@ -953,7 +991,11 @@ impl App {
             News::Pull { pull, detail, trouble } => {
                 let Some(at) = (0..self.prs.len()).find(|&at| self.on_github(at).is_some_and(|g| g.same(&pull))) else { return false };
                 let d = self.github.details.entry(at).or_default();
-                let same = d.trouble == trouble && detail.is_none();
+                let asked = self.github.trying_pull.take_if(|p| *p == at).is_some();
+                if let Some(t) = trouble.as_ref().filter(|_| asked && at == self.sel) {
+                    self.news = Some(format!("Tried again. {}", t.say()));
+                }
+                let same = !asked && d.trouble == trouble && detail.is_none();
                 d.trouble = trouble;
                 if let Some(new) = detail {
                     (d.checks, d.checked, d.notes) = (new.checks, new.checked, new.notes);
@@ -1014,7 +1056,7 @@ impl App {
         self.github.connecting = false;
         self.github.trouble = None;
         if std::mem::take(&mut self.github.trying) && now.pulls.is_empty() {
-            self.news = Some("Still nothing for you on GitHub".into());
+            self.news = Some(now.refused.as_ref().map_or("Still nothing for you on GitHub".into(), |r| format!("Tried again. GitHub left some out: {r}")));
         }
         let read = (self.sel, self.listed());
         self.github.examples &= now.pulls.is_empty();
@@ -1056,6 +1098,10 @@ impl App {
         self.github.inbox = Some(now);
         self.age_due = 0;
         self.settle_selection();
+        if self.github.trying_pull.is_some_and(|at| self.on_github(at).is_none()) {
+            // It is gone, so nothing about it will come.
+            self.github.trying_pull = None;
+        }
         self.want();
         if read.1 && read.0 != self.sel && !first && read.0 >= PRS.len() {
             self.news = Some(format!("#{} left your GitHub list", self.prs[read.0].id));
@@ -1096,6 +1142,7 @@ impl App {
         self.put_away();
         self.sel = i;
         (self.tab, self.picture) = (0, 0);
+        self.whole = false;
         self.arrived.remove(&i);
         (self.problem, self.news) = (None, None);
         self.load_shots();
@@ -1113,6 +1160,47 @@ impl App {
         if std::mem::take(&mut self.composing) {
             self.drafts.insert(self.sel, (std::mem::take(&mut self.include), self.note.text.to_string()));
         }
+    }
+
+    /// Writes down the requests left unfinished, for the version that opens next.
+    fn keep_drafts(&self) -> std::io::Result<()> {
+        let mine: Vec<_> = self.drafts.iter().filter(|(at, _)| self.status[**at] != Status::Agent).collect();
+        if mine.is_empty() {
+            return Ok(());
+        }
+        let _lock = inbox::lock(&self.root, "drafts.lock")?;
+        let mut all = self.drafts_there();
+        for (at, (include, note)) in mine {
+            let p = &self.prs[*at];
+            // Opened and closed here without a word: what another window wrote is worth more.
+            if note.trim().is_empty() && all.contains_key(&p.key()) {
+                continue;
+            }
+            let ticked = p.findings.iter().map(|f| f.title.to_string()).zip(include.iter().copied()).collect();
+            all.insert(p.key(), (ticked, note.clone()));
+        }
+        inbox::keep(&self.root, "drafts.json", &all)
+    }
+
+    fn drafts_there(&self) -> HashMap<String, Left> {
+        inbox::read(&self.root.join("drafts.json")).unwrap_or_default()
+    }
+
+    /// The one for the open PR, which from here on is in the composer. It is looked up when it is
+    /// needed: another window may have opened it, or written a newer one.
+    fn take_draft(&self) -> Option<(Vec<bool>, String)> {
+        let (at, key) = (self.root.join("drafts.json"), self.pr().key());
+        if !at.exists() {
+            return None;
+        }
+        let _lock = inbox::lock(&self.root, "drafts.lock").ok()?;
+        let mut all = self.drafts_there();
+        let (ticked, note) = all.remove(&key)?;
+        // If it can't be changed, it only offers the same words again another day.
+        let _ = if all.is_empty() { std::fs::remove_file(at) } else { inbox::keep(&self.root, "drafts.json", &all) };
+        // By name: there may be others since. A new one starts ticked, as always.
+        let include = self.pr().findings.iter().map(|f| ticked.iter().find(|(t, _)| t == f.title).is_none_or(|(_, on)| *on)).collect();
+        Some((include, note))
     }
 
     fn load_shots(&mut self) {
@@ -1136,13 +1224,21 @@ impl App {
     /// background, and only the last ones on screen are kept.
     pub fn thumbs(&self, c: Capture) -> [Option<Image>; 2] {
         const KEPT: usize = 32;
+        /// 1.6 MB each. Only a page many times as tall as it is wide gets there, and it is read
+        /// smaller instead.
+        const PIXELS: f32 = 400_000.0;
         let scale = self.scale.get();
         let Capture::Shots(s) = c else { return [None, None] };
         if scale == 0.0 {
             return [None, None];
         }
         let w = evidence::thumb_width(c);
-        let load = |(path, [iw, ih]): &(PathBuf, [u32; 2])| self.images.file_resized(path, [w, w * *ih as f32 / (*iw).max(1) as f32], scale.clamp(1.0, 4.0), SurfaceFit::Fit);
+        let scale = scale.clamp(1.0, 4.0);
+        let load = |(path, [iw, ih]): &(PathBuf, [u32; 2])| {
+            let h = w * *ih as f32 / (*iw).max(1) as f32;
+            let less = (PIXELS / (w * h * scale * scale)).sqrt().min(1.0);
+            self.images.file_resized(path, [w * less, h * less], scale, SurfaceFit::Fit)
+        };
         let both = [s.before.as_ref().map(load), Some(load(&s.after))];
         let mut kept = self.thumbs.borrow_mut();
         kept.retain(|k| k[1].as_ref().map(Image::id) != both[1].as_ref().map(Image::id));
@@ -1456,7 +1552,7 @@ impl App {
             self.composing = true;
             self.confirming = false;
             self.asking = self.version();
-            let (include, note) = self.drafts.remove(&self.sel).unwrap_or_default();
+            let (include, note) = self.drafts.remove(&self.sel).or_else(|| self.take_draft()).unwrap_or_default();
             let known = self.on_github(self.sel).map(|g| flow::fix(g, &self.failed(self.sel)));
             let note = if note.trim().is_empty() { known.unwrap_or_default() } else { note };
             let n = self.pr().findings.len();
@@ -1636,12 +1732,25 @@ fn diff_of(p: &Pr) -> DiffState {
 }
 
 fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    // It covers what the shortcuts are about.
+    if s.updates.open {
+        // Except a decision that is about to leave: there are only seconds to take it back.
+        let z = matches!(&ev.key, Key::Text(k) if k.eq_ignore_ascii_case("z"));
+        let plain = !(ev.is_command_chord() || ev.mods.alt || ev.mods.logo || tx.key_repeat());
+        if z && plain && !s.composing && s.outbox.last_waiting().is_some() {
+            s.updates.open = false;
+            tx.motion(motion::SNAPPY);
+            view::undo(s, tx);
+            return true;
+        }
+        return false;
+    }
     if ev.key == Key::Escape {
         let notice = s.notice && s.undo.is_some();
         let had = s.composing || s.confirming || notice || s.problem.is_some();
-        let had = had || s.news.is_some();
+        let had = had || s.news.is_some() || s.updates.said.is_some();
         view::leave_toast(s, tx);
-        (s.problem, s.news) = (None, None);
+        (s.problem, s.news, s.updates.said) = (None, None, None);
         if s.composing || s.confirming {
             view::cancel(s, tx);
         } else {
@@ -1706,6 +1815,7 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             "h" => view::postpone(s, tx),
             "w" => view::toggle_waiting(s, tx),
             "z" => view::undo(s, tx),
+            "u" => update_view::show(s, tx),
             "[" => view::toggle_sidebar(s, tx),
             "n" => {
                 let n = s.pr().findings.len();
@@ -1734,6 +1844,7 @@ fn setup(s: &mut App, wake: Waker) {
     s.prefs = Some(s.root.clone());
     s.dark = inbox::theme(&s.root).or(s.dark);
     s.known = inbox::seen(&s.root);
+    update_view::setup(s, wake.clone());
     if !github::off() {
         // Until it is known whether there is anything real to show, no samples to take away again.
         s.github.connecting = github::find().is_some();
@@ -1775,7 +1886,8 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     // Last, so a story that just came in is counted.
     let aged = refresh_ages(s, tx);
     let looked = notice_look(s, clock, tx);
-    late || arrived || sent || closed || aged || looked
+    let updated = update_view::poll(s, tx);
+    late || arrived || sent || closed || aged || looked || updated
 }
 
 /// Counts down what waits to be sent, and takes in how the rest went.
@@ -2037,6 +2149,19 @@ fn main() {
                 s.open(6);
                 s.point(1);
             }),
+            ("update-checking", |s| update_view::picture(s, Phase::Checking)),
+            ("update-current", |s| update_view::picture(s, Phase::Current)),
+            ("update-none", |s| update_view::picture(s, Phase::NoReleases)),
+            ("update-found", |s| update_view::picture(s, Phase::Found(None))),
+            ("update-notice", |s| {
+                update_view::picture(s, Phase::Found(None));
+                s.updates.open = false;
+            }),
+            ("update-stuck", |s| update_view::picture(s, Phase::Found(Some(Stuck::Folder("/usr/local/bin".into()))))),
+            ("update-downloading", |s| update_view::picture(s, Phase::Getting(update::Step::Download(0.45)))),
+            ("update-ready", |s| update_view::picture(s, Phase::Ready)),
+            ("update-offline", |s| update_view::picture(s, Phase::Failed { installing: false, why: update::Trouble::Offline })),
+            ("update-failed", |s| update_view::picture(s, Phase::Failed { installing: true, why: update::Trouble::Damaged })),
             ("compose", |s| {
                 s.composing = true;
                 s.include = vec![true, false];

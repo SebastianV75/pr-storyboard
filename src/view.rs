@@ -261,8 +261,8 @@ fn decide_again(s: &mut App, tx: &mut Tx) {
 /// Closes the notice that is up. Undo stays on `z`.
 fn dismiss(s: &mut App, tx: &mut Tx) {
     leave_toast(s, tx);
-    if s.problem.take().is_none() && s.news.take().is_none() {
-        s.notice = false;
+    if s.problem.take().is_none() && s.news.take().is_none() && !std::mem::take(&mut s.notice) {
+        s.updates.said = None;
     }
 }
 
@@ -388,7 +388,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
                 .child(sidebar(s, &t)),
         );
     }
-    body
+    body.children(crate::update_view::panel(s, &t))
 }
 
 /// Lists and tabs jump to the one whose name starts with what is typed. Here letters are the app's
@@ -486,6 +486,7 @@ fn list(s: &App, t: &Theme, w: f32) -> El {
         .gap(2.0)
         .child(text(title).role("heading").level(2).font(MEDIUM).color(t.text).single_line().pr(8.0))
         .child(row().grow(1.0).min_w(0.0).children(s.repo.map(|r| repo_chip(t, r, short_name(s, r)))))
+        .child(crate::update_view::button_for(t))
         .child(
             icon_button(t, "theme", if t.dark { "Switch to light theme" } else { "Switch to dark theme" }, "M8 2.500a5.500 5.500 0 1 0 0 11zM8 2.500a5.500 5.500 0 0 1 0 11")
                 .on_press({
@@ -572,6 +573,7 @@ fn list(s: &App, t: &Theme, w: f32) -> El {
             let said = text(said).key("github-note").role("status").live_region(LiveRegion::Polite).font(if stuck { BODY } else { SMALL }).color(if stuck { t.text } else { t.text_2 }).wrap().w_full();
             col().w_full().gap(10.0).px(18.0).pt(10.0).pb(if stuck { 14.0 } else { 10.0 }).border_sides([1.0, 0.0, 0.0, 0.0], t.line).child(said).children(ways_out(s, t))
         }))
+        .children(crate::update_view::notice(s, t))
 }
 
 /// What can be done about GitHub not answering. It says why right over this.
@@ -591,12 +593,12 @@ fn ways_out(s: &App, t: &Theme) -> Option<El> {
 
 /// Reads GitHub now instead of when its turn comes.
 fn again(s: &App, t: &Theme, key: &str, label: &str) -> El {
-    button(t, key, if s.github.trying { "Trying" } else { label }, None, false).on_press(|s: &mut App, _: &mut Tx| s.try_again())
+    button(t, key, if s.trying() { "Trying" } else { label }, None, false).on_press(|s: &mut App, _: &mut Tx| s.try_again())
 }
 
 fn see_examples(s: &mut App, on: bool, tx: &mut Tx) {
     s.examples(on);
-    hand_focus(tx, open_row(s));
+    hand_focus(tx, if s.listed() { open_row(s) } else { "examples".into() });
 }
 
 /// What is nobody's turn here yet: folded, but never out of sight.
@@ -763,9 +765,11 @@ fn empty(s: &App, t: &Theme) -> El {
             .grow(1.0)
             .h_full()
             .center()
+            .min_w(0.0)
+            .px(24.0)
             .gap(6.0)
             .child(text(title.to_owned()).role("heading").level(1).font(TITLE).color(t.text))
-            .child(text(said).font(BODY).color(t.text_2))
+            .child(text(said).key("empty-said").font(BODY).color(t.text_2).wrap().align(Align::Center).max_w(520.0))
             .child(el().h(10.0))
     };
     if s.github.connecting {
@@ -804,7 +808,7 @@ fn empty(s: &App, t: &Theme) -> El {
         .children(new.then(guide))
         // With trouble it is under the list, next to why.
         .children(s.github.trouble.is_none().then(|| again(s, t, "check-now", "Check now")));
-    page("Nothing to decide", said).px(24.0).child(ways)
+    page("Nothing to decide", said).child(ways)
 }
 
 /// The state of the open PR in one sentence, and what changed since the last look.
@@ -934,13 +938,13 @@ fn detail(s: &App, t: &Theme, k: &Kit, w: f32, inner: f32) -> El {
     let mut request = col().key("asked").gap(12.0);
     if let Some(g) = described {
         request = request.child(
-            col().w_full().gap(4.0).child(text("Description").role("heading").level(2).font(SMALL).color(t.text_3)).child(text(g.body.as_str()).font(BODY).color(t.text_2).wrap().max_w(760.0)),
+            col().w_full().gap(4.0).child(text("Description").role("heading").level(2).font(SMALL).color(t.text_3)).child(long(s, t, "description", lines(&g.body, inner), |lines| text(g.body.as_str()).font(BODY).color(t.text_2).wrap().max_lines(lines))),
         );
     }
     if asked {
-        request = request.child(memo("detail-ask", (t.dark, p.uid(), st as u8, &s.asked[s.sel], two_up), || col().w_full().children(head("Asked").filter(|_| described.is_none())).child(ask(s, t))));
+        request = request.child(memo("detail-ask", (t.dark, p.uid(), st as u8, &s.asked[s.sel], two_up, (s.whole, inner.to_bits())), || col().w_full().children(head("Asked").filter(|_| described.is_none())).child(ask(s, t, if two_up { inner / 2.0 } else { inner }))));
     }
-    let found = (!p.findings.is_empty()).then(|| memo("detail-findings", (t.dark, p.uid(), s.focus, two_up), || col().w_full().children(head("Got").map(|h| h.pl(10.0))).child(findings(s, t))));
+    let found = (!p.findings.is_empty()).then(|| memo("detail-findings", (t.dark, p.uid(), s.focus, two_up), || col().w_full().children(head("Got").map(|h| h.pl(10.0))).child(findings(s, t, two_up))));
     if two_up {
         page = page.child(row().w_full().mt(16.0).gap(24.0).child(request.grow(1.0).flex_basis(0.0).min_w(0.0)).child(col().key("got").grow(1.0).flex_basis(0.0).min_w(0.0).children(found)));
     } else {
@@ -973,8 +977,8 @@ fn detail(s: &App, t: &Theme, k: &Kit, w: f32, inner: f32) -> El {
 }
 
 fn toast(s: &App, t: &Theme, room: f32) -> Option<El> {
-    let said = s.problem.as_ref().or(s.news.as_ref()).or(s.undo.as_ref().filter(|_| s.notice).map(|u| &u.said))?;
-    let undo = (s.problem.is_none() && s.news.is_none()).then(|| button(t, "undo", "Undo", Some("Z"), false).on_press(undo));
+    let said = s.problem.as_ref().or(s.news.as_ref()).or(s.undo.as_ref().filter(|_| s.notice).map(|u| &u.said)).or(s.updates.said.as_ref())?;
+    let undo = (s.problem.is_none() && s.news.is_none() && s.notice && s.undo.is_some()).then(|| button(t, "undo", "Undo", Some("Z"), false).on_press(undo));
     Some(
         row().key("toast").role("status").live_region(LiveRegion::Polite).on_hover_change(|s: &mut App, over, _| s.held = over).transition(Transition::offset(0.0, 12.0).combined(Transition::opacity())).transition_motion(motion::SETTLE, motion::SNAP_EXIT).child(
             row()
@@ -1064,9 +1068,9 @@ fn meta(s: &App, t: &Theme) -> El {
     let p = s.pr();
     let d = s.diffs[s.sel].files();
     let small = |x: String| text(x).font(SMALL).color(t.text_2).single_line();
-    let mut e = row().flex_wrap().gap(16.0).items_center().child(small(format!("{}, {}", p.agent, ago(&p.age()))));
+    let mut e = row().flex_wrap().gap(16.0).max_w_full().min_w(0.0).items_center().child(small(format!("{}, {}", p.agent, ago(&p.age()))));
     if let Some(g) = p.github.filter(|g| !g.base.is_empty()) {
-        e = e.child(small(format!("into {}", g.base)));
+        e = e.child(text(format!("into {}", g.base)).font(SMALL).color(t.text_2).truncate().help_when_truncated(g.base.as_str()).max_w(260.0));
     }
     if let Some(r) = s.story(s.sel).map(|p| p.revision).filter(|r| *r > 1) {
         e = e.child(small(format!("Revision {r}")));
@@ -1078,8 +1082,24 @@ fn meta(s: &App, t: &Theme) -> El {
     e
 }
 
+/// About how many lines some words take: each line they came with, and the ones it folds into.
+fn lines(words: &str, w: f32) -> usize {
+    let wide = |c: char| matches!(c, '\u{1100}'..='\u{115f}' | '\u{2e80}'..='\u{ffdc}' | '\u{1f300}'..);
+    let one = |l: &str| l.chars().map(|c| if wide(c) { 13.2 } else { 6.6 }).sum::<f32>() / w.min(760.0);
+    words.lines().map(|l| (one(l).ceil() as usize).max(1)).sum()
+}
+
+/// Words somebody else wrote, held to a few lines so they never push the evidence out of sight.
+fn long(s: &App, t: &Theme, key: &str, lines: usize, words: impl FnOnce(usize) -> El) -> El {
+    const LINES: usize = 4;
+    let more = lines > LINES;
+    let label = if s.whole { "Show less" } else { "Show all" };
+    let e = col().w_full().max_w(760.0).gap(6.0).items_start().child(words(if more && !s.whole { LINES } else { usize::MAX }));
+    e.children(more.then(|| button(t, &format!("{key}-more"), label, None, false).expanded(s.whole).on_press(|s: &mut App, _: &mut Tx| s.whole = !s.whole)))
+}
+
 /// The request in the person's words, with the part that was missed marked.
-fn ask(s: &App, t: &Theme) -> El {
+fn ask(s: &App, t: &Theme, w: f32) -> El {
     let p = s.pr();
     let (mut full, mut spans) = (String::new(), Vec::new());
     for (part, met) in p.prompt {
@@ -1091,7 +1111,7 @@ fn ask(s: &App, t: &Theme) -> El {
     }
     let mut e = col().w_full().gap(8.0);
     if !full.is_empty() {
-        e = e.child(rich(full, spans).font(LEAD).color(t.text_2).max_w(760.0));
+        e = e.child(long(s, t, "request", lines(&full, w), |lines| rich(full, spans).font(LEAD).color(t.text_2).max_lines(lines)));
     }
     if s.status[s.sel] == Status::Agent {
         for a in &s.asked[s.sel] {
@@ -1108,7 +1128,7 @@ fn ask(s: &App, t: &Theme) -> El {
     e
 }
 
-fn findings(s: &App, t: &Theme) -> El {
+fn findings(s: &App, t: &Theme, half: bool) -> El {
     // One highlight that moves to the finding pointed at, in step with its mark on the evidence.
     let total = s.pr().findings.len();
     let mut e = letters_are_shortcuts(col()).role("listbox").label("Findings").w_full().gap(FINDING_STEP - FINDING).focus_group().focus_group_axis(FocusGroupAxis::Vertical).on_focus_group_move(|s: &mut App, to: FocusGroupMove, tx: &mut Tx| point(s, to.index, tx)).child(
@@ -1139,8 +1159,9 @@ fn findings(s: &App, t: &Theme) -> El {
             .hover_fill(if on { t.red.alpha(0.0) } else { t.hover })
             .on_press(move |s: &mut App, tx: &mut Tx| point(s, i, tx))
             .child(evidence::pin(t, i, on))
-            .child(text(f.title).font(MEDIUM).color(t.text).truncate().grow(1.0))
-            .child(text(f.place).font(MONO).color(if on { t.text_2 } else { t.text_3 }).truncate().max_w(220.0).a11y_hidden());
+            .child(text(f.title).font(MEDIUM).color(t.text).truncate().help_when_truncated(f.title).min_w(0.0).grow(1.0))
+            // Where it is gives way before what it is.
+            .child(text(f.place).font(MONO).color(if on { t.text_2 } else { t.text_3 }).truncate().max_w(if half { 140.0 } else { 220.0 }).a11y_hidden());
         e = e.child(r);
     }
     e
