@@ -32,6 +32,13 @@ impl Box5 {
         cli::add(&args.map(String::from), self.root()).unwrap();
     }
 
+    /// A new revision that got there without the request being read, as when both happen at once.
+    fn revise(&self) {
+        let mut s = Story::load(self.root(), "Ana/shop", 5).unwrap();
+        s.revision += 1;
+        s.save(self.root()).unwrap();
+    }
+
     fn root(&self) -> &Path {
         &self.0.0
     }
@@ -125,7 +132,7 @@ fn what_is_undone_approved_or_already_done_wakes_nobody() {
     assert_eq!((b.times(), b.state(&yes)), (0, None));
     // A new revision came before it was sent.
     let d = b.ask("Bigger");
-    b.add();
+    b.revise();
     later(WAIT);
     b.round();
     assert_eq!((b.times(), b.state(&d)), (0, None));
@@ -171,6 +178,8 @@ fn without_one_thread_to_tell_the_answer_stays_and_it_says_why() {
         b.round();
         b.round();
         assert_eq!((b.times(), b.reply().as_str()), (0, "changes\nBigger"), "{name}");
+        // Read, so the next revision can go, and the person still sees that telling it failed.
+        assert!(has(&b.dir(), &d), "{name}");
         match b.state(&d) {
             Some(State::Failed(why)) => why,
             s => panic!("{name}: {s:?}"),
@@ -499,7 +508,7 @@ fn what_happens_while_the_thread_is_looked_for_still_counts() {
         ("read", &|b| _ = b.reply()),
         ("replaced", &|b| _ = b.ask("Smaller")),
         ("undone", &|b| inbox::answer(&b.dir(), None).unwrap()),
-        ("pushed", &|b| b.add()),
+        ("pushed", &|b| b.revise()),
     ];
     for (name, change) in done {
         let b = Box5::new(&format!("while-{name}"));

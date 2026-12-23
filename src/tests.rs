@@ -232,7 +232,10 @@ impl Dir {
     }
 
     fn reply(&self) -> (i32, String) {
-        cli::reply(&strings(&["--repo", "acme/shop", "--pr", "7"]), &self.0).unwrap()
+        // As the command does it, which also notes that the agent has it.
+        let mut out = Vec::new();
+        let code = cli::hand_over(&strings(&["--repo", "acme/shop", "--pr", "7"]), &self.0, &mut out).unwrap();
+        (code, String::from_utf8(out).unwrap().trim_end().to_owned())
     }
 }
 
@@ -906,8 +909,45 @@ fn sending_the_same_twice_asks_once_until_it_is_answered() {
     // After an answer it is a new question: the fix may be somewhere the captures don't show.
     let d = Decision { revision: 1, verdict: Verdict::Changes, requests: vec!["Fix it".into()], head: None, repo: None, merged: false };
     inbox::answer(&inbox::folder(&dir.0, "acme/shop", 7), Some(&d)).unwrap();
+    assert_eq!(dir.reply().0, 0);
     assert!(dir.add(&args).unwrap().contains("revision 2."));
     assert_eq!(dir.reply().0, 2);
+}
+
+#[test]
+fn a_request_nobody_read_is_not_replaced_by_a_new_revision() {
+    let dir = Dir::new("unread");
+    dir.add(&["--metric", "Load,900,300,ms"]).unwrap();
+    let mut rt = start();
+    rt.state.root = dir.0.clone();
+    rt.state.receive(inbox::load_all(&dir.0));
+    settle(&mut rt);
+    click(&mut rt, "pr-acme/shop-7");
+    press(&mut rt, "r");
+    rt.state.note = TextEdit::new("Try 200 ms.");
+    click(&mut rt, "send");
+
+    let refused = dir.add(&["--metric", "Load,900,200,ms"]).unwrap_err();
+    assert!(refused.contains("Try 200 ms.") && refused.contains("twoup reply --repo acme/shop --pr 7"), "{refused}");
+    rt.state.receive(inbox::load_all(&dir.0));
+    assert_eq!((inbox::load_all(&dir.0)[0].revision, rt.state.status.last()), (1, Some(&Status::Agent)));
+    assert_eq!(rt.state.asked.last().unwrap(), &["Try 200 ms."]);
+
+    // Read it, and the next revision goes.
+    assert_eq!(dir.reply().0, 0);
+    assert!(dir.add(&["--metric", "Load,900,200,ms"]).unwrap().contains("revision 2."));
+}
+
+#[test]
+fn a_request_made_before_any_evidence_is_not_replaced_either() {
+    let dir = Dir::new("unread-asked");
+    let d = Decision { revision: 0, verdict: Verdict::Changes, requests: vec!["Fix the checks".into()], head: None, repo: Some("acme/shop".into()), merged: false };
+    inbox::answer(&inbox::folder(&dir.0, "acme/shop", 7), Some(&d)).unwrap();
+    let refused = dir.add(&["--metric", "Load,2,1,ms"]).unwrap_err();
+    assert!(refused.contains("Fix the checks"), "{refused}");
+    assert!(inbox::load_all(&dir.0).is_empty());
+    assert_eq!(dir.reply(), (0, "changes\nFix the checks".into()));
+    assert!(dir.add(&["--metric", "Load,2,1,ms"]).unwrap().contains("revision 1."));
 }
 
 #[test]
