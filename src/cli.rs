@@ -120,9 +120,33 @@ pub fn run(args: &[String]) -> Option<i32> {
         "version" | "--version" | "-V" => Ok((0, format!("twoup {}", env!("CARGO_PKG_VERSION")))),
         // A mistyped command must not open a window and leave an agent waiting on it.
         word if !word.starts_with('-') => Err(format!("unknown command {word}; see twoup help")),
-        _ => return None,
+        _ => match window_takes(args) {
+            Ok(()) => return None,
+            Err(e) => Err(e),
+        },
     };
     Some(done.and_then(|(code, said)| say(&mut io::stdout().lock(), &said).map(|_| code)).unwrap_or_else(failed))
+}
+
+/// Refuses what the window would ignore. Its options are Rune's, and a release build has none.
+fn window_takes(args: &[String]) -> Result<(), String> {
+    use rune::tooling::{FlagValue, flags};
+    let mut rest = args.iter().peekable();
+    while let Some(arg) = rest.next() {
+        match flags().iter().find(|f| f.name == arg || f.short == Some(arg)).map(|f| f.value) {
+            Some(FlagValue::Required(_)) => {
+                rest.next();
+            }
+            Some(FlagValue::Optional(_)) => {
+                rest.next_if(|v| !v.starts_with('-'));
+            }
+            Some(_) => {}
+            // Finder on macOS adds this one when it opens an app.
+            None if arg.starts_with("-psn_") => {}
+            None => return Err(format!("unknown {} {arg}; see twoup help", if arg.starts_with('-') { "option" } else { "command" })),
+        }
+    }
+    Ok(())
 }
 
 fn failed(e: String) -> i32 {
@@ -592,5 +616,17 @@ mod tests {
         }
         // What the framework takes still reaches it.
         assert_eq!(run(&["--list-scenes".into()]), None);
+    }
+
+    #[test]
+    fn a_mistyped_option_never_opens_the_window() {
+        let run = |line: &str| run(&line.split(' ').map(String::from).collect::<Vec<_>>());
+        for line in ["--hlep", "-x", "--hlep add", "--theme dark --bogus", "--size=960x600"] {
+            assert_eq!(run(line), Some(1), "{line}");
+        }
+        // The window's options keep their values, even one that looks like a mistake.
+        for line in ["--scene story-1 --snap -out.png --size 960x600 --theme light", "--list-stories --json"] {
+            assert_eq!(run(line), None, "{line}");
+        }
     }
 }
