@@ -49,6 +49,9 @@ describe("queue and numbers", { concurrency: 4 }, () => {
     await frames(page);
   };
 
+  /** Whether something inside is on its way. */
+  const running = (page, selector) => page.locator(selector).evaluate((e) => e.getAnimations({ subtree: true }).length > 0);
+
   /** The places of the rows in the first order, from top to bottom as they are drawn. */
   const order = (page) =>
     page.locator("#queue [data-was]").evaluateAll((rows) =>
@@ -83,6 +86,7 @@ describe("queue and numbers", { concurrency: 4 }, () => {
       assert.deepEqual(await order(page), FIRST);
       assert.equal(await reasons(page), "0,0,0,0,0");
       await scrollTo(page, "#queue [data-sort]", 0.7);
+      assert.ok(await running(page, "#queue [data-sort]"), "the rows don't move by themselves");
       await page.waitForTimeout(1100);
       assert.deepEqual(await order(page), SORTED);
       assert.equal(await reasons(page), "1,1,1,1,1");
@@ -123,6 +127,7 @@ describe("queue and numbers", { concurrency: 4 }, () => {
       assert.equal(await digits(page), "840");
       assert.equal(await number.locator(".sr-only").textContent(), "310");
       await scrollTo(page, "#numbers [data-piece=number]", 0.7);
+      assert.ok(await running(page, "#numbers [data-piece=number]"), "the digits don't roll");
       await page.waitForTimeout(1100);
       assert.equal(await digits(page), "310");
       await toTop(page);
@@ -160,6 +165,60 @@ describe("queue and numbers", { concurrency: 4 }, () => {
       return [((left - stage.left) / stage.width) * 100, ((right - stage.left) / stage.width) * 100];
     });
 
+  // On a narrow screen the line of a stage crosses it as it comes up, over what is about to move.
+  for (const [width, height] of [
+    [390, 844],
+    [768, 900],
+  ])
+    test(`${width}: what moves waits until the line has crossed it`, () =>
+      moving({ viewport: { width, height } }, async (page) => {
+        for (const [piece, content] of [
+          ["#queue [data-sort]", "#queue [data-was] > svg"],
+          ["#numbers [data-piece=number]", "#numbers [data-piece=number]"],
+        ]) {
+          await scrollTo(page, piece, 0.95);
+          let state;
+          for (let i = 0; i < 80 && state !== "playing"; i++) {
+            await page.mouse.wheel(0, 16);
+            await frames(page);
+            await frames(page);
+            state = await page.locator(piece).getAttribute("data-motion");
+          }
+          assert.equal(state, "playing", `${piece} never arrives`);
+          const line = await page.locator(piece).evaluate((e) => e.closest("[data-stage]").querySelector("[data-line-move]").getBoundingClientRect().left);
+          const left = await page.locator(content).first().evaluate((e) => e.getBoundingClientRect().left);
+          assert.ok(line <= left + 1, `${piece} starts with the line at ${line}, past it at ${left}`);
+        }
+      }));
+
+  for (const width of [390, 360, 320])
+    test(`${width}: with large text, nothing of the queue is cut`, () =>
+      still({ viewport: { width, height: 800 }, reducedMotion: "reduce" }, async (page) => {
+        await page.addStyleTag({ content: "html { font-size: 24px }" });
+        await frames(page);
+        const over = await page.locator("#queue [data-stage]").evaluate((stage) => {
+          const bottom = stage.getBoundingClientRect().bottom;
+          return Math.max(...[...stage.querySelectorAll("li, [data-sort] + p")].map((e) => e.getBoundingClientRect().bottom - bottom));
+        });
+        assert.ok(over <= 0.5, `${over} px are cut`);
+      }));
+
+  test("rows that wait don't overlap after the window changes size", () =>
+    moving({}, async (page) => {
+      await page.setViewportSize({ width: 360, height: 900 });
+      await page.waitForTimeout(300);
+      assert.equal(await page.locator("#queue [data-sort]").getAttribute("data-motion"), "waiting");
+      const boxes = await page.locator("#queue [data-was]").evaluateAll((rows) => rows.map((r) => r.getBoundingClientRect().toJSON()).toSorted((a, b) => a.top - b.top));
+      for (let i = 1; i < boxes.length; i++) assert.ok(boxes[i].top >= boxes[i - 1].bottom - 0.5, `rows overlap by ${boxes[i - 1].bottom - boxes[i].top} px`);
+    }));
+
+  test("each number says which side it is on", () =>
+    still({}, async (page) => {
+      const [was, is] = await page.locator("#numbers [data-stage] p").allTextContents();
+      assert.match(was, /^\s*Before: 840/);
+      assert.match(is, /^\s*After: /);
+    }));
+
   for (const width of [1440, 901, 768, 390, 320])
     test(`${width}: with the line at rest, what has to be read is on its side of it`, () =>
       still({ viewport: { width, height: 900 }, reducedMotion: "reduce" }, async (page) => {
@@ -179,7 +238,7 @@ describe("queue and numbers", { concurrency: 4 }, () => {
         assert.ok(room >= 0, `the list is ${-room} px taller than its stage`);
         for (const text of await page.locator("#queue [data-was] p, #queue [data-was] p span").all())
           assert.ok(await text.evaluate((e) => e.scrollWidth <= e.clientWidth + 1), await text.textContent());
-        const [, before] = await span(page, "#numbers [data-stage] > div:first-child p > span:first-child");
+        const [, before] = await span(page, "#numbers [data-stage] > div:first-child p > .type-metric");
         assert.ok(before <= numbers, `840 ends at ${before}`);
         const [left, right] = await span(page, "#numbers [data-piece=number]");
         assert.ok(left >= numbers && right <= 100, `310 goes from ${left} to ${right}`);
