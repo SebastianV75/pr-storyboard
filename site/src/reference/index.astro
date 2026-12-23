@@ -7,6 +7,7 @@ import { Answer } from "@/components/demo/answer";
 import { Capture } from "@/components/demo/capture";
 import { ChangedPart } from "@/components/demo/changed-part";
 import { Diff } from "@/components/demo/diff";
+import { SampleSwitch } from "@/components/demo/sample-switch";
 import { RequestForm } from "@/components/demo/request-form";
 import { Shortcut } from "@/components/demo/shortcut";
 import { CopyFace } from "@/components/interior/copy-button";
@@ -196,6 +197,7 @@ const anchor = (name: string) => name.toLowerCase().replaceAll(/\W+/g, "-");
         <Specimen name="Capture, date picker, outlined" wide><Capture sample="picker" after={1} outline /></Specimen>
         <Specimen name="Capture, the exported file" wide><Capture sample="file" after={2} /></Specimen>
         <Specimen name="Diff" wide><Diff /></Specimen>
+        <Specimen name="SampleSwitch" wide><div class="group/look" data-shown="charts"><SampleSwitch client:load /></div></Specimen>
       </div>
       <div class="columns">
         <Specimen name="RequestForm" wide><RequestForm id="ref-request" note={pr.note} sent={false} /></Specimen>

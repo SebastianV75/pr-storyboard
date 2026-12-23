@@ -65,9 +65,12 @@
   --band: 1rem;
   --middle: 50vh; /* where the handle of the line stands before lib/line.ts places it */
   --stage: 30rem; /* the height of a comparison of two pages: the whole diff of the hero fits */
+  --stage-tall: 26.25rem; /* a comparison with no copy above it but its heading */
   @variant wide {
     /* What is left of the first screen under the hero's copy, so its whole comparison is in view. */
     --stage: clamp(30rem, 100svh - 26rem, 35rem);
+    /* As tall as a wide page asks, and never so tall that its buttons leave the screen. */
+    --stage-tall: clamp(26.25rem, min(64vw, 100svh - 14rem), 35rem);
   }
   @variant sm {
     --page: 1.5rem;
@@ -153,6 +156,7 @@
   --spacing-section: var(--section); /* above and below a section */
   --spacing-band: var(--band); /* above what takes the full width of a section */
   --spacing-stage: var(--stage);
+  --spacing-stage-tall: var(--stage-tall);
   --spacing-stack: 1.5rem; /* between the parts of a section */
   --spacing-gutter: 4rem; /* between two columns */
   --spacing-half-gutter: 2rem; /* from a column to the seam */
