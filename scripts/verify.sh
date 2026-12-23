@@ -16,7 +16,7 @@ Usage:
 
 Commands:
   doctor              Check required tools and repo files
-  cli                 Build twoup (-j4) and drive add/reply against a throwaway inbox
+  cli                 Build twoup (-j4) and drive add, reply and setup in throwaway folders
   site                Build the website, then run its tests
   clean [--dry-run]   Remove this task's evidence folder; --dry-run lists all of them
 
@@ -153,6 +153,17 @@ smoke() {
   expect 2 "waiting" reply "${pr[@]}"
   expect 2 '"answer":"waiting"' reply "${pr[@]}" --json --wait 1
   expect 1 "is not in the inbox" reply --repo acme/shop --pr 8
+
+  # A new repository, so no project of the person is written to.
+  local project="$EVIDENCE/project"
+  rm -rf "$project"
+  git init -q "$project"
+  expect 0 "Take the instructions out again" setup --yes --help
+  expect 2 "Nothing was written yet" setup "$project" </dev/null
+  expect 0 "Connected. Changed AGENTS.md" setup "$project" --yes
+  expect 0 "Already connected" setup "$project" --yes
+  expect 0 "Disconnected. Changed AGENTS.md" setup "$project" --undo --yes
+  [[ ! -e "$project/AGENTS.md" ]] || die "setup --undo left AGENTS.md behind"
 }
 
 cmd_cli() {

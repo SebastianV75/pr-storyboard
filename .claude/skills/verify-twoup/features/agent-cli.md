@@ -5,14 +5,17 @@ What an agent runs. `twoup help` lists every option; *Connect your agent* in the
 - `add` puts a pull request in the inbox with before and after captures, marks and metrics.
 - `reply` prints `waiting`, `approved`, `merged`, or `changes` and the requests. Exit codes: `0`
   done or answered, `2` still waiting, `1` error.
-- `guide` prints the steps to paste into `AGENTS.md` or `CLAUDE.md`.
+- `setup` writes the steps in the `AGENTS.md` or `CLAUDE.md` of a project, after asking, and `--undo` takes
+  them out. Try it on a throwaway repository, never on this one. Exit code `2` means nothing was written.
+- `guide` prints those steps.
 - `serve` and `connect` are for the windows, not for people ([docs/SERVICE.md](../../../../docs/SERVICE.md)).
   `tests/service.rs` covers them.
 
 ## Drive it
 
 `scripts/verify.sh cli` covers `--version`, `help`, `guide`, an unknown command, `add` from two PNGs,
-sending the same again, and `reply` while waiting and for a PR that is not there. For your change,
+sending the same again, `reply` while waiting and for a PR that is not there, and `setup` with its
+`--undo` in a new repository. For your change,
 use the binary it built, against your own inbox:
 
 ```bash
