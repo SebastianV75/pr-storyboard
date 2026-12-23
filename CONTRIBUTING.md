@@ -39,6 +39,7 @@ cargo run -- --list-scenes
 | --- | --- |
 | `src/main.rs` | State, keyboard and the scenes used for screenshots |
 | `src/view.rs` | Window layout: list, repositories and the open PR |
+| `src/keys.rs` | The panel with every shortcut of the window |
 | `src/flow.rs` | What each PR asks of a person: its group, the facts said about it, its next step and what changed since the last look |
 | `src/evidence.rs` | Before/after panels and their pins |
 | `src/capture.rs` | Captures from agents, and drawn stand-ins for the samples |
@@ -84,7 +85,7 @@ For maintainers. Raise `version` in `Cargo.toml` and `Cargo.lock` and add a `## 
 gh workflow run release.yml --ref main
 ```
 
-It publishes right away, without waiting for your approval, using the files CI built from that commit. The files are uploaded to a draft that becomes public once all of them are there.
+It publishes right away, without waiting for your approval, after testing and building the files from that commit. The files are uploaded to a draft that becomes public once all of them are there.
 
 **A published release can't be corrected.** Immutable releases are on in this repository: the files can't be changed or deleted, the tag can't move, and its name can't be used again even if the release is deleted. Only the title and the notes can be edited. To fix anything else, raise the version and publish a new one. If the workflow fails, look at what it left on the releases page before running it again.
 
@@ -92,7 +93,7 @@ It publishes right away, without waiting for your approval, using the files CI b
 
 Installed copies update themselves from the release marked as latest. They count on the tag being `v<version>`, on the file names and `.sha256` files that `scripts/package.sh` makes, and on `twoup --version` printing `twoup <version>`: changing any of them leaves those copies without updates. On Linux only the program is replaced, so a new icon or launcher entry reaches people when they run `install.sh`. Only builds from `scripts/package.sh` replace themselves (`TWOUP_RELEASE`).
 
-GitHub Actions tests every pull request on Linux and macOS, and on `main` it also builds both downloads (`.github/workflows/ci.yml`). Changes that only touch documentation or the website skip it; the website has its own checks (`.github/workflows/site.yml`).
+GitHub Actions runs the tests on Linux and macOS on every push to `main`, not on pull requests (`.github/workflows/ci.yml`), so run them yourself before opening one. Pushes that only touch documentation or the website skip them; the website has its own checks, on pull requests too (`.github/workflows/site.yml`).
 
 ## License
 

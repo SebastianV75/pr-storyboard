@@ -50,7 +50,7 @@ Twoup is young. This is what to expect before you install it.
 
 ## Install
 
-**Linux** (x86_64, glibc 2.39 or newer) and **macOS 13 or newer** (Apple silicon and Intel). Downloads go on the [releases page](https://github.com/SebastianV75/twoup/releases). If it is still empty, [build from source](#build-from-source).
+**Linux** (x86_64, glibc 2.39 or newer) and **macOS 13 or newer** (Apple silicon and Intel). Downloads are on the [releases page](https://github.com/SebastianV75/twoup/releases), or you can [build from source](#build-from-source).
 
 ### Linux
 
