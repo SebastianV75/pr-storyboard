@@ -276,7 +276,7 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
     }
     let mut metrics = Vec::new();
     for (n, v) in p.iter().filter(|(n, _)| n.starts_with("metric")) {
-        let m = metric(v).ok_or_else(|| format!("--{n} takes NAME,BEFORE,AFTER,UNIT with plain numbers, such as \"Page load,840,310,ms\", not {v}"))?;
+        let m = metric(v).ok_or_else(|| format!("--{n} takes NAME,BEFORE,AFTER,UNIT with plain numbers without thousands separators, such as \"Page load,1234,310,ms\", not {v}"))?;
         metrics.push(Number { up: *n == "metric-up", ..m });
     }
     let (before, after) = (one(&p, "before"), one(&p, "after"));
@@ -469,7 +469,10 @@ fn metric(v: &str) -> Option<Number> {
     let mut n = || it.next()?.trim().parse::<f32>().ok().filter(|v| v.is_finite() && *v >= 0.0);
     let (after, before) = (n()?, n()?);
     let name = it.next()?.trim();
-    (!name.is_empty()).then(|| Number { name: name.into(), before, after, unit, up: false })
+    // Fields are split from the right so names can have commas. A thousands separator then shifts them:
+    // one in BEFORE leaves a number at the end of the name, one in AFTER leaves three digits in the unit.
+    let shifted = name.rsplit(',').next()?.trim().parse::<f32>().is_ok() || unit.bytes().take_while(u8::is_ascii_digit).count() == 3;
+    (!name.is_empty() && !shifted).then(|| Number { name: name.into(), before, after, unit, up: false })
 }
 
 /// The answer that counts now, if there is one.
