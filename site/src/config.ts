@@ -4,7 +4,7 @@ export const repo = "https://github.com/SebastianV75/twoup";
  * The published release, or `null` while there is none. Once v0.1.0 is on the releases page, set
  * this to `{ version: "0.1.0" }`: the main button and the install section follow.
  */
-export const release: { version: string } | null = null as { version: string } | null;
+export const release: { version: string } | null = { version: "0.1.0" } as { version: string } | null;
 
 /** The files that scripts/package.sh builds. */
 export function downloads(version: string) {
