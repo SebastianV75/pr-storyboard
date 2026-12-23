@@ -11,6 +11,7 @@ mod flow;
 mod github;
 mod inbox;
 mod journal;
+mod keys;
 mod link;
 mod notify;
 mod outbox;
@@ -177,6 +178,10 @@ pub struct App {
     drawn: Option<&'static data::Shots>,
     /// The captures wait for the first frame, which tells the scale to decode them at.
     shots_wait: bool,
+    /// Which of `view::SIZES` they were read for.
+    shots_size: usize,
+    /// The same ones on their way for a larger window. The ones there stay until these are ready.
+    larger: Option<[Option<Image>; 2]>,
     /// Something that went wrong, said once.
     pub problem: Option<String>,
     /// The open PR changed while it was being read.
@@ -219,8 +224,11 @@ pub struct App {
     pub at: [f32; 2],
     /// Where `at` was when a drag began, or nothing if the drag moves the divider.
     pub grab: Option<[f32; 2]>,
-    /// The room the last frame had for captures: width, and height when zoomed in.
-    pub room: Cell<[f32; 2]>,
+    /// The room the last frame had for captures: width, height when zoomed in, and the height that
+    /// shows a whole one without scrolling.
+    pub room: Cell<[f32; 3]>,
+    /// Asks for a frame from where there is no `Tx`.
+    wake: Option<Waker>,
     /// How far down the capture the middle of the window is, 0 to 1.
     pub seen: Cell<f32>,
     /// The mark under the pointer, whose label shows whole.
@@ -263,6 +271,8 @@ pub struct App {
     prefs: Option<PathBuf>,
     /// The repositories are at the left of the list.
     pub sidebar: bool,
+    /// The shortcuts are up, over everything else.
+    pub keys: bool,
     /// A long description or request is open in full.
     pub whole: bool,
     /// Whether the last frame drew the sidebar, so a toggle always changes what is on screen.
@@ -301,6 +311,8 @@ impl App {
             sharp: [None, None],
             drawn: None,
             shots_wait: false,
+            shots_size: 0,
+            larger: None,
             problem: None,
             news: None,
             spot: None,
@@ -325,7 +337,8 @@ impl App {
             zoom: 1.0,
             at: [0.5, 0.5],
             grab: None,
-            room: Cell::new([1040.0, 640.0]),
+            room: Cell::new([1040.0, 640.0, 640.0]),
+            wake: None,
             seen: Cell::new(0.5),
             lit: None,
             hover: None,
@@ -350,6 +363,7 @@ impl App {
             dark: None,
             prefs: None,
             sidebar: false,
+            keys: false,
             whole: false,
             sidebar_shown: Cell::new(false),
             wide: Cell::new(true),
@@ -1227,19 +1241,61 @@ impl App {
 
     fn load_shots(&mut self) {
         // Drop the previous PR's handles first so their buffers are free before decoding the next.
-        (self.shots, self.sharp) = ([None, None], [None, None]);
-        let shots = self.captures();
+        (self.shots, self.sharp, self.larger) = ([None, None], [None, None], None);
         // Guessing it would decode a big capture at up to four times the pixels it shows.
-        self.drawn = shots;
-        self.shots_wait = shots.is_some() && self.scale.get() == 0.0;
-        if self.shots_wait {
-            return;
+        self.drawn = self.captures();
+        self.shots_wait = self.drawn.is_some() && self.scale.get() == 0.0;
+        if !self.shots_wait {
+            self.shots_size = self.size_shown();
+            self.shots = self.fitted();
         }
-        let scale = self.scale.get().clamp(1.0, 4.0);
-        // Captures never render wider than 1320 pt or taller than this.
-        let tall = shots.map_or(0.0, |s| capture::tallest(Capture::Shots(s)));
-        let load = |(path, _): &(PathBuf, [u32; 2])| self.images.file_resized(path, [1320.0, tall], scale, SurfaceFit::Fit);
-        self.shots = shots.map_or([None, None], |s| [s.before.as_ref().map(load), Some(load(&s.after))]);
+    }
+
+    /// The open PR's captures as large as `shots_size` draws them. Only a large window pays for the
+    /// pixels.
+    fn fitted(&self) -> [Option<Image>; 2] {
+        let Some(s) = self.captures() else { return [None, None] };
+        let [wide, whole] = view::SIZES[self.shots_size];
+        let tall = capture::tallest(Capture::Shots(s), whole);
+        let load = |(path, _): &(PathBuf, [u32; 2])| self.images.file_resized(path, [wide, tall], self.scale.get().clamp(1.0, 4.0), SurfaceFit::Fit);
+        [s.before.as_ref().map(load), Some(load(&s.after))]
+    }
+
+    /// The first of `view::SIZES` that holds the open PR's captures as this window draws them.
+    fn size_shown(&self) -> usize {
+        let Some(s) = self.captures() else { return 0 };
+        let tall = |[wide, whole]: [f32; 2]| evidence::Fit::new(Capture::Shots(s), [wide, whole, whole], 1.0, false).h;
+        let [wide, _, whole] = self.room.get();
+        view::SIZES.iter().position(|&size| tall(size) + 0.5 >= tall([wide, whole])).unwrap_or(view::SIZES.len() - 1)
+    }
+
+    /// Reads the captures again when the window grew past the size they were read for. One that
+    /// shrank keeps them: they look the same, and the next PR is read for the new size.
+    fn grow_shots(&mut self) -> bool {
+        if self.outgrown() {
+            self.shots_size = self.size_shown();
+            self.larger = Some(self.fitted());
+        }
+        let Some(ready) = self.larger.take_if(|l| l.iter().flatten().all(Image::is_ready)) else { return false };
+        // The file may be gone by now. What is on screen is still good.
+        if ready.iter().flatten().any(|i| i.error().is_some()) {
+            return false;
+        }
+        self.shots = ready;
+        true
+    }
+
+    /// The window draws the captures larger than they were read.
+    fn outgrown(&self) -> bool {
+        self.shots[1].is_some() && self.size_shown() > self.shots_size
+    }
+
+    /// `poll` runs before the frame that learns how large the window is. This asks for another one:
+    /// a window that is maximized in one step may not get it otherwise.
+    pub fn ask_to_grow(&self) {
+        if let Some(wake) = self.wake.as_ref().filter(|_| self.outgrown()) {
+            wake();
+        }
     }
 
     /// Small versions of a capture, before and after, for its row in the list. They are read in the
@@ -1319,7 +1375,7 @@ impl App {
 
     /// The next zoom in (1) or out (-1), if there is one.
     pub fn next_zoom(&self, by: i32) -> Option<f32> {
-        let most = evidence::most_zoom(self.zoomable()?, self.room.get()[0]);
+        let most = evidence::most_zoom(self.zoomable()?, self.room.get());
         if by > 0 { ZOOMS.into_iter().find(|&z| z > self.zoom && z <= most) } else { ZOOMS.into_iter().rev().find(|&z| z < self.zoom) }
     }
 
@@ -1342,7 +1398,7 @@ impl App {
         let m = marks.iter().enumerate().find(|(i, m)| marks.len() == 1 || self.spot == Some(*i) || m.spot == Spot::Finding(self.focus));
         let (_, h) = capture::size(c);
         let shown = self.fit(c).h;
-        m.map(|(_, m)| middle(c, m.rect)).filter(|at| (at[1] - self.seen.get()).abs() * shown <= 320.0 && h > 0.0).unwrap_or([0.5, self.seen.get()])
+        m.map(|(_, m)| middle(c, m.rect)).filter(|at| (at[1] - self.seen.get()).abs() * shown <= self.room.get()[2] / 2.0 && h > 0.0).unwrap_or([0.5, self.seen.get()])
     }
 
     /// Moves the capture under its frame, by a part of what the frame shows.
@@ -1799,6 +1855,15 @@ fn diff_of(p: &Pr) -> DiffState {
 }
 
 fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.keys {
+        // It covers what they are about, so none of them may act.
+        let done = ev.key == Key::Escape || matches!(&ev.key, Key::Text(k) if k == "?");
+        // Held down it would open and close, over and over.
+        if done && !tx.key_repeat() {
+            keys::close(s, tx);
+        }
+        return done;
+    }
     // It covers what the shortcuts are about.
     if s.updates.open {
         // Except a decision that is about to leave: there are only seconds to take it back.
@@ -1884,6 +1949,7 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             "z" => view::undo(s, tx),
             "u" => update_view::show(s, tx),
             "[" => view::toggle_sidebar(s, tx),
+            "?" => keys::show(s, tx),
             "n" => {
                 let n = s.pr().findings.len();
                 if n > 0 && s.listed() {
@@ -1907,6 +1973,7 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// Starts watching the shared folder off the UI thread so frame 1 does no disk I/O.
 fn setup(s: &mut App, wake: Waker) {
+    s.wake = Some(wake.clone());
     s.images = ImageCache::new(wake.clone()).with_default_limits(image_limits());
     s.prefs = Some(s.root.clone());
     s.dark = inbox::theme(&s.root).or(s.dark);
@@ -1933,10 +2000,11 @@ fn setup(s: &mut App, wake: Waker) {
 
 fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     s.look(tx.window_visible(), s.github.aside);
-    let late = s.shots_wait && s.scale.get() > 0.0;
+    let late = s.scale.get() > 0.0 && s.shots_wait;
     if late {
         s.load_shots();
     }
+    let grown = s.grow_shots();
     let was = (s.sel, s.version(), s.confirming);
     let arrived = take_arrivals(s, tx) | take_news(s, tx);
     // Also when the open PR left and the next one took its place.
@@ -1958,7 +2026,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     let updated = update_view::poll(s, tx);
     let told = take_told(s);
     let noticed = notify::tick(s, clock, tx);
-    late || arrived || sent || closed || aged || looked || updated || told || noticed
+    late || grown || arrived || sent || closed || aged || looked || updated || told || noticed
 }
 
 /// What came of telling agents since the last frame.
@@ -1975,7 +2043,7 @@ fn send_orders(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     }
     let (rows, cards) = (s.list_fingerprint(), s.outbox.orders.len());
     let done = s.take_sent();
-    let (ticked, next) = s.outbox.tick(clock, inbox::now(), s.outbox.held || tx.focus_visible() && tx.focus_within("outbox"));
+    let (ticked, next) = s.outbox.tick(clock, inbox::now(), s.outbox.held || s.keys || tx.focus_visible() && tx.focus_within("outbox"));
     match next {
         Some(due) => tx.wake_at_key(OUTBOX_WAKE, due),
         None => tx.cancel_wake(OUTBOX_WAKE),
@@ -2028,7 +2096,7 @@ fn close_notice(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
         tx.wake_at_key(NOTICE_WAKE, due);
         return false;
     }
-    if s.held || tx.focus_within("toast") {
+    if s.held || s.keys || tx.focus_within("toast") {
         s.notice_due = Some(clock + NOTICE_AGAIN);
         // Nor does its request leave while it can be taken back here.
         if let Some(dir) = s.undo.as_ref().and_then(|u| s.home(u.at)) {
@@ -2248,6 +2316,7 @@ fn main() {
                 s.composing = true;
                 s.include = vec![true, false];
             }),
+            ("keys", |s| s.keys = true),
             ("confirm", |s| s.merge()),
             ("merged", |s| {
                 s.open(4);
