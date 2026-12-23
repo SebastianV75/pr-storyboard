@@ -1,5 +1,6 @@
 use super::*;
 use rune::{Env, Runtime};
+use rune::a11y::{Action, ActionData};
 
 type Rt = Runtime<App>;
 
@@ -472,6 +473,102 @@ fn the_divider_moves_with_the_arrows() {
     assert!((at - rt.state.split - 0.05).abs() < 0.001, "{} {}", at, rt.state.split);
     key(&mut rt, Key::Home);
     assert_eq!(rt.state.split, 0.0);
+}
+
+#[test]
+fn the_divider_says_where_it_is_and_goes_where_it_is_told() {
+    let mut rt = start();
+    tab_to(&mut rt, "compare");
+    // Where it is, as a number from 0 to 100 that moves by 5, and in words.
+    let told_at = |rt: &Rt, at: f64| {
+        let t = tree(rt);
+        let all = told(&t);
+        let e = by_key(&all, "compare");
+        assert_eq!((e["role"].as_str(), e["name"].as_str()), (Some("slider"), Some("Compare before and after")));
+        assert_eq!(e["range"], serde_json::json!([at, 0.0, 100.0, 5.0]));
+        assert_eq!(e["value"], format!("{at:.0}% before"));
+        assert!((rt.state.split as f64 * 100.0 - at).abs() < 0.01, "{}", rt.state.split);
+    };
+    told_at(&rt, 50.0);
+    for (k, at) in [(Key::Right, 55.0), (Key::Left, 50.0), (Key::Up, 55.0), (Key::Down, 50.0), (Key::End, 100.0), (Key::Right, 100.0), (Key::Home, 0.0), (Key::Left, 0.0)] {
+        key(&mut rt, k);
+        told_at(&rt, at);
+        assert_eq!((id(&rt), focused(&rt).as_str()), (482, "compare"), "the arrows stay on the divider");
+    }
+    assert!(rt.accessibility_action("compare", Action::Increment, None));
+    settle(&mut rt);
+    told_at(&rt, 5.0);
+    assert!(rt.accessibility_action("compare", Action::SetValue, Some(ActionData::NumericValue(72.0))));
+    settle(&mut rt);
+    told_at(&rt, 72.0);
+}
+
+#[test]
+fn a_chart_is_read_point_by_point_from_the_keyboard() {
+    let mut rt = start();
+    click(&mut rt, "pr-317");
+    let Evidence::Performance(p) = rt.state.evidence() else { panic!("no chart") };
+    let last = p.xs.len() - 1;
+    let told_at = |rt: &Rt, at: usize| {
+        assert_eq!(rt.state.hover, Some(at), "the point read out is the one marked");
+        let t = tree(rt);
+        let all = told(&t);
+        let e = by_key(&all, "chart-hit");
+        assert_eq!((e["role"].as_str(), e["name"].as_str()), (Some("slider"), Some(format!("{}, one point at a time", p.title).as_str())));
+        assert_eq!(e["range"], serde_json::json!([at as f64, 0.0, last as f64, 1.0]));
+        assert!(e["value"].as_str().unwrap().starts_with(&format!("{} {}: before ", p.xs[at], p.x_label)), "{}", e["value"]);
+    };
+    tab_to(&mut rt, "chart-hit");
+    told_at(&rt, last);
+    for (k, at) in [(Key::Left, last - 1), (Key::Right, last), (Key::Right, last), (Key::Home, 0), (Key::Left, 0), (Key::Up, 1), (Key::Down, 0), (Key::End, last), (Key::Left, last - 1)] {
+        key(&mut rt, k);
+        told_at(&rt, at);
+        assert_eq!((id(&rt), focused(&rt).as_str()), (317, "chart-hit"), "the arrows stay on the chart");
+    }
+    assert!(rt.accessibility_action("chart-hit", Action::SetValue, Some(ActionData::NumericValue(1.0))));
+    settle(&mut rt);
+    told_at(&rt, 1);
+    // Left behind, it goes back to the last values, as when the pointer leaves.
+    key(&mut rt, Key::Tab);
+    assert_ne!(focused(&rt), "chart-hit");
+    assert_eq!(rt.state.hover, None);
+}
+
+#[test]
+fn every_callout_and_flagged_metric_is_reached_with_tab_and_pressed() {
+    let mut seen = std::collections::BTreeSet::new();
+    for size in [(1440.0, 900.0), (960.0, 600.0)] {
+        let mut rt = start_at(size);
+        for (i, p) in PRS.iter().enumerate() {
+            for (tab, e) in p.evidence.iter().enumerate() {
+                let spots: Vec<(String, usize)> = match e {
+                    Evidence::Interface(c) => capture::marks(*c).iter().filter_map(|m| if let Spot::Finding(f) = m.spot { Some((format!("chip-{f}"), f)) } else { None }).collect(),
+                    Evidence::Performance(p) => p.metrics.iter().enumerate().filter_map(|(m, x)| x.finding.map(|f| (format!("metric-{m}"), f))).collect(),
+                    _ => continue,
+                };
+                for (at, f) in spots {
+                    for k in [Key::Enter, Key::Text(" ".into())] {
+                        rt.update(|s, _| {
+                            s.open(i);
+                            s.show(tab);
+                            // Nothing points at it yet, so pressing it has to.
+                            s.focus = usize::MAX;
+                        });
+                        settle(&mut rt);
+                        tab_to(&mut rt, &at);
+                        let t = tree(&rt);
+                        let n = by_key(&told(&t), &at).clone();
+                        assert_eq!(n["role"], "button", "#{} {at}", p.id);
+                        assert!(n["name"].as_str().is_some_and(|n| !n.is_empty()), "#{} {at}", p.id);
+                        key(&mut rt, k);
+                        assert_eq!(rt.state.focus, f, "#{} {at}", p.id);
+                    }
+                    seen.insert(at.split('-').next().unwrap().to_owned());
+                }
+            }
+        }
+    }
+    assert_eq!(seen.into_iter().collect::<Vec<_>>(), ["chip", "metric"]);
 }
 
 #[test]
