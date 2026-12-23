@@ -1,6 +1,6 @@
 # Twoup website
 
-One static page, built with Astro, Tailwind and shadcn/ui components on Preact. Only the line, the sample buttons and the copy buttons load JavaScript files, and the theme switch is a short script in the page; the rest is plain HTML.
+One static page, built with Astro, Tailwind and shadcn/ui components on Preact. Only the line, the samples you can use and the copy buttons load JavaScript files, and the theme switch is a short script in the page; the rest is plain HTML.
 
 ```sh
 npm ci
@@ -44,7 +44,7 @@ Two optional variables, read when building, not when the container starts:
 
 ## When a release is out
 
-In `src/config.ts`, change `release` from `null` to `{ version: "0.1.0" }`. The main button then leads to the downloads in the install section, which are the files that `scripts/package.sh` builds. Check both links before deploying.
+In `src/config.ts`, set the version in `release`, now `{ version: "0.1.0" }`. The main button leads to the downloads in the install section, which are the files that `scripts/package.sh` builds. Check both links before deploying. With `release` set to `null`, the page offers to build from source instead.
 
 ## Where things are
 
