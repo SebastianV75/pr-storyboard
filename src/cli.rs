@@ -138,7 +138,7 @@ fn window_takes(args: &[String]) -> Result<(), String> {
                 rest.next();
             }
             Some(FlagValue::Optional(_)) => {
-                rest.next_if(|v| !v.starts_with('-'));
+                rest.next_if(|v| !v.starts_with("--"));
             }
             Some(_) => {}
             // Finder on macOS adds this one when it opens an app.
@@ -625,7 +625,7 @@ mod tests {
             assert_eq!(run(line), Some(1), "{line}");
         }
         // The window's options keep their values, even one that looks like a mistake.
-        for line in ["--scene story-1 --snap -out.png --size 960x600 --theme light", "--list-stories --json"] {
+        for line in ["--scene story-1 --snap -out.png --size 960x600 --theme light", "--list-stories --json", "--list-stories -stories.json"] {
             assert_eq!(run(line), None, "{line}");
         }
     }
