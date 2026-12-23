@@ -18,7 +18,7 @@ const pulls = [
 <Comparison id="queue" rest={38} narrow={4} class="flex flex-col gap-10 py-section">
   <PairedHeading before="A list of pull requests." after="What needs you, and why." />
   {/* At its narrow rest there is no room left of the line: half a label would show. */}
-  <Stage name="pull requests" labels={["Titles", "Sorted"]} className="h-124 [&_[data-line-move]>span:first-child]:hidden wide:[&_[data-line-move]>span:first-child]:flex">
+  <Stage name="pull requests" labels={["Titles", "Sorted"]} className="grid min-h-124 grid-cols-1 [&>div:nth-child(-n+2)]:static [&>div:nth-child(-n+2)]:[grid-area:1/1] [&_[data-line-move]>span:first-child]:hidden wide:[&_[data-line-move]>span:first-child]:flex">
     <div slot="before" class="h-full pr-page pt-14 pl-[calc(var(--rest-narrow)+--spacing(8))] wide:w-(--rest) wide:pr-half-gutter wide:pl-page">
       <p class="h-8 type-note text-soft">Newest first</p>
       <ol>

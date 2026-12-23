@@ -13,13 +13,13 @@ import { Stage } from "@/components/line/stage";
   <Stage name="page load time" className="h-72 wide:h-96">
     <div slot="before" class="flex h-full flex-col justify-center px-page">
       <p>
-        <span class="block type-metric tabular-nums">840</span>{" "}
+        <span class="sr-only">Before: </span><span class="block type-metric tabular-nums">840</span>{" "}
         <span class="type-title text-soft">ms, page load</span>
       </p>
     </div>
     <div slot="after" class="flex h-full flex-col justify-center bg-panel pl-[calc(var(--rest-narrow)+--spacing(6))] wide:pl-[calc(var(--rest)+var(--spacing-half-gutter))]">
       <p>
-        <span class="block type-metric"><RollingNumber from={840} to={310} /></span>{" "}
+        <span class="sr-only">After: </span><span class="block type-metric"><RollingNumber from={840} to={310} /></span>{" "}
         <span class="type-title text-soft">ms, page load</span>
       </p>
     </div>
