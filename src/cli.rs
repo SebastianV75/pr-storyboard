@@ -2,7 +2,7 @@
 
 use crate::github;
 use crate::inbox::{self, Number, Region, Shot, Story, Verdict};
-use crate::{setup, shoot};
+use crate::{link, service, setup, shoot};
 use std::{env, fs};
 use std::io::{self, ErrorKind, IsTerminal, Write};
 use std::path::Path;
@@ -76,6 +76,9 @@ pub fn run(args: &[String]) -> Option<i32> {
         "reply" => reply(&args[1..], &inbox::root()),
         "setup" => env::current_dir().map_err(|e| format!("can't tell which folder this is: {e}")).and_then(|at| setup::run(&args[1..], &at, &mut ask)),
         "guide" => Ok((0, GUIDE.into())),
+        // What windows run, not people. They print nothing of their own.
+        "serve" => return Some(quiet(service::run(&inbox::root()).map_err(|e| format!("can't serve the inbox: {e}")))),
+        "connect" => return Some(quiet(link::connect(&inbox::root()))),
         "help" | "--help" | "-h" => Ok((0, HELP.into())),
         "version" | "--version" | "-V" => Ok((0, format!("twoup {}", env!("CARGO_PKG_VERSION")))),
         // A mistyped command must not open a window and leave an agent waiting on it.
@@ -103,6 +106,16 @@ fn ask(shown: &str) -> Option<bool> {
     let mut said = String::new();
     input.read_line(&mut said).ok()?;
     Some(matches!(said.trim().to_lowercase().as_str(), "y" | "yes"))
+}
+
+fn quiet(done: Result<(), String>) -> i32 {
+    done.map_or_else(
+        |e| {
+            eprintln!("twoup: {e}");
+            1
+        },
+        |()| 0,
+    )
 }
 
 /// Prints a line. Whoever reads it may stop early, as `head` does, and that is not a failure.
