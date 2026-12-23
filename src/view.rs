@@ -686,7 +686,7 @@ fn waits(s: &App, i: usize) -> Option<String> {
     if let Some(told) = s.told(i).filter(|_| s.status[i] == Status::Agent).and_then(|t| t.short(who)) {
         return Some(told);
     }
-    (s.status[i] == Status::Agent).then(|| if s.prs[i].added.is_some() { format!("Waiting for {who}") } else { format!("{} is working on it", if who == "your agent" { "Your agent" } else { who }) })
+    (s.status[i] == Status::Agent).then(|| if s.prs[i].added.is_some() { format!("Waiting for {who}") } else { format!("{who} is working on it") })
 }
 
 /// What the list says about a PR: why it waits, or why it needs you. One reason, the most pressing.
