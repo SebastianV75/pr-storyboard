@@ -317,6 +317,22 @@ fn an_answer_reaches_the_agent_and_a_new_revision_asks_again() {
     assert_eq!((rt.state.stories.len(), rt.state.status.last()), (1, Some(&Status::New)));
 }
 
+#[test]
+fn an_agent_with_no_name_reads_well_inside_a_sentence() {
+    let dir = Dir::new("unnamed");
+    dir.add(&["--agent", inbox::UNNAMED, "--metric", "Load,900,300,ms"]).unwrap();
+    let mut rt = start_with(&dir);
+    press(&mut rt, "r");
+    rt.state.note = TextEdit::new("Try 200 ms.");
+    click(&mut rt, "send");
+    // The notice, and then the row under Waiting.
+    let said = words(&mut rt);
+    assert!(said.contains("Ready for an agent") && !said.contains("for An agent"), "{said}");
+    click(&mut rt, "waiting");
+    let said = words(&mut rt);
+    assert!(said.contains("Waiting for an agent") && !said.contains("for An agent"), "{said}");
+}
+
 /// Everything the window says, for checking that nothing stale stays on screen.
 fn words(rt: &mut Rt) -> String {
     settle(rt);
