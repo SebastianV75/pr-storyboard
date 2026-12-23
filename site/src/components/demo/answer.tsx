@@ -4,7 +4,7 @@ import { RequestForm } from "@/components/demo/request-form";
 import { RollingNumber } from "@/components/line/rolling-number";
 import { Stage } from "@/components/line/stage";
 import { TypedLine } from "@/components/line/typed-line";
-import { arrive } from "@/lib/arrive";
+import { arrive, finish } from "@/lib/arrive";
 import { wipe } from "@/lib/line";
 import { added, pr, replyText } from "@/lib/sample";
 import { cn } from "cn";
@@ -59,10 +59,25 @@ export function Answer() {
     land();
   }
 
+  /**
+   * On a narrow screen the request is above the stage, so what answers it could play behind the line or
+   * under the fold. This brings the stage up to where its line is at rest, keeping the button in view
+   * when there is room for both.
+   */
+  function show() {
+    // As `WIDE` in lib/line.ts.
+    if (matchMedia("(width > 900px)").matches) return;
+    const { top, height } = root.current!.querySelector("[data-stage]")!.getBoundingClientRect();
+    const by = top - Math.max(24, Math.min(0.3 * innerHeight, innerHeight - height));
+    const instant = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (by > 0) scrollBy({ top: by, behavior: instant ? "instant" : "smooth" });
+  }
+
   function send() {
     cancel();
-    // Sending finishes the first command at once.
-    setReply("done");
+    show();
+    // Sending finishes the first command at once, and it doesn't arrive after that.
+    finish(terminal.current!);
     setJumps((n) => n + 1);
     setStep("sent");
     const run = { timers: [] as number[], wipe: new AbortController() };
@@ -170,7 +185,8 @@ export function Answer() {
               className="flex-1 pt-14 pr-page pl-[calc(var(--rest-narrow)+--spacing(8))] type-code break-words wide:pl-[calc(var(--rest)+var(--spacing-half-gutter))]"
             >
               <p className="text-soft">
-                <TypedLine key={jumps} text="twoup reply … --wait 600" time={REPLY} play={reply !== "waiting"} />
+                {/* With large text on a narrow screen it takes a second line instead of being cut. */}
+                <TypedLine key={jumps} className="whitespace-pre-wrap" text="twoup reply … --wait 600" time={REPLY} play={reply !== "waiting"} />
               </p>
               <p className={cn(reply !== "done" && "invisible")}>waiting</p>
               {/* The room is there from the start, so nothing jumps when it prints. */}

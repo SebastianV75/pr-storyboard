@@ -47,7 +47,7 @@ A visitor should be able to say after five seconds: "it is a desktop app that sh
 ### 3. Answer
 
 - On the left, a text box with the request already written and one button, "Request changes". On the right, a terminal with `twoup reply … --wait 600`, which prints `waiting`.
-- Sending prints `changes` and the request. After 1.3 s the terminal types `twoup add …` and prints revision 2. Then the line wipes to the right and comes back, and the file goes from "1,284 rows, 212 kB" to "4 rows, 1 kB".
+- Sending prints `changes` and the request; on narrow screens it first scrolls the stage up to where its line is at rest. After 1.3 s the terminal types `twoup add …` and prints revision 2. Then the line wipes to the right and comes back, and the file goes from "1,284 rows, 212 kB" to "4 rows, 1 kB".
 - Until then both sides show revision 1, and the right label is "Waiting for revision 2". "Start over" resets it.
 - This section also says that Codex, Cursor or your own script can do the same.
 
@@ -74,7 +74,7 @@ One controller owns the position, `x`, as a percentage of the window's width. Se
 - **Wide screens (over 900px).** One fixed line as tall as the window, and one handle, centered on the visible part of the stage closest to the middle of the screen. Every stage clips its right side at `--split`.
 - **Travel.** It eases from one rest to the next while the top of the next section goes from 92% to 42% of the window's height. It follows the scroll position, so it also works backwards and never takes over scrolling.
 - **Dragging.** Works on the handle and on any stage. What the visitor moved is kept as an offset, which fades as they scroll (`offset *= exp(-pixels / 220)`), so the line returns to its route without a jump.
-- **Opening.** Once, if the page opens at the top: from 94% to 50% with `--animate-develop` (1.1 s after 0.25 s). A drag or a scroll takes over from where the line is.
+- **Opening.** Once, if the page opens at the top: from 94% to 50% with `--animate-open` (1.1 s after 0.25 s). A drag or a scroll takes over from where the line is.
 - **Leaving.** The line fades out while the top of Expect goes from 92% to 60% of the window's height, and comes back the same way.
 
 ### Narrow screens (900px or less)
@@ -114,7 +114,7 @@ No loops, no parallax, no smooth-scrolling library, no pinned sections, and noth
 
 ### Curves and times
 
-They live in `site/src/styles/tokens.css`. `--ease-develop`, `--animate-develop` and the 150 ms default already exist there; add the rest. The time the line takes to move by itself stays in `use-seam.ts`.
+They live in `site/src/styles/tokens.css`. `--ease-develop`, `--animate-open` and the 150 ms default already exist there; add the rest. The time the line takes to move by itself stays in `lib/line.ts`.
 
 | Token | Value | For |
 | --- | --- | --- |
@@ -150,7 +150,7 @@ Expect and Install are quiet on purpose: they are for reading and copying.
 
 - Only three: 840 to 310, 1,284 to 4 rows, and 212 to 1 kB. Dates, ages, the PR number and "Waiting 2" do not roll.
 - Each digit is a column of 0 to 9 moved with `translateY` inside a clipped cell one digit wide, with tabular figures. Commas and units are still text.
-- The number keeps the width of its longest value and is aligned to the right, so its unit never moves. From 1,284 to 4, the "1,28" rolls up and fades, and the 4 stays where it was.
+- The number keeps the width of its longest value and is aligned to the right, so its unit never moves. From 1,284 to 4, the "1,28" rolls up and fades, and the 4 stays where it was. In the file of Answer, where the number is part of a line of text, the room of the columns that empty is taken back once they have rolled away.
 - The final value is what the server renders. A number only goes back to its first value while it is outside the window, so nobody sees 310 turn into 840.
 - It rolls on its own time and not with the scroll: stopping halfway would leave a number nobody measured.
 

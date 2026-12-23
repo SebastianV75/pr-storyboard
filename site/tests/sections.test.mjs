@@ -316,6 +316,69 @@ describe("answer, queue and numbers", { concurrency: 4 }, () => {
       assert.deepEqual(await file(page), SECOND_FILE);
     }));
 
+  // The form is above the stage there, so it can be used while the line still covers what answers it.
+  for (const [width, height] of [
+    [390, 844],
+    [768, 1024],
+    [320, 640],
+  ])
+    test(`${width}: sending brings the stage up, and nothing answers behind its line or under the fold`, () =>
+      moving({ viewport: { width, height }, hasTouch: true }, async (page) => {
+        await hydrated(page);
+        await scrollTo(page, "#request-narrow + button", 0.6);
+        // What has printed stays printed, though the terminal had not arrived yet.
+        await page.evaluate(() => {
+          const waiting = document.querySelector("#answer [role=group] p:nth-child(2)");
+          window.hid = false;
+          new MutationObserver(() => (window.hid ||= waiting.classList.contains("invisible"))).observe(waiting, { attributes: true });
+        });
+        await button(page, /Request changes/).tap();
+        await landed(page);
+        await page.waitForTimeout(1100);
+        const seen = await page.locator("#answer [data-stage]").evaluate((stage) => {
+          const lines = [...stage.querySelectorAll("[role=group] p")].map((e) => e.getBoundingClientRect().left);
+          return {
+            line: stage.querySelector("[data-line-move]").getBoundingClientRect().left,
+            text: Math.min(...lines),
+            under: stage.querySelector("[role=group] + div").getBoundingClientRect().bottom - innerHeight,
+            hid: window.hid,
+          };
+        });
+        assert.ok(seen.line <= seen.text + 1, `the line is at ${seen.line}, past the text at ${seen.text}`);
+        assert.ok(seen.under <= 1, `${seen.under} px of the file are under the fold`);
+        assert.equal(seen.hid, false);
+      }));
+
+  test("asking for less motion halfway ends the sequence", () =>
+    moving({}, async (page) => {
+      await toAnswer(page);
+      await button(page, /Request changes/).click();
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await landed(page, 500);
+      assert.deepEqual(await file(page), SECOND_FILE);
+    }));
+
+  test("in view when the page opens, it is already answered", () =>
+    visit(dev, `${moves}#answer`, {}, async (page) => {
+      await hydrated(page);
+      await frames(page);
+      assert.equal(await label(page), "Revision 2");
+      assert.deepEqual(await file(page), SECOND_FILE);
+    }));
+
+  test("the room of an empty column is taken back in one step, not animated", () =>
+    moving({}, async (page) => {
+      await toAnswer(page);
+      await button(page, /Request changes/).click();
+      const number = "#answer [data-line-clip] [data-fit]";
+      await page.waitForFunction((s) => document.querySelector(s).dataset.motion === "playing", number);
+      const times = await page
+        .locator(number)
+        .first()
+        .evaluate((e) => e.getAnimations({ subtree: true }).filter((a) => a.transitionProperty === "max-width").map((a) => a.effect.getTiming().duration));
+      assert.ok(times.length > 0 && times.every((time) => time === 0), `max-width runs for ${times}`);
+    }));
+
   test("with reduced motion the second revision simply appears", () =>
     still({ reducedMotion: "reduce" }, async (page) => {
       await toAnswer(page);
@@ -385,17 +448,21 @@ describe("answer, queue and numbers", { concurrency: 4 }, () => {
       }));
 
   for (const width of [901, 390, 320])
-    test(`${width}: with large text, nothing of the terminal or its file is cut`, () =>
+    test(`${width}: with large text, nothing of the button, the terminal or its file is cut`, () =>
       still({ viewport: { width, height: 800 }, reducedMotion: "reduce" }, async (page) => {
         await page.addStyleTag({ content: "html { font-size: 24px }" });
         await frames(page);
         const over = await page.locator("#answer [role=group]").evaluate((terminal) => {
           const stage = terminal.closest("[data-stage]").getBoundingClientRect();
           const file = terminal.nextElementSibling;
+          const button = [...document.querySelectorAll("#answer button[type=submit]")].find((e) => e.offsetWidth);
           return [
             terminal.scrollHeight - terminal.clientHeight,
+            terminal.scrollWidth - terminal.clientWidth,
             file.scrollHeight - file.clientHeight,
             file.getBoundingClientRect().bottom - stage.bottom,
+            // Past the screen, or under the shared line at its rest.
+            button.getBoundingClientRect().right - (innerWidth > 900 ? innerWidth * 0.44 : innerWidth),
           ];
         });
         assert.ok(over.every((px) => px <= 0.5), `${over} px are cut`);

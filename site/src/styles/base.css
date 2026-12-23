@@ -55,10 +55,3 @@
     outline-offset: 2px;
   }
 }
-
-/* The seam crosses once when the page opens, to show that it moves. */
-@media (prefers-reduced-motion: no-preference) {
-  [data-hero]:not([data-touched]) {
-    animation: var(--animate-develop);
-  }
-}

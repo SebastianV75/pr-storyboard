@@ -201,14 +201,8 @@
   --ease-develop: cubic-bezier(0.3, 0, 0.1, 1); /* the line, when it moves by itself */
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1); /* what enters or answers */
   --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1); /* what goes from one place to another */
-  --animate-develop: develop 1.1s var(--ease-develop) 0.25s backwards;
   --animate-open: open 1.1s var(--ease-develop) 0.25s backwards;
 
-  @keyframes develop {
-    from {
-      --split: 88%;
-    }
-  }
   @keyframes open {
     from {
       --split: 94%;

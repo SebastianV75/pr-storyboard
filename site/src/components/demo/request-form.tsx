@@ -44,7 +44,9 @@ export function RequestForm({ id, note, sent, onNote, onSend, onReset }: Props) 
         type="submit"
         size="lg"
         variant={sent ? "outline" : "default"}
-        className="mt-3 noscript:hidden"
+        // With large text the button takes a second line.
+        className="mt-3 h-auto min-h-10 max-w-full flex-wrap py-2 whitespace-normal pointer-coarse:min-h-11 noscript:hidden"
+        aria-keyshortcuts={sent ? undefined : "Control+Enter Meta+Enter"}
         disabled={!sent && !note.trim()}
         onClick={(e) => e.detail > 1 && e.preventDefault()}
         onKeyDown={(e) => e.repeat && e.preventDefault()}
