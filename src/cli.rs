@@ -34,7 +34,8 @@ add
                               the parts that changed are found by comparing. Don't guess the numbers.
   --size WIDTHxHEIGHT         Window size for HTML and addresses; 1280x800 if left out
   --repo OWNER/NAME --pr NUMBER --title TEXT
-                              Which PR. Left out, they come from the branch you are on, with gh.
+                              Which PR; --pr also takes its address. Left out, they come from the
+                              branch you are on, with gh.
   --agent NAME                Who made the PR; most agents are recognized
   --json                      Print the result as JSON
 
@@ -47,9 +48,11 @@ While a request for changes is unread, add sends nothing and prints it: read it 
 const REPLY: &str = "\
 reply
   --wait SECONDS              Wait for an answer up to this long
-  --repo OWNER/NAME --pr NUMBER   Which PR. Left out, they come from the branch you are on, with gh.
+  --repo OWNER/NAME --pr NUMBER   Which PR; --pr also takes its address. Left out, they come from the
+                              branch you are on, with gh.
   --json                      Print {\"repo\", \"pr\", \"answer\", \"requests\", \"revision\"} as JSON; an answer
-                              names its revision, \"waiting\" and \"closed\" do not
+                              names its revision; \"waiting\", \"closed\" and a merge found on GitHub
+                              do not
 
 reply prints \"waiting\", \"approved\", \"merged\", \"closed\", or \"changes\" followed by one request per
 line. A request that takes several lines goes on with two spaces in front. \"merged\" and \"closed\" mean
@@ -86,7 +89,8 @@ branch of the pull request, after opening it:
    If it prints a warning, fix that and run it again.
 2. twoup reply --wait 600
    If your tool stops commands sooner, wait less and run it again while it says \"waiting\".
-   \"changes\": make them, push, and run add with --after; it remembers the rest.
+   \"changes\": make them, push, and run add with --after; title, request and \"before\"
+   stay. Send numbers again with --metric.
    \"approved\": it is still open; merging is up to the person. \"merged\": they merged it.
    \"closed\": it was closed without merging; stop there.
 
@@ -200,7 +204,7 @@ fn pairs<'a>(args: &'a [String], known: &[&str]) -> Result<Vec<(&'a str, &'a str
     while let Some(arg) = rest.next() {
         let (name, given) = arg.split_once('=').map_or((arg, None), |(n, v)| (n, Some(v)));
         if !opt(name) {
-            return Err(format!("unknown option {name}; it takes --{}", known.join(", --")));
+            return Err(format!("unknown option {name}; it takes --{}. Give a pull request as --pr NUMBER", known.join(", --")));
         }
         let name = &name[2..];
         let value = match given {
@@ -237,7 +241,7 @@ fn given(p: &[(&str, &str)]) -> Result<(Option<String>, Option<u32>), String> {
         .then(|| s.parse::<u32>().ok())
         .flatten()
         .filter(|&n| n > 0)
-        .ok_or_else(|| format!("--pr takes a number or the address of a pull request, not {v}"))?;
+        .ok_or_else(|| format!("--pr takes a number or the address of a pull request, such as --pr 12, not {v}"))?;
     Ok((repo, Some(n)))
 }
 
