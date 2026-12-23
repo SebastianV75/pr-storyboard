@@ -10,7 +10,7 @@ cd twoup
 cargo run
 ```
 
-`rustup` installs the pinned Rust version from `rust-toolchain.toml`. The first build compiles the UI framework and takes a few minutes. Set `TWOUP_DIR` to another folder to try things without touching your own inbox, and `TWOUP_GH=off` to see the samples instead of your own PRs. With your own PRs on screen, merging and reviewing are real. Tests use a stand-in for `gh` (`src/fixtures/github/gh`) and never reach GitHub.
+`rustup` installs the pinned Rust version from `rust-toolchain.toml`. The first build compiles the UI framework and takes a few minutes. Set `TWOUP_DIR` to another folder to try things without touching your own inbox, and `TWOUP_GH=off` to see the samples instead of your own PRs. With your own PRs on screen, merging and reviewing are real. `TWOUP_T3=off` keeps your requests from reaching T3 Code threads. Tests use stand-ins for `gh` (`src/fixtures/github/gh`) and `t3` (`src/fixtures/t3/t3`), and never reach GitHub or a real thread.
 
 ## Before you open a pull request
 
@@ -45,8 +45,14 @@ cargo run -- --list-scenes
 | `src/inbox.rs` | The folder shared with agents: stories, answers and watching for new ones |
 | `src/github.rs` | Reading PRs and sending decisions through `gh`, and what is kept on disk |
 | `src/outbox.rs` | Decisions on their way to GitHub: the wait, the last look before sending, and what went wrong. Its `Rules` hold what could work another way |
+| `src/service.rs` | The service that owns the inbox and sends to GitHub, for the windows connected to it. See [docs/SERVICE.md](docs/SERVICE.md) |
+| `src/wire.rs` | What a window and the service say to each other, and its limits |
+| `src/journal.rs` | What the service remembers about each decision, so none is sent twice |
+| `src/link.rs` | Finding the service, starting it or replacing an older one |
 | `src/update.rs` | Finding a newer version, downloading it, checking it and putting it in place |
 | `src/update_view.rs` | When the app looks for updates, the panel about them and the restart |
+| `src/notify.rs` | Notifications: what needs the person and hasn't been seen, and posting it |
+| `src/wake.rs` | Telling the agent's T3 Code thread what was asked, once |
 | `src/cli.rs` | The `add`, `reply` and `guide` commands |
 | `src/shoot.rs` | Taking screenshots and finding what changed |
 | `src/theme.rs`, `src/ui.rs` | Colors, type and shared controls |
