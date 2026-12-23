@@ -36,7 +36,7 @@ Twoup puts the result first. Your agent sends the captures and numbers, you comp
 - **Keep your request in view.** What you asked for sits above the evidence, in your own words.
 - **Decide from the keyboard.** Merge, approve or ask for changes, with ten seconds to undo, and move to the next one.
 - **Any agent.** If it can run a command, it can use Twoup: Claude Code, Codex, Cursor or your own script.
-- **Private and native.** No account, no server, no telemetry. The app only asks GitHub for new versions, about once a day, and you can [turn that off](#update). What agents send stays in a folder on your machine. Written in Rust, without Electron.
+- **Private and native.** No account, no server, no telemetry. On its own, the app only asks GitHub for new versions, about once a day, and you can [turn that off](#update). With GitHub CLI signed in, it also reads your pull requests and sends your decisions. What agents send stays in a folder on your machine. Written in Rust, without Electron.
 
 ## What works today
 
@@ -44,9 +44,9 @@ Twoup is young. This is what to expect before you install it.
 
 | | |
 | --- | --- |
-| **Works** | Agents send captures, marks and measurements. You approve or request changes, and they read your answer. Your open GitHub PRs, and the ones waiting for your review, are sorted into what needs you and what can wait, each with its reason and its next step. You merge your own and review the others from the window. |
+| **Works** | Agents send captures, marks and measurements. You approve or request changes, and they read your answer, or get it in their T3 Code thread. Your open GitHub PRs, and the ones waiting for your review, are sorted into what needs you and what can wait, each with its reason and its next step. You merge your own and review the others from the window. New versions install [from the app](#update). |
 | **Samples only** | Findings, request against result and behavior timelines. Without GitHub, the app opens with seven sample PRs that show where it is going. |
-| **Not yet** | Asking for changes on your own PR reaches your agent, not GitHub. Captures are not published there either. |
+| **Not yet** | Asking for changes on your own PR reaches your agent, not GitHub. Captures are not published there either. Nobody has tried the window or an update by hand on a Mac: only the automated tests run there. |
 
 ## Install
 
@@ -82,7 +82,7 @@ sudo ln -s "/Applications/Twoup.app/Contents/MacOS/twoup" /usr/local/bin/twoup
 Press `u`, or the arrow over the list. Twoup looks for a new version, shows its notes and installs it when you say so. Then it offers to restart. It never installs or restarts by itself, and what you decided and what you were writing is still there afterwards.
 
 - **Once a day** it also looks by itself, and a row under the list says when there is something new. While a new version waits to be installed, it also looks each time you open the app. That sends GitHub a request for the latest release, with nothing about you or your pull requests. To turn it off, untick **Check once a day** in the same panel.
-- **Before installing**, the download is compared with the checksum published next to it, and it has to start on your system. If anything fails, the version you have stays as it was.
+- **Before installing**, the download is compared with the checksum published next to it, and it has to start on your system. If anything fails, the version you have stays as it was. This catches a damaged download, not a malicious release published by somebody who took over the repository: releases are not signed.
 - **When it can't replace itself** it says why and links the download: a copy built from source, a folder you can't write to, or an app opened from its disk image. Then update by hand: on Linux run `./install.sh` from the newer download, on macOS replace the app in Applications.
 
 It downloads with `curl`, which macOS and most Linux systems have.
@@ -129,6 +129,8 @@ twoup add --repo harbor-web --pr 512 \
 twoup reply --repo harbor-web --pr 512 --wait 600
 ```
 
+If the agent works in T3 Code, it doesn't have to ask: what you requested is [sent to its thread](#agents-in-t3-code).
+
 A few details:
 
 - **Captures.** `--before` and `--after` take a PNG the agent made, an HTML file, or a page address. For the last two the app takes the screenshot itself with an installed Chromium-based browser and an empty profile, so a page behind a login needs a PNG.
@@ -139,23 +141,43 @@ A few details:
 
 Everything stays on this machine, in `~/.local/share/twoup/inbox` (or `TWOUP_DIR`). Delete a PR's folder to remove it. The theme you choose is remembered there too; until then, the app follows your system. The agent has to run on the same machine.
 
+### Agents in T3 Code
+
+When you request changes, Twoup sends your words to the T3 Code thread that created the PR, so the agent starts on them without being asked. The PR says how it went: sent, read by the agent, or not delivered and why.
+
+- **What it needs.** The `t3` command on this machine with T3 Code running, and an agent that ran `twoup add` inside the project, which is how Twoup learns where that repository is.
+- **When.** Only when you request changes, after the time to undo it. Approving and merging send nothing. Each answer is sent once, also if you close the window and open it again. If the agent was already waiting with `twoup reply --wait`, it gets the answer there and nothing is sent.
+- **What is sent.** Your requests, the repository and number of the PR, the commit or revision you reviewed, and how to answer. Comments from GitHub are not included unless you put them in your request.
+- **When it can't.** Without T3 Code, with no thread for that PR, or with more than one, nothing is sent and your answer stays where `twoup reply` reads it. The same goes for a PR made by a subagent, which T3 Code doesn't list, and for a thread that is waiting for you to answer a question. If it was due more than a minute ago because the window was closed or the computer slept, Twoup reads GitHub first, so a request about an older commit doesn't go out. If sending is cut halfway, Twoup says it can't be sure and doesn't send it twice.
+- **Turning it off.** Set `TWOUP_T3=off`. `TWOUP_T3` also takes the path of `t3` if it is somewhere unusual.
+
 ## Your GitHub pull requests
 
 Install [GitHub CLI](https://cli.github.com) and sign in once with `gh auth login`. Twoup then lists your open PRs and the ones waiting for your review. `gh` keeps the login: Twoup never sees a token. The only things it writes to GitHub are the decisions you take in the window. The samples go away once your PRs are there.
 
-- **To decide.** PRs you can act on now. Each one opens with a sentence of facts, such as "Checks fail: lint. Has conflicts. No captures.", and one main button. One without captures opens on its code, or on its checks if they fail. Security warnings are always in sight.
+- **To decide.** PRs you can act on now. Each one opens with a sentence of facts, such as "Checks fail: lint. Has conflicts. No captures.", and one main button. One without captures or measurements opens on its code, or on its checks if they fail. Security warnings are always in sight.
 - **Waiting.** Drafts, PRs whose checks are running, the ones your agent is working on and the ones you postponed. It is folded; `w` opens it.
 - **Merge.** `m` merges your own PR, with your default way of merging in that repository. If checks fail, are running or are missing, changes were requested, there is a security warning, it goes into another branch than before, or part of the PR could not be read, it says so and asks first. A PR with conflicts, a draft, or one that still needs a review can't be merged from here.
 - **Approve or request changes.** On somebody else's PR, `a` and `r` send your review to GitHub. If its code or comments could not be read yet, approving asks first.
 - **Ten seconds to undo.** What goes to GitHub waits ten seconds, with its Undo in sight. The countdown stops while the pointer is on it. Closing the window during that time sends nothing, then or later. After it is sent, Twoup can't undo it.
 - **Only what you saw.** Right before sending, Twoup reads the PR again. If there are new commits, it goes into another branch, or there is a new reason not to merge, nothing is sent and the PR says why. If the connection drops while sending, Twoup looks at GitHub to find out what happened instead of sending it again.
-- **Ask for a fix.** For your own PR with conflicts, failing checks or requested changes, the request is already written. It stays on this machine, where your agent reads it with `twoup reply`, and the PR waits until there are new commits.
+- **Ask for a fix.** For your own PR with conflicts, failing checks or requested changes, the request is already written. It stays off GitHub: your agent gets it in its T3 Code thread or reads it with `twoup reply`, and the PR waits until there are new commits.
 - **What changed.** A PR you already looked at says what is new since then. One you are reading stays open while others come and go; it only leaves if it is closed on GitHub.
 - **Postpone.** `h` puts a PR off for a day, or until it has new commits. Press it again on that PR, under Waiting, to bring it back.
 - **Evidence.** What an agent sends with `twoup add` joins the PR with the same repository and number. `--repo` takes `owner/name`, or just `name` if only one listed repository is called that: when two are, it joins neither.
 - **Offline.** What was read last is kept in the `github` folder of the inbox, readable only by you, so the window opens with it. It includes code from private repositories. Delete the folder to remove it.
-- **Limits.** It looks at most once a minute while you use the window, less and less often when nothing changes, and not at all while the window is hidden. A PR is only read again when something in it changed. It stops when a tenth of your hourly GitHub allowance is left.
+- **Limits.** It looks at most once a minute while you use the window, less and less often when nothing changes, and at most every five minutes while the window is hidden or another one is in use. With [notifications](#notifications) off, it doesn't look at all while the window is hidden. A PR is only read again when something in it changed. It stops when a tenth of your hourly GitHub allowance is left.
 - **Turning it off.** Set `TWOUP_GH=off` to use only the local inbox. `TWOUP_GH` also takes the path of `gh` if it is somewhere unusual.
+
+## Notifications
+
+While you are not using the window, Twoup tells you when a pull request needs you: an agent sent its evidence, its checks ended, or somebody asked for your review. The app has to be open.
+
+- **Once for each revision.** And again if it had to wait and needs you once more, as when its checks run again or a postponement ends. Those that come together are a single notification. What you already had on screen is never announced, and coming back to the window takes the notification away.
+- **What it says.** The repository, the number and the title. Code, comments and requests stay in the window.
+- **Press it** to open that pull request.
+- **Turning them off.** The bell above the list. Your choice is remembered, and turning them off in one window silences the others.
+- **Where.** On Linux it uses the notifications of your desktop. A desktop that doesn't tell apps when they are hidden, such as Sway, may show the second one late and never announces the pull request that is open in the window. On macOS it needs `Twoup.app` (not `cargo run`), and the system asks you the first time.
 
 ## Shortcuts
 
@@ -187,8 +209,7 @@ Charts by load and behavior timelines are samples today. The goal is to fill the
 | --- | --- |
 | <picture>  <source media="(prefers-color-scheme: dark)" srcset="docs/images/performance-dark.webp">  <img src="docs/images/performance-light.webp" alt="Sample performance view: a chart of response time by load, before and after, with a list of metrics"></picture> | <picture>  <source media="(prefers-color-scheme: dark)" srcset="docs/images/behavior-dark.webp">  <img src="docs/images/behavior-light.webp" alt="Sample behavior view: two timelines showing that a retry delivers the same event twice"></picture> |
 
-1. **Push the answer.** Wake the agent that opened the PR, instead of waiting for it to ask.
-2. **Verdicts you can check.** Compare the request with the result and link each claim to code, scored against merged PRs with known problems.
+1. **Verdicts you can check.** Compare the request with the result and link each claim to code, scored against merged PRs with known problems.
 
 Later: a phone companion, the few diff lines behind each issue, a log of what the agent ran, and preview environments.
 
