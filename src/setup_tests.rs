@@ -377,6 +377,15 @@ fn an_import_shown_as_code_is_not_an_import() {
         ("Write `` a ` @AGENTS.md `` to import it", false),
         ("Run `make`, then @AGENTS.md", true),
         ("A lone ` and @AGENTS.md", true),
+        ("Example `\ntext` @AGENTS.md `other`", true),
+        ("Example `\n@AGENTS.md ` in two lines", false),
+        ("A lone `\n\n@AGENTS.md and `", true),
+        ("- A lone `\n- @AGENTS.md and `", true),
+        ("# A lone `\n@AGENTS.md and `", true),
+        ("A lone `\n```\ncode\n```\n@AGENTS.md and `", true),
+        (r"Use \` @AGENTS.md \` literally", true),
+        (r"Use \\` @AGENTS.md ` as code", false),
+        (r"Use `\` @AGENTS.md `other`", true),
     ] {
         assert_eq!(brings(line, "CLAUDE.md"), imports, "{line}");
     }

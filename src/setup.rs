@@ -217,13 +217,38 @@ fn choose(root: &Path) -> Vec<(String, bool)> {
 /// Whether Claude's file imports the one of all agents, which it can do anywhere in a line.
 fn brings(s: &str, file: &str) -> bool {
     let names: &[&str] = if file.contains('/') { &["@../AGENTS.md"] } else { &["@AGENTS.md", "@./AGENTS.md"] };
-    prose(s).iter().any(|(_, l)| uncoded(l).split_whitespace().any(|w| names.contains(&w.trim_end_matches(['.', ',', ';', ':', ')']))))
+    paragraphs(s).iter().any(|p| uncoded(p).split_whitespace().any(|w| names.contains(&w.trim_end_matches(['.', ',', ';', ':', ')']))))
 }
 
-/// A line without what is between backticks, where Claude imports nothing.
-fn uncoded(line: &str) -> String {
-    let (mut out, mut rest) = (String::new(), line);
+/// The lines of `prose` that go together. Code between backticks can go on in the next line, but not
+/// past an empty line, a block of code, a heading or an item of a list.
+fn paragraphs(s: &str) -> Vec<String> {
+    let item = |w: &str| matches!(w, "-" | "*" | "+") || w.strip_suffix(['.', ')']).is_some_and(|n| n.parse::<u32>().is_ok());
+    let mut out: Vec<String> = Vec::new();
+    // Where the next line starts if it goes with this one.
+    let mut next = None;
+    for (at, line) in prose(s) {
+        let first = line.split_whitespace().next().unwrap_or("");
+        let heading = first.starts_with('#');
+        match out.last_mut() {
+            Some(p) if next == Some(at) && !heading && !item(first) => p.push_str(line),
+            _ => out.push(line.into()),
+        }
+        next = (!first.is_empty() && !heading).then_some(at + line.len());
+    }
+    out
+}
+
+/// A paragraph without what is between backticks, where Claude imports nothing.
+fn uncoded(text: &str) -> String {
+    let (mut out, mut rest) = (String::new(), text);
     while let Some(at) = rest.find('`') {
+        // After a backslash it is only text. Two of them are a backslash.
+        if (at - rest[..at].trim_end_matches('\\').len()) % 2 == 1 {
+            out += &rest[..=at];
+            rest = &rest[at + 1..];
+            continue;
+        }
         let run = |s: &str| s.len() - s.trim_start_matches('`').len();
         let many = run(&rest[at..]);
         out += &rest[..at];
