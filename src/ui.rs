@@ -38,6 +38,8 @@ pub fn icon(d: &str, size: f32, c: Color) -> El {
     canvas(Shape::new().stroke_svg(d, 1.4, LineCap::Round, c).view_box(16.0, 16.0)).size(size, size).a11y_hidden()
 }
 
+pub const BELL: &str = "M4 10.500V7a4 4 0 0 1 8 0v3.500l1 1.500H3zM6.800 14h2.400";
+pub const BELL_OFF: &str = "M4 10.500V7a4 4 0 0 1 8 0v3.500l1 1.500H3zM6.800 14h2.400M2.500 2.500l11 11";
 pub const CROSS: &str = "M5.500 5.500l5 5M10.500 5.500l-5 5";
 pub const CHECK: &str = "M4.500 8.300 7 10.800 11.500 5.600";
 
@@ -134,13 +136,20 @@ pub fn tab(t: &Theme, group: &str, key: String, label: &str, on: bool, count: Op
     e
 }
 
-/// One side of a two-way switch. Wrap the options in [`switch`].
-pub fn option(t: &Theme, group: &str, key: &str, label: &str, on: bool) -> El {
+pub const SLIDER: &str = "M2.500 3.500h11v9h-11zM8 1.500v13";
+pub const SIDES: &str = "M1.500 3.500h5.500v9h-5.500zM9 3.500h5.500v9h-5.500z";
+
+/// One side of a two-way switch, in words or as an icon. Wrap the options in [`switch`].
+pub fn option(t: &Theme, group: &str, key: &str, label: &str, d: Option<&str>, on: bool) -> El {
     let mut e = row().key(key.to_owned()).role("radio").label(label.to_owned()).checked(on).focusable(true).focus_selected(on).h(24.0).px(9.0).items_center().radius(6.0);
     if on {
         e = e.paint_order(-1).child(thumb(t, group, 6.0));
     }
-    e.child(text(label.to_owned()).font(SMALL_MEDIUM).color(if on { t.text } else { t.text_2 }).single_line())
+    let ink = if on { t.text } else { t.text_2 };
+    match d {
+        Some(d) => e.help(label.to_owned()).child(icon(d, 16.0, ink)),
+        None => e.child(text(label.to_owned()).font(SMALL_MEDIUM).color(ink).single_line()),
+    }
 }
 
 pub fn switch(t: &Theme) -> El {
