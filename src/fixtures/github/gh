@@ -55,6 +55,7 @@ case "$*" in
   echo "gh: no (HTTP $how)" >&2
   exit 1
   ;;
+*closingIssuesReferences*) name=request ;;
 *graphql*number=*)
   name=one-$(printf '%s' "$*" | sed 's/.*number=\([0-9]*\).*/\1/' | tail -n 1)
   one=$(cat "$dir/$name.json" 2>/dev/null || cat "$recorded/$name.json")
@@ -101,6 +102,8 @@ file=$recorded/$name.json
 etag="W/\"$(cksum <"$file" | tr ' ' -)\""
 left=4900
 [ -f "$dir/left" ] && left=$(cat "$dir/left")
+# The linked issues are read with an allowance of their own.
+[ "$name" = request ] && [ -f "$dir/left-issues" ] && left=$(cat "$dir/left-issues")
 limits=$(printf 'X-Ratelimit-Limit: 5000\r\nX-Ratelimit-Remaining: %s\r\nX-Ratelimit-Reset: 4102444800' "$left")
 case "$*" in
 *"If-None-Match: $etag"*)

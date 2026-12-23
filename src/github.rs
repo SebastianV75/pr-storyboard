@@ -249,10 +249,8 @@ impl Pull {
 
     /// `repos/owner/name`, if it is one. It goes into an address, so nothing else may.
     pub fn api(&self) -> Option<String> {
-        let fine = |s: &str| !s.is_empty() && !s.starts_with('.') && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
-        let (owner, name) = self.repo.split_once('/')?;
         let sha = !self.head_sha.is_empty() && self.head_sha.chars().all(|c| c.is_ascii_hexdigit());
-        (fine(owner) && fine(name) && sha).then(|| format!("repos/{owner}/{name}"))
+        (own_name(&self.repo) && sha).then(|| format!("repos/{}", self.repo))
     }
 
     pub fn file(&self, dir: &Path) -> PathBuf {
@@ -500,6 +498,14 @@ impl Gh {
         Ok((listed(&a.body)?, a.until))
     }
 
+    /// Asks `query` about a pull request, and until when to leave GitHub alone.
+    pub fn about(&self, query: &str, p: &Pull) -> Result<(String, Option<u64>), Trouble> {
+        p.api().ok_or_else(odd_name)?;
+        let (owner, name) = p.repo.split_once('/').ok_or_else(odd_name)?;
+        let a = self.api(&["graphql", "--raw-field", &format!("query={query}"), "--raw-field", &format!("owner={owner}"), "--raw-field", &format!("name={name}"), "--field", &format!("number={}", p.number)])?;
+        Ok((a.body, a.until))
+    }
+
     /// The pull request as it is now. `me` is whose reviews matter.
     pub fn now(&self, p: &Pull, me: &str) -> Result<Now, Trouble> {
         p.api().ok_or_else(odd_name)?;
@@ -524,6 +530,12 @@ impl Gh {
         let at = format!("{}/pulls/{}/reviews", p.api().ok_or_else(odd_name)?, p.number);
         self.call(&["--method", "POST", &at, "--input", "-"], Some(&json!({ "commit_id": p.head_sha, "event": event, "body": body })), Some(hold)).map(|_| ())
     }
+}
+
+/// Whether it is the name of a repository, `owner/name`, and can go in an address.
+pub fn own_name(repo: &str) -> bool {
+    let fine = |s: &str| !["", ".", ".."].contains(&s) && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+    repo.split_once('/').is_some_and(|(owner, name)| fine(owner) && fine(name))
 }
 
 fn odd_name() -> Trouble {
@@ -616,20 +628,23 @@ fn listed(body: &str) -> Result<Inbox, Trouble> {
     Ok(i)
 }
 
+/// Why something is not in an answer, from the error that came with it.
+pub fn left_out(error: &Value, or: &str) -> Trouble {
+    let said = short(error["message"].as_str().unwrap_or(or), 160);
+    match error["type"].as_str() {
+        Some("RATE_LIMITED" | "RATE_LIMIT") => Trouble::Limited(now() + LATE),
+        Some("NOT_FOUND") => Trouble::Refused(404, said),
+        Some("FORBIDDEN") => Trouble::Refused(403, said),
+        _ => Trouble::Other(said),
+    }
+}
+
 fn one(body: &str) -> Result<Now, Trouble> {
     let v: Value = serde_json::from_str(body).map_err(|_| Trouble::Other("the answer could not be read".into()))?;
     let (repo, error) = (&v["data"]["repository"], &v["errors"][0]);
     let p = &repo["pullRequest"];
     let login = v["data"]["viewer"]["login"].as_str().unwrap_or_default();
-    let Some(pull) = pull(p, login).filter(|_| !login.is_empty()) else {
-        let said = short(error["message"].as_str().unwrap_or("the pull request was not in the answer"), 160);
-        return Err(match error["type"].as_str() {
-            Some("RATE_LIMITED") => Trouble::Limited(now() + LATE),
-            Some("NOT_FOUND") => Trouble::Refused(404, said),
-            Some("FORBIDDEN") => Trouble::Refused(403, said),
-            _ => Trouble::Other(said),
-        });
-    };
+    let Some(pull) = pull(p, login).filter(|_| !login.is_empty()) else { return Err(left_out(error, "the pull request was not in the answer")) };
     let state = match p["state"].as_str() {
         Some("OPEN") => State::Open,
         Some("MERGED") => State::Merged,
@@ -1227,6 +1242,8 @@ fn forget(dir: &Path, i: &Inbox) {
     for e in fs::read_dir(dir).into_iter().flatten().flatten() {
         let at = e.path();
         if at.extension().is_some_and(|x| x == "json") && !open.contains(&at) {
+            let _ = fs::remove_file(at);
+        } else if at.extension().is_some_and(|x| x == "asked") && !open.contains(&at.with_extension("json")) {
             let _ = fs::remove_file(at);
         } else if at.extension().is_some_and(|x| x == "artifacts") && !open.contains(&at.with_extension("json")) && e.file_type().is_ok_and(|t| t.is_dir()) {
             let _ = fs::remove_dir_all(at);

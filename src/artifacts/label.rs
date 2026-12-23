@@ -66,9 +66,13 @@ pub fn plain(name: &str) -> &str {
     name
 }
 
+/// What can't be seen, and could hide or reorder the words around it.
+pub fn hidden(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
+}
+
 /// Somebody else's words on one line, without what could hide or reorder them.
 pub fn clean(s: &str, most: usize) -> String {
-    let hidden = |c: char| matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' | '\u{ad}');
     let fine: String = s.chars().filter(|&c| !hidden(c)).map(|c| if c.is_control() { ' ' } else { c }).collect();
     let mut out = String::with_capacity(fine.len());
     for w in fine.split_whitespace() {

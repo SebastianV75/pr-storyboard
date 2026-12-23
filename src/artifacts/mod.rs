@@ -11,6 +11,7 @@ mod page;
 use crate::data::{Capture, Shots};
 use crate::github::{Gh, Pull, Trouble, private, seconds, too_much};
 use crate::inbox::{keep, now, read};
+pub use label::hidden;
 use label::{Say, clean, plain, say};
 use page::{Page, Shot};
 use rune::Waker;

@@ -1364,3 +1364,36 @@ fn a_request_of_many_short_lines_is_held_too() {
         }
     }
 }
+
+#[test]
+fn what_was_asked_is_forgotten_with_its_pull_request() {
+    let fake = Fake::new("forget-asked");
+    let (dir, mut i) = (fake.0.join("github"), fake.inbox());
+    let files: Vec<PathBuf> = i.pulls.iter().map(|p| p.file(&dir).with_extension("asked")).collect();
+    for p in &i.pulls {
+        crate::request::ask(&dir, &fake.gh(), p, &mut 0);
+    }
+    assert!(files.iter().all(|f| f.exists()));
+    i.pulls.remove(0);
+    forget(&dir, &i);
+    assert!(!files[0].exists() && files[1..].iter().all(|f| f.exists()));
+}
+
+/// Reads from the real GitHub the pull requests in the list of `TWOUP_LIVE`, and keeps them there.
+/// The scenes `github-1` and on can then be drawn with `TWOUP_DIR` set to it.
+#[test]
+#[ignore = "uses the network and the account of gh"]
+fn live() {
+    let dir = PathBuf::from(std::env::var("TWOUP_LIVE").unwrap()).join("github");
+    let list: Inbox = read(&dir.join("inbox.json")).unwrap();
+    for p in &list.pulls {
+        let mut kept = Kept::default();
+        let start = Instant::now();
+        let (_, _, trouble) = kept.refresh(&find().unwrap(), p);
+        println!("#{} in {:?}: trouble {trouble:?}", p.number, start.elapsed());
+        keep(&dir, p.file(&dir).file_name().unwrap().to_str().unwrap(), &kept).unwrap();
+        let start = Instant::now();
+        let told = crate::request::ask(&dir, &find().unwrap(), p, &mut 0);
+        println!("    {:?} linked issues in {:?}, trouble {:?}", told.request.map(|r| r.issues.len()), start.elapsed(), told.trouble);
+    }
+}

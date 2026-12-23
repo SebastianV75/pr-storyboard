@@ -45,6 +45,7 @@ cargo run -- --list-scenes
 | `src/inbox.rs` | The folder shared with agents: stories, answers and watching for new ones |
 | `src/github.rs` | Reading PRs and sending decisions through `gh`, and what is kept on disk |
 | `src/artifacts/` | What is published on a PR in GitHub: `page.rs` takes the pictures out of a page without running it, `label.rs` tells which are before and after, and `mod.rs` checks them and keeps them on disk |
+| `src/request.rs` | What was asked for: the issues linked to a PR |
 | `src/published.rs` | The *Artifacts* evidence in the window |
 | `src/outbox.rs` | Decisions on their way to GitHub: the wait, the last look before sending, and what went wrong. Its `Rules` hold what could work another way |
 | `src/service.rs` | The service that owns the inbox and sends to GitHub, for the windows connected to it. See [docs/SERVICE.md](docs/SERVICE.md) |
