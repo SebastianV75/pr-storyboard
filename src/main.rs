@@ -19,6 +19,7 @@ mod outbox;
 mod published;
 mod request;
 mod service;
+mod setup;
 mod shoot;
 mod theme;
 mod ui;

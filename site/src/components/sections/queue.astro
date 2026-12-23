@@ -1,0 +1,61 @@
+---
+import { ChevronRight, CircleCheck, CircleDot } from "lucide-preact";
+import Comparison from "@/components/line/comparison.astro";
+import PairedHeading from "@/components/line/paired-heading.astro";
+import { Stage } from "@/components/line/stage";
+
+// The list of the app's sample pull requests, as in its screenshot, in the app's order. `was` is the
+// place of each one in the list of titles, newest first.
+const pulls = [
+  { title: "Add CSV export to invoices", repo: "sam/harbor-web", age: "now", reason: "Checks pass. 2 parts changed.", was: 0 },
+  { title: "Fix date picker cut off on phones", repo: "sam/harbor-web", age: "2h", reason: "Checks pass. No captures.", was: 3 },
+  { title: "Rewrite the empty projects page", repo: "sam/harbor-web", age: "55m", reason: "Checks fail. No captures.", was: 1, tone: "problem" },
+  { title: "Move sessions to Redis", repo: "sam/harbor-api", age: "1h", reason: "Has conflicts. Checks pass. No captures.", was: 2, tone: "problem" },
+  { title: "Speed up the invoice list", repo: "sam/harbor-api", age: "3h", reason: "Checks pass. No captures.", was: 4, tone: "ready" },
+];
+---
+
+<Comparison id="queue" rest={38} narrow={4} class="flex flex-col gap-10 py-section">
+  <PairedHeading before="A list of pull requests." after="What needs you, and why." />
+  {/* At its narrow rest there is no room left of the line: half a label would show. */}
+  <Stage name="pull requests" labels={["Titles", "Sorted"]} className="grid min-h-124 grid-cols-1 [&>div:nth-child(-n+2)]:static [&>div:nth-child(-n+2)]:[grid-area:1/1] [&_[data-line-move]>span:first-child]:hidden wide:[&_[data-line-move]>span:first-child]:flex">
+    <div slot="before" class="h-full pr-page pt-14 pl-[calc(var(--rest-narrow)+--spacing(8))] wide:w-(--rest) wide:pr-half-gutter wide:pl-page">
+      <p class="h-8 type-note text-soft">Newest first</p>
+      <ol>
+        {pulls.toSorted((a, b) => a.was - b.was).map(({ title }) => <li class="flex min-h-16 items-center type-lead">{title}</li>)}
+      </ol>
+    </div>
+    <div slot="after" class="h-full bg-panel pt-14 pr-page pl-[calc(var(--rest-narrow)+--spacing(8))] wide:pl-[calc(var(--rest)+var(--spacing-half-gutter))]">
+      <div class="max-w-xl">
+        <p class="h-8 type-note text-soft">To decide</p>
+        <ul data-arrive data-sort>
+          {pulls.map(({ title, repo, age, reason, was, tone }, i) => (
+            // A row that goes up passes over the ones that go down.
+            <li data-was={was} class:list={["flex min-h-16 items-center gap-3 bg-panel", was > i && "relative z-over"]}>
+              {tone === "ready" ? (
+                <CircleCheck aria-hidden="true" class="size-4 shrink-0 text-good" />
+              ) : (
+                <CircleDot aria-hidden="true" class:list={["size-4 shrink-0", tone === "problem" ? "text-bad" : "text-soft"]} />
+              )}
+              <div class="min-w-0 grow">
+                <p class="flex items-baseline gap-2">
+                  <span class="min-w-0 grow type-lead font-medium">{title}</span>
+                  <span class="type-note text-soft">{age}</span>
+                </p>
+                <p class="type-note text-soft">
+                  <span class="mr-2 hidden type-data sm:inline">{repo}</span>
+                  <span data-reason>{reason}</span>
+                </p>
+              </div>
+            </li>
+          ))}
+        </ul>
+        <p class="flex h-12 items-center gap-3 text-soft">
+          <ChevronRight aria-hidden="true" class="size-4 shrink-0" />
+          Waiting 2
+        </p>
+      </div>
+    </div>
+  </Stage>
+  <p class="px-page type-note text-soft">Sample pull requests.</p>
+</Comparison>

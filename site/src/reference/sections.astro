@@ -1,0 +1,35 @@
+---
+// Sections of the landing page with the line, on their own. Like the page of components, it only
+// exists in `npm run dev`, where their tests run. The first one stands where the hero goes: the line
+// opens on a section that rests at 50.
+import Comparison from "@/components/line/comparison.astro";
+import Line from "@/components/line/line.astro";
+import { Stage } from "@/components/line/stage";
+import Answer from "@/components/sections/answer.astro";
+import Numbers from "@/components/sections/numbers.astro";
+import Queue from "@/components/sections/queue.astro";
+import Page from "@/layouts/page.astro";
+---
+
+<Page title="Sections · Twoup">
+  <main>
+    <Line />
+    <Comparison rest={50}>
+      <div class="first"><Stage name="first stage"><p slot="before">The hero goes here.</p></Stage></div>
+    </Comparison>
+    <Answer />
+    <Queue />
+    <Numbers />
+    <div class="end">The end.</div>
+  </main>
+</Page>
+
+<style is:global>
+  .first > [data-stage] {
+    height: 56rem;
+  }
+  .end {
+    min-height: 90vh;
+    padding: 0 var(--page);
+  }
+</style>

@@ -65,9 +65,12 @@
   --band: 1rem;
   --middle: 50vh; /* where the handle of the line stands before lib/line.ts places it */
   --stage: 30rem; /* the height of a comparison of two pages: the whole diff of the hero fits */
+  --stage-tall: 26.25rem; /* a comparison with no copy above it but its heading */
   @variant wide {
     /* What is left of the first screen under the hero's copy, so its whole comparison is in view. */
     --stage: clamp(30rem, 100svh - 26rem, 35rem);
+    /* As tall as a wide page asks, and never so tall that its buttons leave the screen. */
+    --stage-tall: clamp(26.25rem, min(64vw, 100svh - 14rem), 35rem);
   }
   @variant sm {
     --page: 1.5rem;
@@ -118,7 +121,6 @@
   --color-capture-mark: #2864d8;
   --color-capture-ring: oklch(48.8% 0.243 264.376);
   --color-capture-tag: #2c2c2a;
-  --color-capture-tag-hover: #171817;
   --color-on-capture-tag: #ffffff;
 
   /* A diff is dark in both themes, as a capture is light in both. */
@@ -154,6 +156,7 @@
   --spacing-section: var(--section); /* above and below a section */
   --spacing-band: var(--band); /* above what takes the full width of a section */
   --spacing-stage: var(--stage);
+  --spacing-stage-tall: var(--stage-tall);
   --spacing-stack: 1.5rem; /* between the parts of a section */
   --spacing-gutter: 4rem; /* between two columns */
   --spacing-half-gutter: 2rem; /* from a column to the seam */
@@ -190,7 +193,7 @@
   --z-index-over: 10; /* over its neighbors */
   --z-index-skip: 20; /* over the page */
 
-  /* MOTION. How long the seam of the demo takes to move by itself is in components/demo/use-seam.ts. */
+  /* MOTION. How long the line takes to move by itself is in lib/line.ts. */
   --default-transition-duration: 150ms;
   --default-transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
   --transition-duration-press: var(--time-press);
@@ -198,14 +201,8 @@
   --ease-develop: cubic-bezier(0.3, 0, 0.1, 1); /* the line, when it moves by itself */
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1); /* what enters or answers */
   --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1); /* what goes from one place to another */
-  --animate-develop: develop 1.1s var(--ease-develop) 0.25s backwards;
   --animate-open: open 1.1s var(--ease-develop) 0.25s backwards;
 
-  @keyframes develop {
-    from {
-      --split: 88%;
-    }
-  }
   @keyframes open {
     from {
       --split: 94%;
@@ -238,6 +235,16 @@
   font-weight: 600;
   @variant wide {
     font-size: clamp(2.75rem, 5.4vw, 5.25rem);
+  }
+}
+/* A number compared with another, as large as the narrow side of the line lets it be. */
+@utility type-metric {
+  font-size: min(19vw, 9rem);
+  line-height: 0.9;
+  letter-spacing: -0.045em;
+  font-weight: 600;
+  @variant wide {
+    font-size: min(12vw, 11.875rem);
   }
 }
 /* For a page that is only a message. */

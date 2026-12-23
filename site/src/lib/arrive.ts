@@ -13,6 +13,8 @@ export interface Piece {
 
 const pieces = new Map<Element, Piece>();
 let observer: IntersectionObserver | undefined;
+/** For what is in a stage of a narrow screen: its own line crosses it as it comes up. */
+let covered: IntersectionObserver | undefined;
 /** Tells when what is playing goes out of sight. */
 let leaving: IntersectionObserver | undefined;
 
@@ -22,29 +24,39 @@ function observe() {
   reduced.addEventListener("change", () => reduced.matches && all());
   addEventListener("beforeprint", all);
   leaving = new IntersectionObserver((entries) => {
-    for (const { target, isIntersecting } of entries) if (!isIntersecting) finish(target);
+    // A piece the line covers also counts as not intersecting, and it is still in view.
+    for (const { target, isIntersecting, boundingClientRect: box } of entries)
+      if (!isIntersecting && (box.bottom <= 0 || box.top >= innerHeight)) finish(target);
   });
+  // A piece arrives when its top is at 80% of the height of the window.
+  observer = arrivals("-20%");
+  // By 45% the line of a narrow stage is at its rest, or nearly: docs/LANDING.md, "By section".
+  covered = arrivals("-55%");
+}
+
+function arrivals(below: string) {
   return new IntersectionObserver(
-    (entries) => {
+    (entries, own) => {
       for (const { target, isIntersecting } of entries) {
         if (!isIntersecting) continue;
-        observer!.unobserve(target);
+        own.unobserve(target);
         leaving!.observe(target);
         pieces.get(target)?.play();
       }
     },
-    // A piece arrives when its top is at 80% of the height of the window.
-    { rootMargin: "0px 0px -20% 0px" },
+    { rootMargin: `0px 0px ${below} 0px` },
   );
 }
 
 /** Plays a piece once when `element` arrives. Returns what forgets it. */
 export function arrive(element: Element, piece: Piece = marked(element)) {
   if (matchMedia("(prefers-reduced-motion: reduce)").matches || element.getBoundingClientRect().top < innerHeight) return () => {};
-  observer ??= observe();
+  if (!observer) observe();
   pieces.set(element, piece);
   piece.wait();
-  observer.observe(element);
+  // As `WIDE` in lib/line.ts: wider than this, one line crosses the page between the stages.
+  const own = !matchMedia("(width > 900px)").matches && element.closest("[data-stage]");
+  (own ? covered : observer)!.observe(element);
   return () => forget(element);
 }
 
@@ -57,6 +69,7 @@ export function finish(element: Element) {
 
 function forget(element: Element) {
   observer?.unobserve(element);
+  covered?.unobserve(element);
   leaving?.unobserve(element);
   pieces.delete(element);
 }
@@ -65,19 +78,25 @@ function forget(element: Element) {
 function marked(element: Element): Piece {
   return {
     wait() {
-      if (element.matches("[data-sort]")) measure(element);
       element.setAttribute("data-motion", "waiting");
+      // Also when the list changes size before it arrives, with other rows than the first time.
+      if (element.matches("[data-sort]")) new ResizeObserver(() => element.getAttribute("data-motion") === "waiting" && measure(element)).observe(element);
     },
     play: () => element.setAttribute("data-motion", "playing"),
-    finish: () => element.removeAttribute("data-motion"),
+    finish() {
+      element.removeAttribute("data-motion");
+      // A transition that is already running goes on without the attribute.
+      for (const running of element.getAnimations({ subtree: true })) running.finish();
+    },
   };
 }
 
 /** How far each row is from where it was. `data-was` is its place in the first order, from 0. */
 function measure(list: Element) {
   const rows = [...list.children].filter((e): e is HTMLElement => e instanceof HTMLElement && "was" in e.dataset);
-  const boxes = rows.map((row) => row.getBoundingClientRect());
-  const gap = rows.length > 1 ? boxes[1].top - boxes[0].bottom : 0;
+  // Where each row is laid out, whatever moves it for now.
+  const boxes = rows.map(({ offsetTop, offsetHeight }) => ({ top: offsetTop, height: offsetHeight }));
+  const gap = rows.length > 1 ? boxes[1].top - boxes[0].top - boxes[0].height : 0;
   let top = boxes[0]?.top ?? 0;
   for (const row of rows.toSorted((a, b) => Number(a.dataset.was) - Number(b.dataset.was))) {
     const at = rows.indexOf(row);

@@ -26,28 +26,33 @@ interface Props {
  */
 export function Capture({ sample = "invoices", after, outline, alt, rows, kb, className }: Props) {
   if (sample === "file") return <Exported after={after} rows={rows} kb={kb} className={className} />;
-  const draw = pages[sample];
+  const picker = sample === "picker";
+  const drawings = [size, narrow].map(({ w, h }) => {
+    const small = w === narrow.w;
+    return (
+      <svg
+        key={w}
+        viewBox={`0 0 ${picker ? phones[small ? 1 : 0].w + 20 : w} ${h}`}
+        preserveAspectRatio="xMidYMin meet"
+        className={cn("size-full font-sans tabular-nums select-none", small ? "hidden @max-wide-capture:block" : "block @max-wide-capture:hidden")}
+        aria-hidden="true"
+        focusable="false"
+      >
+        {picker ? pickerPage(phones[small ? 1 : 0], after, outline) : pages[sample](w, after, outline)}
+      </svg>
+    );
+  });
   return (
     <div
       role={alt ? "img" : undefined}
       aria-label={alt}
       aria-hidden={alt ? undefined : true}
       className={cn("@container size-full", className)}
-      style={{ background: sample === "picker" ? paint.backdrop : paint.page }}
+      style={{ background: picker ? paint.backdrop : paint.page }}
     >
-      {[size, narrow].map(({ w, h }) => (
-        <svg
-          key={w}
-          viewBox={`0 0 ${w} ${h}`}
-          // The picker stands to the right, where the line can cross it.
-          preserveAspectRatio={sample === "picker" ? "xMaxYMin meet" : "xMidYMin meet"}
-          className={cn("size-full font-sans tabular-nums select-none", w === size.w ? "block @max-wide-capture:hidden" : "hidden @max-wide-capture:block")}
-          aria-hidden="true"
-          focusable="false"
-        >
-          {draw(w, after, outline)}
-        </svg>
-      ))}
+      {/* What changed is at the right edge of the phone, where a line can't show both sides of it. So
+          each side has its own phone, on its side of where Look's line rests: at 31% and at 81%. */}
+      {picker ? <div className={cn("relative h-full w-19/50", after ? "left-31/50" : "left-3/25")}>{drawings}</div> : drawings}
     </div>
   );
 }
@@ -71,9 +76,12 @@ const invoicePage: Draw = (width, after, outline) => {
   const end = width - (small ? pad : 32);
   // The buttons stand at the right end: CSV moves over when the PDF one goes.
   const csv = end - (after === 1 ? 208 : 100);
-  const toast = small ? 250 : 312;
+  // Narrow enough that the line at its rest uncovers its middle on the widest phone.
+  const toast = small ? 200 : 312;
   const columns = [pad, pad + (width - 2 * pad) * 0.172, pad + (width - 2 * pad) * 0.534, pad + (width - 2 * pad) * 0.694];
-  const file = after === 1 ? "1,284 rows, 212 kB" : "4 rows, 1 kB";
+  // A narrow notice says only the rows, so the line at its rest doesn't cut the number in two.
+  const [rows, kB] = after === 1 ? ["1,284 rows", "212 kB"] : ["4 rows", "1 kB"];
+  const file = small ? rows : `${rows}, ${kB}`;
   return (
     <>
       {t(pad, 24, "Invoices", 21, 650, paint.ink)}
@@ -150,8 +158,9 @@ const chartPage: Draw = (width, after, outline) => {
   const small = width < size.w;
   const [business, starter] = after ? paint.newSeries : paint.series;
   const end = width - 28;
-  // On a narrow page the legend goes under the title.
-  const [x, y] = small ? [28, 58] : [556, 30];
+  // On a narrow page the legend is stacked at the right, past where the line rests.
+  const [x, y] = small ? [270, 22] : [556, 30];
+  const second = small ? [x, y + 22] : [x + 96, y];
   const step = (end - 82) / 8;
   const bar = small ? step * 0.34 : 30;
   const values = [[92, 58], [118, 66], [109, 81], [146, 88], [172, 96], [163, 120], [205, 131], [238, 142]];
@@ -161,8 +170,8 @@ const chartPage: Draw = (width, after, outline) => {
       {t(28, 24, "Revenue by plan", 19, 650, paint.ink)}
       <rect x={x} y={y + 3} width="11" height="11" rx="3" fill={business} />
       {t(x + 18, y, "Business", 12.5, 400, paint.ink)}
-      <rect x={x + 96} y={y + 3} width="11" height="11" rx="3" fill={starter} />
-      {t(x + 114, y, "Starter", 12.5, 400, paint.ink)}
+      <rect x={second[0]} y={second[1] + 3} width="11" height="11" rx="3" fill={starter} />
+      {t(second[0] + 18, second[1], "Starter", 12.5, 400, paint.ink)}
       {!small && t(744, 30, "Last 8 months", 12.5, 400, paint.muted)}
       {["$80k", "$60k", "$40k", "$20k", "$0"].map((label, i) => (
         <g key={label}>
@@ -180,21 +189,30 @@ const chartPage: Draw = (width, after, outline) => {
           </g>
         );
       })}
-      {after && marks([small ? [22, 55, 182, 22] : [540, 24, 312, 30]], outline)}
+      {after && marks([small ? [264, 21, 96, 40] : [540, 24, 312, 30]], outline)}
     </>
   );
 };
 
-const pickerPage: Draw = (width, after, outline) => {
-  // A phone, cut off at the bottom like a cropped capture.
-  const [x, y, w] = [(width - size.w) / 2 + 290, 24, 300];
-  const cell = after ? 36 : 40;
-  const left = after ? 14 : 96;
+const pages = { invoices: invoicePage, charts: chartPage };
+
+/** The wide phone is the app's; the narrow one has a smaller calendar. Each pair is before and after. */
+const phones = [
+  { w: 300, cell: [40, 36], left: [96, 14] },
+  { w: 180, cell: [26, 22], left: [60, 3] },
+] as const;
+
+const pickerPage = ({ w, cell: cells, left: lefts }: (typeof phones)[number], after?: Revision, outline?: Props["outline"]) => {
+  const [x, y, side] = [10, 24, after ? 1 : 0];
+  const cell = cells[side];
+  const left = lefts[side];
   const top = y + 128;
+  // Taller than any stage, so the phone is always cut off at the bottom, like a cropped capture.
+  const tall = size.h * 2;
   return (
     <>
-      <rect x={x - 8} y={y - 8} width={w + 16} height={size.h} rx="34" fill={paint.phone} />
-      <rect x={x} y={y} width={w} height={size.h} rx="27" fill={paint.page} />
+      <rect x={x - 8} y={y - 8} width={w + 16} height={tall} rx="34" fill={paint.phone} />
+      <rect x={x} y={y} width={w} height={tall} rx="27" fill={paint.page} />
       {t(x + 20, y + 26, "New invoice", 18, 650, paint.ink)}
       {t(x + 20, y + 64, "Due date", 12, 500, paint.muted)}
       <rect x={x + 20.5} y={y + 84.5} width={w - 41} height="35" rx="6.5" fill="none" stroke={paint.field} />
@@ -209,20 +227,19 @@ const pickerPage: Draw = (width, after, outline) => {
         {Array.from({ length: 31 }, (_, i) => {
           const center = left + 10 + ((i % 7) + 0.5) * cell;
           const row = 68 + Math.floor(i / 7) * 36;
+          const dot = Math.min(30, cell);
           return (
             <g key={i}>
-              {i === 16 && <rect x={center - 15} y={row} width="30" height="30" rx="15" fill={paint.accent} />}
+              {i === 16 && <rect x={center - dot / 2} y={row + (30 - dot) / 2} width={dot} height={dot} rx={dot / 2} fill={paint.accent} />}
               {t(center, row + 6.5, String(i + 1), 13, 400, i === 16 ? paint.page : paint.ink, "middle")}
             </g>
           );
         })}
       </svg>
-      {after && marks([[x + 10, 150, 280, 270]], outline)}
+      {after && marks([[x + 5, 150, w - 10, 270]], outline)}
     </>
   );
 };
-
-const pages = { invoices: invoicePage, charts: chartPage, picker: pickerPage };
 
 /** The file the button gives. Its numbers are text, so a section can roll them. */
 function Exported({ after = 1, rows, kb, className }: Pick<Props, "after" | "rows" | "kb" | "className">) {

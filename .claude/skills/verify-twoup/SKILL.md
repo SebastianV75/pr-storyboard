@@ -12,7 +12,7 @@ evidence, and report what you ran and what it said, including what you could not
 
 | Surface | Code | Guide |
 | --- | --- | --- |
-| Agent CLI: `add`, `reply`, `guide` | `src/cli.rs` | [`features/agent-cli.md`](features/agent-cli.md) |
+| Agent CLI: `add`, `reply`, `setup`, `guide` | `src/cli.rs`, `src/setup.rs` | [`features/agent-cli.md`](features/agent-cli.md) |
 | Desktop window | `src/main.rs`, `src/view.rs` | [`features/desktop-app.md`](features/desktop-app.md) |
 | Website | `site/` | [`features/landing-site.md`](features/landing-site.md) |
 
@@ -20,7 +20,7 @@ evidence, and report what you ran and what it said, including what you could not
 
 ```bash
 scripts/verify.sh doctor            # tools and files
-scripts/verify.sh cli               # build, then add and reply against a throwaway inbox
+scripts/verify.sh cli               # build, then add, reply and setup in throwaway folders
 scripts/verify.sh site              # build the website, then run its tests
 scripts/verify.sh clean --dry-run   # what clean would remove, and what other tasks left
 scripts/verify.sh clean             # remove this task's evidence, once you no longer need it
