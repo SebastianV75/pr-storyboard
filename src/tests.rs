@@ -1393,6 +1393,27 @@ fn a_large_window_shows_larger_captures_read_at_that_size() {
 }
 
 #[test]
+fn the_repository_over_the_list_never_goes_under_the_buttons() {
+    for (size, long) in [(960.0, false), (1100.0, false), (1440.0, false), (960.0, true), (1100.0, true), (1440.0, true)] {
+        let mut s = App::new();
+        // A repository in another account with the same name shows both with the owner.
+        let repo = "harbor-company/harbor-web-storefront";
+        if long {
+            for (at, repo) in [(0, repo), (1, "harbor/harbor-web-storefront")] {
+                s.prs[at] = Box::leak(Box::new(data::Pr { repo, ..*s.prs[at] }));
+            }
+        }
+        s.repo = Some(if long { repo } else { "harbor-web" });
+        let mut rt = Runtime::new(s, view::view, (size, 600.0), Env::new(true, 1.0));
+        settle(&mut rt);
+        let ([x, _, w, _], [next, ..]) = (rect(&rt, "clear-repo"), rect(&rt, "keys"));
+        assert!(w > 60.0 && x + w <= next, "{size} {long}: {x} + {w} and {next}");
+        click(&mut rt, "clear-repo");
+        assert_eq!((rt.state.repo, rt.state.updates.open), (None, false));
+    }
+}
+
+#[test]
 fn a_row_picture_compares_a_change_at_the_edge_and_stays_small() {
     let dir = Dir::new("thumb-edge");
     let shot = |name: &str, [w, h]: [u32; 2]| {
