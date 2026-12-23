@@ -55,6 +55,7 @@ case "$*" in
   echo "gh: no (HTTP $how)" >&2
   exit 1
   ;;
+*closingIssuesReferences*) name=request ;;
 *graphql*number=*)
   name=one-$(printf '%s' "$*" | sed 's/.*number=\([0-9]*\).*/\1/' | tail -n 1)
   one=$(cat "$dir/$name.json" 2>/dev/null || cat "$recorded/$name.json")
@@ -65,6 +66,24 @@ case "$*" in
   exit 0
   ;;
 *graphql*) name=inbox ;;
+*/artifacts\?*)
+  # What is published: `artifacts-1.json` and so on, or the status in `no-artifacts`.
+  all="$*"
+  name=artifacts-${all##*&page=}
+  # Asked for one by one: `artifact-1.json` and so on, and nothing after the last.
+  case "$all" in *per_page=1\&*)
+    name=artifact-${all##*&page=}
+    [ -f "$dir/$name.json" ] || echo '[]' >"$dir/$name.json"
+    ;;
+  esac
+  [ -f "$dir/$name.huge" ] && { printf 'HTTP/2.0 200 OK\r\n\r\n'; head -c 5000000 /dev/zero | tr '\0' ' '; exit 0; }
+  if [ ! -f "$dir/$name.json" ]; then
+    no=$(cat "$dir/no-artifacts" 2>/dev/null || echo 404)
+    printf 'HTTP/2.0 %s No\r\n\r\n{"message":"Resource not accessible by personal access token"}' "$no"
+    echo "gh: no (HTTP $no)" >&2
+    exit 1
+  fi
+  ;;
 */files\?*) name=files ;;
 */check-runs\?*) name=check-runs ;;
 */status\?*) name=status ;;
@@ -83,6 +102,8 @@ file=$recorded/$name.json
 etag="W/\"$(cksum <"$file" | tr ' ' -)\""
 left=4900
 [ -f "$dir/left" ] && left=$(cat "$dir/left")
+# The linked issues are read with an allowance of their own.
+[ "$name" = request ] && [ -f "$dir/left-issues" ] && left=$(cat "$dir/left-issues")
 limits=$(printf 'X-Ratelimit-Limit: 5000\r\nX-Ratelimit-Remaining: %s\r\nX-Ratelimit-Reset: 4102444800' "$left")
 case "$*" in
 *"If-None-Match: $etag"*)

@@ -7,7 +7,7 @@
 ## Visual system
 
 - Keep the interface neutral, with dark and light themes. Dark anchors: `#0A0A0A` ground, `#121212` panel, `#242422` raised surface, `#F2F2EF` text. Light anchors: `#F2F2EF` ground, `#FFFFFF` panel, `#E8E8E4` raised surface, `#171817` text.
-- Amber `#FFB020` is the signature seam between before and after. Use it sparingly for the comparison boundary and its slider handle.
+- Amber `#FFB020` is the signature seam between before and after. Use it only where a before meets an after: the comparison and its handle, and the line in the pictures of the list. It never marks a selection, a warning or a button.
 - Keep semantic red for problems (`#F2655C`) and green for improvements (`#58B884`). Do not use either as general decoration.
 - Keep Inter for readable interface text and IBM Plex Mono for repository names, PR numbers, measurements, and compact labels. Inter Tight may be used for large display copy where bundled and available.
 - Preserve the existing two-panel icon. The amber seam can inform the slider, but should not add ornamental marks to the icon.
@@ -18,7 +18,10 @@ Everything in the window is two sides and what is between them.
 
 - The page of a pull request starts with what was asked. With findings, it starts as a before and after: what was asked on the left, what came back on the right. In a small window they stack, in that order. Without findings, the evidence itself is what came back.
 - The evidence is the largest thing in the window. In the window the app opens with, all of a capture is in sight without scrolling. What goes above it earns its line.
+- Never guess which capture is from before. What a page published on GitHub doesn't say clearly is shown as a capture alone, with no seam, and what is from an earlier commit says so next to its name.
 - Nothing opens empty. Without captures or measurements, the page starts on the checks if they fail, and on the code if they don't.
+- The list is a contact sheet. Each row carries a small before and after with the seam in the same place in every row: the part of the capture that changed, the first measurement, or the code taken away and added, drawn as in the logo (before in outline, after solid). A small window leaves them out so the words fit.
+- No dead ends. Whatever stops the window says what happened, what to do about it, and offers that as a button in the same place: sign in, try again, see why a check failed. Trying again always answers, even with the same words. The amber stays out of it.
 - Controls give way before evidence does: in a small window they become icons on the line of the tabs.
 
 ## Voice

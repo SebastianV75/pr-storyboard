@@ -6,6 +6,66 @@ All runtime and benchmark numbers are the **median of 5 runs** (after 1 warmup) 
 
 ---
 
+## Published Captures and Linked Issues: What They Add
+
+Both are read from GitHub on other threads, so the window never waits for them.
+
+| Reading a real pull request | Time |
+| --- | --- |
+| What is published on it, 12 pull requests with 0 to 6 captures | `0.70–1.07 s` |
+| Code, checks and comments, with the linked issues at the same time, 18 pull requests | `0.52–0.70 s` |
+| The linked issues alone | `0.34–0.48 s` |
+
+The linked issues are read apart, on a thread of their own: a slow answer, a failed one or a spent allowance never holds back the code or the checks. They are read again when the pull request changes, or 10 minutes later. What was read before opens from disk.
+
+Going down a list of real pull requests with `j` and `k`, with the same build and the same list (5 runs after 1 warmup, median with the range):
+
+| Frame CPU, `1440x900`, development build | Without what is published | With it |
+| --- | --- | --- |
+| A key, p50 | `2.40 ms` `[2.13–2.49]` | `3.31 ms` `[3.17–3.92]` |
+| A key, p95 | `3.26 ms` `[3.15–3.60]` | `4.96 ms` `[4.60–5.62]` |
+| The slowest frame | `3.79 ms` `[3.39–4.07]` | `6.09 ms` `[5.44–6.56]` |
+
+The table is about the captures only. There is more to draw, and it stays inside the `8.3 ms` of a 120 Hz screen even without the optimizations of a release. To repeat it, put an `inbox.json` in the `github` folder of an empty one:
+
+```sh
+export TWOUP_LIVE=/path/to/that/folder
+cargo test published::tests::live -- --ignored --nocapture
+cargo test github::tests::live -- --ignored --nocapture
+cargo test perf_walk -- --ignored --nocapture
+```
+
+---
+
+## Evidence First, Pictures in the List and Large Windows
+
+What the review page, the pictures of each row, the shortcuts panel and the larger captures cost. "Before" is `main` at `0fdb120`; "after" is this change on top of `520b117`, so it also carries the update panel, the notices and the service that came in between. Rune's headless host, release build with `rune/tooling,rune/frame-profile`, scale 1, 120 fps, median of 5 runs after 1 warmup (3 runs at `2400x1350`).
+
+| `1440x900` | Before | After |
+| --- | --- | --- |
+| First-frame CPU, sample PRs | `13.06 ms` `[12.94–13.33]` | `15.68 ms` `[15.46–18.97]` |
+| First-frame CPU, 200 PRs | `10.44 ms` `[10.13–11.23]` | `12.14 ms` `[11.75–12.64]` |
+| First pixels, sample PRs / 200 PRs | `167.7` / `143.8 ms` | `176.2` / `143.8 ms` |
+| Dragging the divider, p50 / p95 | `0.86` / `0.91 ms` | `0.97` / `1.02 ms` |
+| Scrolling 200 PRs, p50 / p95 | `0.21` / `2.15 ms` | `0.30` / `2.92 ms` |
+| Peak `VmHWM`, scrolling 200 PRs | `185.5 MiB` `[183.0–186.5]` | `194.6 MiB` `[193.9–197.9]` |
+| Peak `VmHWM`, walking 20 PRs of `2880×1800` | `245.1 MiB` `[228.2–246.4]` | `266.5 MiB` `[264.6–267.8]` |
+
+| `2400x1350` | Before | After |
+| --- | --- | --- |
+| Dragging the divider, p50 / p95 | `0.86` / `0.91 ms` | `0.97` / `1.01 ms` |
+| Walking 20 PRs, frame p95 | `0.74 ms` `[0.63–0.74]` | `2.07 ms` `[1.82–2.53]` |
+| Peak `VmHWM`, walking 20 PRs of `2880×1800` | `245.5 MiB` `[244.0–246.2]` | `286.5 MiB` `[282.7–286.9]` |
+
+- Everything got a little slower and heavier, and frames stay far under 8 ms.
+- **First-frame CPU is at the edge of its 16 ms budget**, and one run went over it.
+- **The 20 PR walk was already over its 200 MiB budget in this setup**, before this change. It adds 21 MiB in the usual window and 41 MiB in a large one.
+- Captures are read at one of three sizes (`view::SIZES`): `1320×640`, `1540×770` or `1760×900` pt, the first that holds what the window draws. A window needs to be taller than about 1020 pt for more than the first.
+- At most 32 row pictures are kept, of at most 400,000 pixels each.
+- Not measured: a real window, and scales other than 1.
+
+---
+
 ## Captures at 1320 pt: What Changed
 
 Captures went from `1040` to `1320` pt wide after the numbers further down were taken. Measured again on the same machine, comparing three builds: the same code with the old limit (`1040`), `main` at `8a78fc5` (`1320`), and this change. Other work was running on the machine, so compare columns with each other and not with the older tables.
@@ -43,7 +103,7 @@ The differences between columns are smaller than the spread between runs (`0.94�
 
 **The `148.3 MiB` below is not comparable.** That walk ran without `--realtime`: frames went by faster than the captures could be decoded, so many were never in memory. With `--realtime` the same commit (`559845b`) peaks at `214.4 MiB`.
 
-**Tall captures still cost memory.** With the `4000` pt height limit of pull request #4, walking captures drawn `4000` pt tall peaks at `370.7 MiB` `[353.6–388.0]` and settles at `162.9 MiB`, against `217.2 MiB` for `2880×1800` in that same build. That was measured without the launch fix above. This branch keeps the `640` pt limit.
+**Tall captures still cost memory.** With the `4000` pt height limit of pull request #4, walking captures drawn `4000` pt tall peaks at `370.7 MiB` `[353.6–388.0]` and settles at `162.9 MiB`, against `217.2 MiB` for `2880×1800` in that same build. That was measured without the launch fix above. The `640` pt limit stays in the usual window; only a window taller than about 1020 pt goes past it, up to `900` pt.
 
 To repeat the walk, point `TWOUP_DIR` at an inbox with 20 PRs and sample `/proc/$PID/status` every 20 ms:
 
@@ -109,7 +169,7 @@ Decoding a single pair of `2880×1800` PNG captures (even simple UI screenshots 
 - **Synchronous blocking decode on the UI thread**: **`29.5–32.9 ms`** median for a `2880×1800` pair (`24.0–24.7 ms` for `2560×1600`), plus **52.73 MiB** of CPU RAM per full-resolution mip pyramid (`26.37 MiB` per image). Running this synchronously on the UI thread drops **2 frames at 60 Hz** or **4 frames at 120 Hz** on every `j`/`k` keypress.
 - **Non-blocking off-thread decode (`ImageCache::file_resized`)**: **`0.010 ms`** (10 µs) on the UI thread to enqueue both decodes on Rune's shared image decoder pool, with workers completing in `~29.7 ms` off-thread and waking the UI via `Waker`.
 - **Avoiding memory spikes across PRs**:
-  1. Never call `ImageCache::file` at full source dimensions when the UI caps rendered captures (`evidence::compare` clamps captures to `1320×640` logical points). Use `ImageCache::file_resized(path, [1320.0, 640.0], scale, SurfaceFit::Fit)` where `scale` comes from `cx.env().scale`, and never before the first frame has told it. At 1× scale this shrinks a `2880×1800` pair from `52.73 MiB` to `6.67 MiB` (and fits into Rune's `1024×1024` shelf atlas pages instead of allocating standalone pages); at 2× HiDPI (`2048×1280`) it preserves 100% pixel-exact sharpness at half the memory.
+  1. Never call `ImageCache::file` at full source dimensions when the UI caps rendered captures (`evidence::compare` clamps captures to `1320×640` logical points, and to up to `1760×900` in a large window). Use `ImageCache::file_resized(path, size, scale, SurfaceFit::Fit)` with the size from `view::SIZES` where `scale` comes from `cx.env().scale`, and never before the first frame has told it. At 1× scale this shrinks a `2880×1800` pair from `52.73 MiB` to `6.67 MiB` (and fits into Rune's `1024×1024` shelf atlas pages instead of allocating standalone pages); at 2× HiDPI (`2048×1280`) it preserves 100% pixel-exact sharpness at half the memory.
   2. Set `ImageLimits::default().with_gpu_only(true)` on `ImageCache` so Rune releases CPU pixel copies after GPU upload and re-decodes on demand from the file path if evicted.
   3. Clear `self.shots = [None, None]` before enqueueing the next PR's pair, and **never wrap `Capture::Shots` inside `rune::memo`** (memoizing a subtree that holds `Pixels` pins previous PRs' decoded images in memory).
 
@@ -120,11 +180,11 @@ Decoding a single pair of `2880×1800` PNG captures (even simple UI screenshots 
 | Area | Budget | Current (`perf/native-app`) | Status |
 | --- | --- | --- | --- |
 | Interactive frame p95 (`j`/`k`, drag, hover — up to 500 PRs) | `< 8.0 ms` (120 Hz) | `0.59–3.53 ms` | Pass |
-| First-frame CPU (up to 200 stories) | `< 16.0 ms` (60 Hz) | `11.86–12.44 ms` | Pass |
+| First-frame CPU (up to 200 stories) | `< 16.0 ms` (60 Hz) | `11.86–12.44 ms`; now `12.14–15.68 ms` | Pass, at the edge |
 | Launch to mapped window (warm, Wayland) | `< 100 ms` | `34.6–46.2 ms` | Pass |
 | Idle CPU over 3 s (all threads, 200 stories) | `< 1.0%` (`< 30 ms` / 3 s, `0` ticks median) | `6.75 ms` (0.23% CPU, `0` ticks) | Pass |
 | Settled `VmRSS` at rest (200 stories) | `< 160 MiB` | `134.6 MiB` | Pass |
-| Peak `VmHWM` walking 20 PRs with `2880×1800` captures, `--realtime` | `< 200 MiB` | `156.0 MiB` at 1×, `192.4 MiB` at 1.6× | Pass (`205.4 MiB` with `2880×1400` captures) |
+| Peak `VmHWM` walking 20 PRs with `2880×1800` captures, `--realtime` | `< 200 MiB` | `156.0 MiB` at 1×, `192.4 MiB` at 1.6×; now `266.5 MiB` headless (`245.1 MiB` before it), `286.5 MiB` in a large window | Over |
 | Stripped release binary size | `< 38 MiB` | `34.56 MiB` | Pass |
 | `shoot::open` (`2880×1800` PNG) | `< 20 ms` | `15.94 ms` | Pass |
 | `shoot::changed` (`2880×1800`) | `< 4.0 ms` | `0.96–2.47 ms` | Pass |

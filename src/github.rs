@@ -33,6 +33,14 @@ const RUNNING: u64 = 120;
 const ASIDE: u64 = 300;
 /// Going down the list with `j` asks only for the one it stops at.
 const REST: Duration = Duration::from_millis(250);
+/// No answer is longer than this, in bytes. What passes it is not read to the end.
+const MOST: u64 = if cfg!(test) { 4 } else { 48 } << 20;
+const TOO_LARGE: &str = "the answer is too large to read";
+
+/// Whether a read that took `took` failed because of how much there was: past the size or the time limit.
+pub fn too_much(e: &Trouble, took: Duration) -> bool {
+    matches!(e, Trouble::Other(w) if w == TOO_LARGE) || *e == Trouble::Offline && took >= LIMIT
+}
 /// The description is cut here, in characters, so the evidence stays in the window.
 const LONG: usize = 320;
 
@@ -87,6 +95,9 @@ query($owner: String!, $name: String!, $number: Int!, $me: String!) {
   }
 }"
 );
+
+/// Where every address the window opens for a pull request starts.
+pub const SITE: &str = "https://github.com/";
 
 /// Why GitHub could not be read.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -237,14 +248,12 @@ impl Pull {
     }
 
     /// `repos/owner/name`, if it is one. It goes into an address, so nothing else may.
-    fn api(&self) -> Option<String> {
-        let fine = |s: &str| !s.is_empty() && !s.starts_with('.') && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
-        let (owner, name) = self.repo.split_once('/')?;
+    pub fn api(&self) -> Option<String> {
         let sha = !self.head_sha.is_empty() && self.head_sha.chars().all(|c| c.is_ascii_hexdigit());
-        (fine(owner) && fine(name) && sha).then(|| format!("repos/{owner}/{name}"))
+        (own_name(&self.repo) && sha).then(|| format!("repos/{}", self.repo))
     }
 
-    fn file(&self, dir: &Path) -> PathBuf {
+    pub fn file(&self, dir: &Path) -> PathBuf {
         // A comma can't be in a name, so no two repositories share a file.
         let safe: String = self.repo.chars().map(|c| if c.is_ascii_alphanumeric() || "-_.".contains(c) { c } else { ',' }).collect();
         dir.join(format!("{safe}-{}.json", self.number))
@@ -268,6 +277,8 @@ pub struct Check {
     pub name: String,
     /// Nothing while it runs.
     pub passed: Option<bool>,
+    /// The page that says how it went, if it is on GitHub.
+    pub url: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -425,7 +436,7 @@ impl Gh {
         let drain = |from: Option<Box<dyn Read + Send>>| {
             thread::spawn(move || {
                 let mut v = Vec::new();
-                from.map(|mut f| f.read_to_end(&mut v));
+                from.map(|f| f.take(MOST + 1).read_to_end(&mut v));
                 String::from_utf8_lossy(&v).into_owned()
             })
         };
@@ -454,7 +465,11 @@ impl Gh {
             said = String::from_utf8_lossy(&v).into_owned();
             let _ = empty(f);
         }
-        judge(code, &out.join().unwrap_or_default(), &said)
+        let out = out.join().unwrap_or_default();
+        if out.len() as u64 > MOST {
+            return Err(Trouble::Other(TOO_LARGE.into()));
+        }
+        judge(code, &out, &said)
     }
 
     /// `None` when it is still what `etag` names, which costs nothing of the allowance.
@@ -472,10 +487,23 @@ impl Gh {
         Ok((Some(Page { etag: a.etag, body }), a.until))
     }
 
+    /// A list that is asked for whole each time, and until when to leave GitHub alone.
+    pub fn list<T: DeserializeOwned>(&self, path: &str) -> Result<(Vec<T>, Option<u64>), Trouble> {
+        self.get(path, None).map(|(page, until)| (page.map(|p| p.body).unwrap_or_default(), until))
+    }
+
     /// The list, and until when to leave GitHub alone.
     pub fn inbox(&self) -> Result<(Inbox, Option<u64>), Trouble> {
         let a = self.api(&["graphql", "--raw-field", &format!("query={QUERY}")])?;
         Ok((listed(&a.body)?, a.until))
+    }
+
+    /// Asks `query` about a pull request, and until when to leave GitHub alone.
+    pub fn about(&self, query: &str, p: &Pull) -> Result<(String, Option<u64>), Trouble> {
+        p.api().ok_or_else(odd_name)?;
+        let (owner, name) = p.repo.split_once('/').ok_or_else(odd_name)?;
+        let a = self.api(&["graphql", "--raw-field", &format!("query={query}"), "--raw-field", &format!("owner={owner}"), "--raw-field", &format!("name={name}"), "--field", &format!("number={}", p.number)])?;
+        Ok((a.body, a.until))
     }
 
     /// The pull request as it is now. `me` is whose reviews matter.
@@ -502,6 +530,12 @@ impl Gh {
         let at = format!("{}/pulls/{}/reviews", p.api().ok_or_else(odd_name)?, p.number);
         self.call(&["--method", "POST", &at, "--input", "-"], Some(&json!({ "commit_id": p.head_sha, "event": event, "body": body })), Some(hold)).map(|_| ())
     }
+}
+
+/// Whether it is the name of a repository, `owner/name`, and can go in an address.
+pub fn own_name(repo: &str) -> bool {
+    let fine = |s: &str| !["", ".", ".."].contains(&s) && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+    repo.split_once('/').is_some_and(|(owner, name)| fine(owner) && fine(name))
 }
 
 fn odd_name() -> Trouble {
@@ -594,20 +628,23 @@ fn listed(body: &str) -> Result<Inbox, Trouble> {
     Ok(i)
 }
 
+/// Why something is not in an answer, from the error that came with it.
+pub fn left_out(error: &Value, or: &str) -> Trouble {
+    let said = short(error["message"].as_str().unwrap_or(or), 160);
+    match error["type"].as_str() {
+        Some("RATE_LIMITED" | "RATE_LIMIT") => Trouble::Limited(now() + LATE),
+        Some("NOT_FOUND") => Trouble::Refused(404, said),
+        Some("FORBIDDEN") => Trouble::Refused(403, said),
+        _ => Trouble::Other(said),
+    }
+}
+
 fn one(body: &str) -> Result<Now, Trouble> {
     let v: Value = serde_json::from_str(body).map_err(|_| Trouble::Other("the answer could not be read".into()))?;
     let (repo, error) = (&v["data"]["repository"], &v["errors"][0]);
     let p = &repo["pullRequest"];
     let login = v["data"]["viewer"]["login"].as_str().unwrap_or_default();
-    let Some(pull) = pull(p, login).filter(|_| !login.is_empty()) else {
-        let said = short(error["message"].as_str().unwrap_or("the pull request was not in the answer"), 160);
-        return Err(match error["type"].as_str() {
-            Some("RATE_LIMITED") => Trouble::Limited(now() + LATE),
-            Some("NOT_FOUND") => Trouble::Refused(404, said),
-            Some("FORBIDDEN") => Trouble::Refused(403, said),
-            _ => Trouble::Other(said),
-        });
-    };
+    let Some(pull) = pull(p, login).filter(|_| !login.is_empty()) else { return Err(left_out(error, "the pull request was not in the answer")) };
     let state = match p["state"].as_str() {
         Some("OPEN") => State::Open,
         Some("MERGED") => State::Merged,
@@ -701,7 +738,7 @@ fn short(s: &str, most: usize) -> String {
 }
 
 /// `2026-12-22T04:09:35Z` in seconds since 1970.
-fn seconds(s: &str) -> Option<u64> {
+pub fn seconds(s: &str) -> Option<u64> {
     let n = |r: std::ops::Range<usize>| s.get(r)?.parse::<u64>().ok();
     let (y, m, d) = (n(0..4)?, n(5..7)?, n(8..10)?);
     if y < 1970 || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
@@ -743,6 +780,9 @@ struct RawRuns {
 struct RawRun {
     name: String,
     conclusion: Option<String>,
+    /// Missing in what an older version kept.
+    #[serde(default)]
+    html_url: Option<String>,
 }
 
 /// Results reported the older way, by services outside GitHub Actions.
@@ -887,9 +927,9 @@ impl Kept {
             .body
             .check_runs
             .iter()
-            .map(|r| Check { name: r.name.clone(), passed: r.conclusion.as_deref().map(|c| matches!(c, "success" | "neutral" | "skipped")) })
+            .map(|r| Check { name: r.name.clone(), url: r.html_url.clone().filter(|u| u.starts_with(SITE)), passed: r.conclusion.as_deref().map(|c| matches!(c, "success" | "neutral" | "skipped")) })
             .collect();
-        checks.extend(self.statuses.body.statuses.iter().map(|s| Check { name: s.context.clone(), passed: (s.state != "pending").then_some(s.state == "success") }));
+        checks.extend(self.statuses.body.statuses.iter().map(|s| Check { name: s.context.clone(), url: None, passed: (s.state != "pending").then_some(s.state == "success") }));
         let mut notes: Vec<Note> = [&self.reviews, &self.lines, &self.comments].iter().flat_map(|p| &p.body).filter_map(note).collect();
         notes.sort_by_key(|n| std::cmp::Reverse(n.at));
         Detail { head: self.head.clone(), checked: self.checked.clone(), files: self.files.body.iter().map(file).collect(), checks, notes }
@@ -1016,6 +1056,8 @@ pub enum Look {
     Aside,
     #[default]
     Here,
+    /// Whoever is looking asked to read it now.
+    Again,
 }
 
 /// The window's side of [`watch`].
@@ -1087,6 +1129,11 @@ struct Pace {
 
 impl Pace {
     fn hear(&mut self, look: Look) {
+        if look == Look::Again {
+            // GitHub's own limit still counts.
+            (self.look, self.quiet, self.tried) = (Look::Here, 0, 0);
+            return;
+        }
         if look == Look::Here {
             self.quiet = 0;
             if self.look != look && self.failed {
@@ -1104,7 +1151,7 @@ impl Pace {
         let gap = match self.look {
             Look::Away => return None,
             Look::Aside => calm.max(ASIDE),
-            Look::Here => calm,
+            Look::Here | Look::Again => calm,
         };
         // Never longer than the gap, in case the clock was set back.
         let next = (self.tried + gap).saturating_sub(now).min(gap);
@@ -1196,6 +1243,10 @@ fn forget(dir: &Path, i: &Inbox) {
         let at = e.path();
         if at.extension().is_some_and(|x| x == "json") && !open.contains(&at) {
             let _ = fs::remove_file(at);
+        } else if at.extension().is_some_and(|x| x == "asked") && !open.contains(&at.with_extension("json")) {
+            let _ = fs::remove_file(at);
+        } else if at.extension().is_some_and(|x| x == "artifacts") && !open.contains(&at.with_extension("json")) && e.file_type().is_ok_and(|t| t.is_dir()) {
+            let _ = fs::remove_dir_all(at);
         }
     }
 }

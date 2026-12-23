@@ -1,16 +1,13 @@
-# Pull requests: tests on Linux and macOS.
-# Pushes to main: the same tests and, at the same time, the downloads. release.yml publishes those
-# same files, or runs this workflow itself if the commit has none.
+# Pushes to main: tests and license checks on Linux and macOS (no pull_request CI).
+# Packaging/downloads: manual (workflow_dispatch) or called by release.yml when releasing.
 #
-# To get the downloads of another branch: gh workflow run ci.yml --ref <branch>
+# To get the downloads of a branch: gh workflow run ci.yml --ref <branch>
 name: CI
 
 on:
-  pull_request:
-    paths-ignore: &docs ["**.md", "docs/**", "evals/**", "index.html", "LICENSE", "site/**", ".github/ISSUE_TEMPLATE/**"]
   push:
     branches: [main]
-    paths-ignore: *docs
+    paths-ignore: ["**.md", "docs/**", "evals/**", "index.html", "LICENSE", "site/**", ".github/ISSUE_TEMPLATE/**"]
   workflow_dispatch:
   workflow_call:
 
@@ -19,7 +16,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 
 defaults:
   run:
@@ -66,7 +63,7 @@ jobs:
           aarch64-apple-darwin x86_64-apple-darwin
 
   package:
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     strategy:

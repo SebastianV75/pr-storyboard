@@ -3,13 +3,13 @@
 use crate::github;
 use crate::here::{self, Found};
 use crate::inbox::{self, Decision, Number, Region, Shot, Story, Verdict};
-use crate::{link, service, shoot};
+use crate::{link, service, shoot, wake};
 use serde_json::json;
-use std::fs;
 use std::io::{self, ErrorKind, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
+use std::{env, fs};
 
 const HELP: &str = "\
 Twoup shows a person what a pull request changed, before and after.
@@ -57,7 +57,7 @@ sent evidence for.
 
 const CODES: &str = "Exit codes: 0 done or answered, 2 still waiting, 1 error, with the reason on stderr.";
 
-const GUIDE: &str = "\
+pub const GUIDE: &str = "\
 ## Show visual changes in Twoup
 
 When a pull request changes what people see, or how fast something is, show it to the person. On the
@@ -92,7 +92,7 @@ pub fn run(args: &[String]) -> Option<i32> {
     let done = match args.first()?.as_str() {
         word @ ("add" | "reply") if asks => Ok((0, help(Some(word)))),
         "add" => add(&args[1..], &inbox::root()).map(|s| (0, s)),
-        "reply" => reply(&args[1..], &inbox::root()),
+        "reply" => return Some(hand_over(&args[1..], &inbox::root(), &mut io::stdout().lock()).unwrap_or_else(failed)),
         "guide" => Ok((0, GUIDE.into())),
         // What windows run, not people. They print nothing of their own.
         "serve" => return Some(quiet(service::run(&inbox::root()).map_err(|e| format!("can't serve the inbox: {e}")))),
@@ -103,27 +103,35 @@ pub fn run(args: &[String]) -> Option<i32> {
         word if !word.starts_with('-') => Err(format!("unknown command {word}; see twoup help")),
         _ => return None,
     };
-    Some(done.and_then(|(code, said)| say(&mut io::stdout().lock(), &said).map(|()| code)).unwrap_or_else(|e| {
-        eprintln!("twoup: {e}");
-        1
-    }))
+    Some(done.and_then(|(code, said)| say(&mut io::stdout().lock(), &said).map(|_| code)).unwrap_or_else(failed))
+}
+
+fn failed(e: String) -> i32 {
+    eprintln!("twoup: {e}");
+    1
 }
 
 fn quiet(done: Result<(), String>) -> i32 {
-    done.map_or_else(
-        |e| {
-            eprintln!("twoup: {e}");
-            1
-        },
-        |()| 0,
-    )
+    done.map_or_else(failed, |()| 0)
 }
 
-/// Prints a line. Whoever reads it may stop early, as `head` does, and that is not a failure.
-fn say(out: &mut impl Write, said: &str) -> Result<(), String> {
+/// Prints the answer. Only once it is out has the agent got it, and needn't be told.
+pub fn hand_over(args: &[String], root: &Path, out: &mut impl Write) -> Result<i32, String> {
+    let (code, said, read) = read_reply(args, root)?;
+    if say(out, &said)?
+        && let Some((dir, d)) = read
+    {
+        wake::heard(&dir, &d);
+    }
+    Ok(code)
+}
+
+/// Prints a line, and says if it got there. Whoever reads it may stop early, as `head` does, and that is
+/// not a failure.
+fn say(out: &mut impl Write, said: &str) -> Result<bool, String> {
     match writeln!(out, "{said}").and_then(|()| out.flush()) {
         Err(e) if e.kind() != ErrorKind::BrokenPipe => Err(format!("can't print the answer: {e}")),
-        _ => Ok(()),
+        done => Ok(done.is_ok()),
     }
 }
 
@@ -318,6 +326,8 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
             let _ = fs::remove_file(dir.join(format!("{side}-{}.png", revision.saturating_sub(2))));
         }
     }
+    // It only helps to find the agent again, so sending doesn't fail for it.
+    let _ = env::current_dir().and_then(|at| wake::learn(root, repo, &at));
     if changed.as_ref().is_some_and(Vec::is_empty) {
         notes.push("Warning: before and after look the same. Check that both captures show the change.".into());
     }
@@ -368,7 +378,32 @@ fn metric(v: &str) -> Option<Number> {
     (!name.is_empty()).then(|| Number { name: name.into(), before, after, unit, up: false })
 }
 
+/// The answer that counts now, if there is one.
+pub fn answer(root: &Path, repo: &str, pr: u32) -> Result<Option<Decision>, String> {
+    // A person can also ask for a fix on a pull request nobody sent evidence for.
+    if let Some(s) = Story::load(root, repo, pr) {
+        return Ok(s.decision(root));
+    }
+    let asked = inbox::asked(root, repo, pr);
+    // By its whole name: another repository could be called the same.
+    let whole = asked.as_ref().and_then(|d| d.repo.as_deref()).unwrap_or(repo);
+    let now = github::head(root, whole, pr);
+    if asked.is_none() && !matches!(now, Ok(Some(_))) {
+        return Err(format!("{repo} #{pr} is not in the inbox{}", inbox::near(root, repo, pr)));
+    }
+    // A push answers a request, and one that is closed asks for nothing.
+    Ok(asked.filter(|d| d.merged || now.as_ref().map_or(true, |head| *head == d.head)))
+}
+
+#[cfg(test)]
 pub fn reply(args: &[String], root: &Path) -> Result<(i32, String), String> {
+    read_reply(args, root).map(|(code, said, _)| (code, said))
+}
+
+/// The answer in words, and which one it is.
+type Reply = (i32, String, Option<(PathBuf, Decision)>);
+
+fn read_reply(args: &[String], root: &Path) -> Result<Reply, String> {
     let p = pairs(args, &["repo", "pr", "wait", "json"])?;
     let wait = one(&p, "wait").map_or(Ok(0), |s| s.parse().map_err(|_| "--wait takes seconds, such as --wait 600"))?;
     let (repo, pr, _) = which(&p)?;
@@ -382,34 +417,18 @@ pub fn reply(args: &[String], root: &Path) -> Result<(i32, String), String> {
         Some(d) => json!({ "repo": repo, "pr": pr, "answer": answer, "requests": d.requests, "revision": d.revision }).to_string(),
     };
     loop {
-        // A person can also ask for a fix on a pull request nobody sent evidence for.
-        let d = match Story::load(root, repo, pr) {
-            Some(s) => s.decision(root),
-            None => {
-                let asked = inbox::asked(root, repo, pr);
-                // By its whole name: another repository could be called the same.
-                let whole = asked.as_ref().and_then(|d| d.repo.as_deref()).unwrap_or(repo);
-                let now = github::head(root, whole, pr);
-                if asked.is_none() && !matches!(now, Ok(Some(_))) {
-                    return Err(format!("{repo} #{pr} is not in the inbox{}", inbox::near(root, repo, pr)));
-                }
-                // A push answers a request, and one that is closed asks for nothing.
-                asked.filter(|d| d.merged || now.as_ref().map_or(true, |head| *head == d.head))
-            }
-        };
-        if let Some(d) = d {
-            return Ok((
-                0,
-                match d.verdict {
-                    _ if d.merged => word("merged", Some(&d)),
-                    Verdict::Approved => word("approved", Some(&d)),
-                    Verdict::Changes if json => word("changes", Some(&d)),
-                    Verdict::Changes => format!("changes\n{}", d.requests.iter().map(|r| r.replace('\n', "\n  ")).collect::<Vec<_>>().join("\n")),
-                },
-            ));
+        if let Some(d) = answer(root, repo, pr)? {
+            let said = match d.verdict {
+                _ if d.merged => word("merged", Some(&d)),
+                Verdict::Approved => word("approved", Some(&d)),
+                Verdict::Changes if json => word("changes", Some(&d)),
+                Verdict::Changes => format!("changes\n{}", d.requests.iter().map(|r| r.replace('\n', "\n  ")).collect::<Vec<_>>().join("\n")),
+            };
+            let dir = inbox::folder(root, d.repo.as_deref().unwrap_or(repo), pr);
+            return Ok((0, said, Some((dir, d))));
         }
         if Instant::now() >= end {
-            return Ok((2, word("waiting", None)));
+            return Ok((2, word("waiting", None), None));
         }
         thread::sleep(Duration::from_millis(300));
     }
@@ -437,11 +456,11 @@ mod tests {
 
     #[test]
     fn a_reader_that_leaves_early_is_not_a_failure() {
-        assert_eq!(say(&mut Out(Some(ErrorKind::BrokenPipe), Vec::new()), GUIDE), Ok(()));
+        assert_eq!(say(&mut Out(Some(ErrorKind::BrokenPipe), Vec::new()), GUIDE), Ok(false));
         // A full disk is: an agent must not take an empty file for an answer.
         assert!(say(&mut Out(Some(ErrorKind::StorageFull), Vec::new()), GUIDE).is_err());
         let mut out = Out(None, Vec::new());
-        assert_eq!((say(&mut out, "approved"), out.1.as_slice()), (Ok(()), &b"approved\n"[..]));
+        assert_eq!((say(&mut out, "approved"), out.1.as_slice()), (Ok(true), &b"approved\n"[..]));
     }
 
     #[test]
