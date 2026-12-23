@@ -712,6 +712,14 @@ fn chart(s: &App, t: &Theme, p: &'static Perf, w: f32) -> El {
             .range_step(1.0)
             .a11y_value(format!("{} {}: before {}, after {}", p.xs[at], p.x_label, with_unit(p.before[at], p.unit), with_unit(p.after[at], p.unit)))
             .focusable(true)
+            // What it reads out is marked while the keyboard is on it, as it is under the pointer.
+            .on_focus_change(move |s: &mut App, on, tx: &mut Tx| {
+                if !on {
+                    s.hover = None;
+                } else if tx.focus_visible() {
+                    s.hover.get_or_insert(n - 1);
+                }
+            })
             .on_step(move |s: &mut App, by: i32, _| s.hover = Some((s.hover.unwrap_or(n - 1) as i32 + by).clamp(0, n as i32 - 1) as usize))
             .on_step_limit(move |s: &mut App, end: bool, _| s.hover = Some(if end { n - 1 } else { 0 })),
     )
