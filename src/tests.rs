@@ -382,6 +382,34 @@ fn a_failed_save_keeps_the_pr_open() {
 }
 
 #[test]
+fn a_metric_with_thousands_separators_is_refused_not_misread() {
+    let dir = Dir::new("thousands");
+    for value in [
+        "Page load,1,234,2,ms",
+        "Page load,2,1,234,ms",
+        "Load,1,234,1,100,ms",
+        "Load,900,1,200",
+        "Load,900,1,200 ms",
+        "Load,900,1,200ms",
+        "1,234,2,ms",
+        "Load,1,5,0,3,s",
+        "Load,$1,234,2,ms",
+        "Load,900ms,1,200,ms",
+        "Load,~900,1,200,ms",
+        "Load,900,1,5 s",
+        "Load,900,1,20",
+    ] {
+        for option in ["--metric", "--metric-up"] {
+            let e = dir.add(&[option, value]).unwrap_err();
+            assert!(e.contains("without thousands separators") && e.contains(value), "{value}: {e}");
+        }
+    }
+    assert!(inbox::load_all(&dir.0).is_empty());
+    // These commas and numbers in names and units are still fine.
+    dir.add(&["--metric", "Load, cold,1234,2,ms", "--metric", "Top 10,9,3,5xx responses", "--metric", "p,95 latency,9,3,1/s", "--metric", "Latency, p95,9,3,ms"]).unwrap();
+}
+
+#[test]
 fn wrong_input_is_refused_with_a_reason() {
     let dir = Dir::new("wrong");
     for (args, says) in [
