@@ -284,12 +284,14 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
         return Err("--after is missing: a PNG, an HTML file or a page address. Without captures, send a --metric".into());
     }
     let (repo, pr, found) = which(&p)?;
-    // Match existing case for an owner/name, but never let a short name hijack another owner's PR.
-    let repo = if repo.contains('/') { inbox::whole(root, &repo, pr)? } else { repo };
-    let repo = repo.as_str();
     if let Some(f) = found.as_ref().filter(|f| !f.open) {
         return Err(format!("{} #{}, the pull request of this branch, is closed. Open another one, or say which with --pr NUMBER", f.repo, f.pr));
     }
+    // Held until the end: another add of this pull request takes its revision and file names from this one.
+    let _turn = turn(root, &repo, pr).map_err(|e| format!("can't wait for other adds of {repo} #{pr}: {e}"))?;
+    // Match existing case for an owner/name, but never let a short name hijack another owner's PR.
+    let repo = if repo.contains('/') { inbox::whole(root, &repo, pr)? } else { repo };
+    let repo = repo.as_str();
     inbox::settle(root, repo, pr).map_err(|e| format!("can't open the folder of {repo} #{pr}: {e}"))?;
     let old = Story::load(root, repo, pr);
     // What was said before still counts.
@@ -431,6 +433,14 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
         said += &format!("\n{n}");
     }
     Ok(format!("{said}\nRead the answer with: twoup reply --repo {repo} --pr {pr} --wait 600"))
+}
+
+/// Waits until no other `add` is working on this pull request. The lock is next to its folder, which may
+/// not exist yet or be renamed, and ignores capitals, as the search for the folder does.
+fn turn(root: &Path, repo: &str, pr: u32) -> io::Result<fs::File> {
+    let folder = inbox::folder(root, repo, pr);
+    let name = folder.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+    inbox::lock(root, &format!(".{name}.lock"))
 }
 
 /// The request for changes that `reply` would give now and the agent doesn't have.
