@@ -2,9 +2,9 @@
 
 use crate::github;
 use crate::inbox::{self, Decision, Number, Region, Shot, Story, Verdict};
-use crate::{link, service, shoot, wake};
+use crate::{link, service, setup, shoot, wake};
 use std::{env, fs};
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, ErrorKind, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -15,7 +15,8 @@ Twoup shows a person what a pull request changed, before and after.
 twoup                 Open the window
 twoup add             Put a PR in the inbox, or a new revision of it
 twoup reply           Read what the person decided
-twoup guide           Instructions to paste into AGENTS.md or CLAUDE.md
+twoup setup           Connect a project: write the instructions for agents in it
+twoup guide           Print those instructions, to put them somewhere yourself
 twoup --version       Which version this is
 
 add
@@ -35,12 +36,20 @@ reply
   --repo NAME --pr NUMBER
   --wait SECONDS              Wait for an answer up to this long
 
+setup
+  [FOLDER]                    The project; without it, the one you are in
+  --file NAME                 Where to write, or to undo, instead of the files it finds
+  --yes                       Write it without asking
+  --undo                      Take the instructions out again
+
+setup shows what it will write and asks first. Running it again updates its part and nothing else.
+
 reply prints \"waiting\", \"approved\", \"merged\", or \"changes\" followed by one request per line. A
 request that takes several lines goes on with two spaces in front. It also prints what was decided
 about a pull request on GitHub that nobody sent evidence for.
-Exit codes: 0 answered, 2 still waiting, 1 error.";
+Exit codes: 0 done or answered, 2 still waiting or, for setup, nothing was written, 1 error.";
 
-const GUIDE: &str = "\
+pub const GUIDE: &str = "\
 ## Show visual changes in Twoup
 
 When you open or update a pull request that changes what people see, or that changes performance:
@@ -65,6 +74,7 @@ pub fn run(args: &[String]) -> Option<i32> {
     let done = match args.first()?.as_str() {
         "add" => add(&args[1..], &inbox::root()).map(|s| (0, s)),
         "reply" => return Some(hand_over(&args[1..], &inbox::root(), &mut io::stdout().lock()).unwrap_or_else(failed)),
+        "setup" => env::current_dir().map_err(|e| format!("can't tell which folder this is: {e}")).and_then(|at| setup::run(&args[1..], &at, &mut ask)),
         "guide" => Ok((0, GUIDE.into())),
         // What windows run, not people. They print nothing of their own.
         "serve" => return Some(quiet(service::run(&inbox::root()).map_err(|e| format!("can't serve the inbox: {e}")))),
@@ -81,6 +91,23 @@ pub fn run(args: &[String]) -> Option<i32> {
 fn failed(e: String) -> i32 {
     eprintln!("twoup: {e}");
     1
+}
+
+/// Shows a text and waits for a yes. With nobody at the terminal there is no answer.
+fn ask(shown: &str) -> Option<bool> {
+    let (mut out, input) = (io::stdout(), io::stdin());
+    let question = shown.ends_with("[y/N] ");
+    if question && !(input.is_terminal() && out.is_terminal()) {
+        return None;
+    }
+    let shown = if question { shown.to_owned() } else { format!("{shown}\n\n") };
+    out.write_all(shown.as_bytes()).and_then(|()| out.flush()).ok()?;
+    if !question {
+        return None;
+    }
+    let mut said = String::new();
+    input.read_line(&mut said).ok()?;
+    Some(matches!(said.trim().to_lowercase().as_str(), "y" | "yes"))
 }
 
 fn quiet(done: Result<(), String>) -> i32 {

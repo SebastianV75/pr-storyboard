@@ -54,6 +54,7 @@ cargo run -- --list-scenes
 | `src/notify.rs` | Notifications: what needs the person and hasn't been seen, and posting it |
 | `src/wake.rs` | Telling the agent's T3 Code thread what was asked, once |
 | `src/cli.rs` | The `add`, `reply` and `guide` commands |
+| `src/setup.rs` | The `setup` command: the instructions for agents in the files of a project |
 | `src/shoot.rs` | Taking screenshots and finding what changed |
 | `src/theme.rs`, `src/ui.rs` | Colors, type and shared controls |
 

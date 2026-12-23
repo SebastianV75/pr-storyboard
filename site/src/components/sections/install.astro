@@ -18,7 +18,7 @@ const build = `git clone ${repo}.git
 cd twoup
 cargo install --locked --path .
 twoup`;
-const guide = "twoup guide >> AGENTS.md";
+const setup = "twoup setup";
 ---
 
 <Section id="install">
@@ -52,9 +52,9 @@ const guide = "twoup guide >> AGENTS.md";
       }
       <CommandBlock code={build} label="Commands to build Twoup from source" />
       <p class="mt-4 text-pretty text-soft">
-        Then teach your agent, once. In your project, add the instructions to the file it reads. If that is <code class="type-data">CLAUDE.md</code>, use that name.
+        Then connect your project, once. Inside it, run this. It shows the instructions it will add to the <code class="type-data">AGENTS.md</code> or <code class="type-data">CLAUDE.md</code> your agent reads, and asks before writing.
       </p>
-      <CommandBlock code={guide} label="Command that adds the instructions to AGENTS.md" />
+      <CommandBlock code={setup} label="Command that connects your project" />
     </div>
   </div>
 </Section>
