@@ -1,0 +1,40 @@
+# AGENTS.md
+
+Guide for coding agents working on Twoup, a desktop inbox for reviewing pull requests: a Rust app and CLI in `src/`, and its website in `site/`. For what it does, see [README.md](README.md). The code map, design rules and release process are in [CONTRIBUTING.md](CONTRIBUTING.md); how to verify a change is in the [`verify-twoup` skill](.claude/skills/verify-twoup/SKILL.md). Don't repeat them here.
+
+## Commands
+
+- `cargo test --locked`: all the Rust tests. They drive the window without a display and never reach GitHub.
+- `scripts/verify.sh doctor`: checks that the tools you need are installed.
+- `scripts/verify.sh cli`: builds Twoup and runs `add`, `reply` and `setup` in throwaway folders.
+- `scripts/verify.sh site`: builds the website and runs its tests. Needs Chrome or Chromium.
+
+Before running the app yourself, set `TWOUP_DIR` to a throwaway folder, `TWOUP_GH=off` and `TWOUP_T3=off`. Without them it opens the person's own inbox, and merging and reviewing from the window are real.
+
+## Where things go
+
+- App and CLI: `src/`. Find the file in the [code map](CONTRIBUTING.md#code), and update the map when you add one.
+- Website: `site/`. Its [README](site/README.md) says which file holds each section.
+- Longer explanations, such as the service, accessibility and performance budgets: `docs/`.
+- `index.html` in the root is the old prototype, not the website.
+
+## Where a test goes
+
+- Window behavior: `src/tests.rs`.
+- One module: the tests it already has, either `src/<module>_tests.rs` or `mod tests` at the end of the file. `src/update.rs` and `src/update_view.rs` share `src/update_tests.rs`.
+- The service as a separate process: `tests/service.rs`.
+- Website: `site/tests/*.test.mjs`. They run on the built `dist/`, so build first.
+
+Fixing a bug includes a test for it. Use the stand-ins for `gh` and `t3` in `src/fixtures/`, never the real ones.
+
+## Check a change
+
+Run the tests, then follow the `verify-twoup` guide for each surface you touched: CLI, window or website. Look at the pictures you take. Report what you ran and what you could not check. If you change a command, variable or scene the skill describes, update the skill in the same pull request.
+
+## Git and pull requests
+
+- Branch from `dev` and open the pull request to `dev`. `main` is what releases are built from.
+- The Rust tests don't run in GitHub Actions on pull requests; only changes to `site/` get a check. Run `cargo test --locked` and `scripts/verify.sh` yourself and put the results in the description.
+- One topic per pull request, with [conventional commits](https://www.conventionalcommits.org) in English. Fill in the [template](.github/pull_request_template.md): what changes, why, how it was tested and what's missing.
+- Visual changes need before and after pictures, in dark and light.
+- Never run the release workflow unless a maintainer asks. It publishes right away, and **a published release can't be corrected**: its files, tag and version number are final, and a mistake needs a new version.
