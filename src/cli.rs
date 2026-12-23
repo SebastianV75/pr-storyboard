@@ -88,16 +88,17 @@ fn help(about: Option<&str>) -> String {
 
 /// Runs a command if the arguments name one. `None` means the window should open.
 pub fn run(args: &[String]) -> Option<i32> {
-    let asks = wants_help(&args[1..]);
-    let done = match args.first()?.as_str() {
+    let (first, rest) = args.split_first()?;
+    let asks = wants_help(rest);
+    let done = match first.as_str() {
         word @ ("add" | "reply") if asks => Ok((0, help(Some(word)))),
-        "add" => add(&args[1..], &inbox::root()).map(|s| (0, s)),
-        "reply" => return Some(hand_over(&args[1..], &inbox::root(), &mut io::stdout().lock()).unwrap_or_else(failed)),
+        "add" => add(rest, &inbox::root()).map(|s| (0, s)),
+        "reply" => return Some(hand_over(rest, &inbox::root(), &mut io::stdout().lock()).unwrap_or_else(failed)),
         "guide" => Ok((0, GUIDE.into())),
         // What windows run, not people. They print nothing of their own.
         "serve" => return Some(quiet(service::run(&inbox::root()).map_err(|e| format!("can't serve the inbox: {e}")))),
         "connect" => return Some(quiet(link::connect(&inbox::root()))),
-        "help" | "--help" | "-h" => Ok((0, help(args.get(1).map(String::as_str)))),
+        "help" | "--help" | "-h" => Ok((0, help(rest.first().map(String::as_str)))),
         "version" | "--version" | "-V" => Ok((0, format!("twoup {}", env!("CARGO_PKG_VERSION")))),
         // A mistyped command must not open a window and leave an agent waiting on it.
         word if !word.starts_with('-') => Err(format!("unknown command {word}; see twoup help")),
@@ -499,6 +500,7 @@ mod tests {
 
     #[test]
     fn asking_for_the_version_never_opens_the_window() {
+        assert_eq!(run(&[]), None);
         for word in ["--version", "-V", "version", "--help", "-h", "help", "guide"] {
             assert_eq!(run(&[word.into()]), Some(0), "{word}");
         }

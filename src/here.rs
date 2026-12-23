@@ -174,7 +174,7 @@ fn ask(bin: &Path, at: &Path, repo: Option<&str>, number: Option<u32>) -> Result
             Err(e) => return Err(format!("gh failed: {e}")),
         }
     };
-    let left = || LIMIT.saturating_sub(start.elapsed());
+    let left = || LIMIT.saturating_sub(start.elapsed()).max(Duration::from_millis(100));
     let stdout = out_rx.recv_timeout(left()).map_err(|_| "GitHub didn't answer".to_owned())?;
     let stderr = err_rx.recv_timeout(left()).map_err(|_| "GitHub didn't answer".to_owned())?;
     if !status.success() {
