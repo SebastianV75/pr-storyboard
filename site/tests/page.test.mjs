@@ -131,7 +131,7 @@ describe("page", { concurrency: 4 }, () => {
       await visit({ ...options, ...(width < 900 && touch) }, async (page) => {
         const buttons = page.locator("#install [data-slot=copy-button]");
         assert.equal(await buttons.count(), 2);
-        const expected = [commands("### Build from source"), "twoup guide >> AGENTS.md"];
+        const expected = [commands("### Build from source"), "twoup setup"];
         assert.ok(readme.includes(expected[1]));
         for (const [i, text] of expected.entries()) {
           await buttons.nth(i).scrollIntoViewIfNeeded();
@@ -163,7 +163,7 @@ describe("page", { concurrency: 4 }, () => {
   test("without scripts the commands are whole, and there is no Copy", async () => {
     await visit({ javaScriptEnabled: false, viewport: { width: 390, height: 800 } }, async (page) => {
       const shown = await page.locator("#install pre").allInnerTexts();
-      assert.deepEqual(shown.map((t) => t.trim()), [commands("### Build from source"), "twoup guide >> AGENTS.md"]);
+      assert.deepEqual(shown.map((t) => t.trim()), [commands("### Build from source"), "twoup setup"]);
       // With no Copy above it, the command keeps its own room.
       const room = await page.locator("#install pre").evaluateAll((all) => all.map((e) => getComputedStyle(e).paddingTop));
       assert.deepEqual(room, ["16px", "16px"]);

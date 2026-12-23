@@ -220,7 +220,7 @@ Section contract: `<section data-rest="62">` with a paired heading, an optional 
 
 - The sentence about what a diff tells you: the hero now shows it.
 - The second picture of the same invoices page inside the app window.
-- The three numbered steps with their command blocks. The commands appear where they happen; the setup, `twoup guide >> AGENTS.md`, moves next to the install commands.
+- The three numbered steps with their command blocks. The commands appear where they happen; the setup, `twoup setup`, moves next to the install commands.
 - The rows with a title on the left and a paragraph on the right, and the lines between them.
 
 ## Done when
