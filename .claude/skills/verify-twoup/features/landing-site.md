@@ -4,10 +4,12 @@ One static page, Astro and Tailwind with Preact (`site/README.md`), for `twoup.s
 
 ## Drive it
 
-`scripts/verify.sh site` installs the dependencies if `site/node_modules` is missing, then runs
+`scripts/verify.sh site` installs the dependencies if they are missing or older than `package-lock.json`, then runs
 `npm run build` (type check and `dist/`) and `npm test`. The tests open the built page, so after a
 change build again before testing. They need Node 22.23.4 or newer and Chrome or Chromium (`CHROME`
 names another), and they check behavior, accessibility and the design tokens.
+Some tests in `tests/line.test.mjs` measure motion and can fail on a busy machine: run again once it
+is idle, and report a failure that comes back.
 
 To look at a change, serve the built page. `--ignore-lock` keeps the server in your process: without
 it Astro sends it to the background when an agent runs it, and nothing stops it.

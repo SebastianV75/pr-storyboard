@@ -29,17 +29,17 @@ scripts/verify.sh clean             # remove this task's evidence, once you no l
 `cli` is a smoke test. Also run the Rust tests, which drive the window without a display:
 
 ```bash
-touch src/main.rs && cargo test --locked -j4
+touch src/main.rs tests/*.rs && cargo test --locked -j4
 ```
 
 ## Building
 
 - Build with `-j4`, one heavy build at a time. `verify.sh cli` waits on
   `~/.cache/agent-scratch/heavy-build.lock`; for your own cargo commands, where `flock` exists:
-  `flock ~/.cache/agent-scratch/heavy-build.lock -c 'touch src/main.rs && cargo test --locked -j4'`.
+  `flock ~/.cache/agent-scratch/heavy-build.lock -c 'touch src/main.rs tests/*.rs && cargo test --locked -j4'`.
 - Don't assume `target/debug/twoup`. With `build.target-dir` or `CARGO_TARGET_DIR` set, it is
   elsewhere, and a folder shared between checkouts holds whichever was built last. The `touch`
-  makes cargo rebuild this checkout, and `verify.sh cli` keeps its own copy of the binary in the
+  makes cargo rebuild this checkout's program and tests, and `verify.sh cli` keeps its own copy of the binary in the
   evidence folder. Use that copy.
 
 ## Evidence and cleanup

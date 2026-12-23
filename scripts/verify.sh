@@ -82,7 +82,7 @@ build() {
   fi
   # In a shared target folder, another checkout's newer build would pass for this one's.
   touch "${ROOT}/src/main.rs"
-  (cd "$ROOT" && cargo build --locked -j4 --message-format=json-render-diagnostics) >"$EVIDENCE/build.json"
+  (cd "$ROOT" && cargo build --locked -j4 --message-format=json-render-diagnostics) >"$EVIDENCE/build.json" || die "cargo build failed"
   local built
   built=$(node -e '
     for (const line of require("fs").readFileSync(process.argv[1], "utf8").split("\n")) {
@@ -158,7 +158,7 @@ smoke() {
 cmd_cli() {
   local start=$SECONDS
   build
-  (smoke) 2>&1 | tee "$EVIDENCE/cli.log"
+  (smoke) 2>&1 | tee "$EVIDENCE/cli.log" || die "smoke test failed, see $EVIDENCE/cli.log"
   printf 'status: ok\nevidence: %s\nduration: %ds\n' "$EVIDENCE" "$((SECONDS - start))"
 }
 
@@ -166,9 +166,12 @@ cmd_site() {
   local start=$SECONDS
   mkdir -p "$EVIDENCE"
   cd "${ROOT}/site"
-  [[ -d node_modules ]] || npm ci
+  # npm writes node_modules/.package-lock.json last: missing or older means install again.
+  if [[ ! -f node_modules/.package-lock.json || package-lock.json -nt node_modules/.package-lock.json ]]; then
+    npm ci
+  fi
   # The tests open the built pages in dist/, so the build comes first.
-  { npm run build && npm test; } 2>&1 | tee "$EVIDENCE/site.log"
+  { npm run build && npm test; } 2>&1 | tee "$EVIDENCE/site.log" || die "see $EVIDENCE/site.log"
   printf 'status: ok\nevidence: %s\nduration: %ds\n' "$EVIDENCE" "$((SECONDS - start))"
 }
 
@@ -199,10 +202,15 @@ cmd_clean() {
   printf 'status: ok\ndry_run: %d\n' "$dry_run"
 }
 
-[[ "$TASK" =~ ^[A-Za-z0-9._-]+$ ]] || die "VERIFY_TASK may only have letters, digits, '.', '_' and '-'"
-
 cmd="${1:-}"
 shift || true
+
+case "$cmd" in
+  cli | site | clean)
+    [[ "$TASK" =~ ^[A-Za-z0-9._-]+$ ]] ||
+      die "the task name '$TASK' may only have letters, digits, '.', '_' and '-'; set VERIFY_TASK"
+    ;;
+esac
 
 case "$cmd" in
   -h | --help | help | "") usage ;;

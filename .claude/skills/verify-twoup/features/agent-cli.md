@@ -1,7 +1,6 @@
 # Agent CLI
 
-What an agent runs. `twoup help` lists every option; the README shows the same under *Connect your
-agent*.
+What an agent runs. `twoup help` lists every option; *Connect your agent* in the README shows how it is used.
 
 - `add` puts a pull request in the inbox with before and after captures, marks and metrics.
 - `reply` prints `waiting`, `approved`, `merged`, or `changes` and the requests. Exit codes: `0`
@@ -17,7 +16,7 @@ sending the same again, and `reply` while waiting and for a PR that is not there
 use the binary it built, against your own inbox:
 
 ```bash
-E=~/.cache/agent-scratch/twoup-verify-$(basename "$PWD")
+E=~/.cache/agent-scratch/twoup-verify-${VERIFY_TASK:-$(basename "$PWD")}
 export TWOUP_DIR=$E/manual TWOUP_GH=off TWOUP_T3=off
 printf '<body style="margin:40px"><button style="background:#333;color:#fff">Pay</button>' > $E/before.html
 printf '<body style="margin:40px"><button style="background:#06c;color:#fff">Pay $12</button>' > $E/after.html
