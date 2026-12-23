@@ -7,8 +7,9 @@ import { defineConfig } from "astro/config";
 const site = process.env.SITE_URL || undefined;
 const base = process.env.BASE_PATH || "/";
 
-// Every component in all its states, at /components, and the line at work at
-// /components/line. Only while developing: it is never built.
+// Every component in all its states, at /components, the line at work at /components/line, and the
+// sections that compare a list and a number with it, at /components/sections. Only while developing:
+// none of it is built.
 const reference = {
   name: "reference",
   hooks: {
@@ -16,6 +17,7 @@ const reference = {
       if (command !== "dev") return;
       injectRoute({ pattern: "/components", entrypoint: "./src/reference/index.astro" });
       injectRoute({ pattern: "/components/line", entrypoint: "./src/reference/line.astro" });
+      injectRoute({ pattern: "/components/sections", entrypoint: "./src/reference/sections.astro" });
     },
   },
 };

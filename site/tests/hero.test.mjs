@@ -138,7 +138,8 @@ describe("hero", { concurrency: 4 }, () => {
       await opened(page);
       const bottom = () => page.locator("[data-rest]").last().evaluate((e) => e.getBoundingClientRect().bottom);
       const end = await bottom();
-      for (const y of [200, 400, Math.round(end - 400)]) {
+      // The last one is taken where what follows is still too low to make the line leave.
+      for (const y of [200, 400, Math.round(end - 860)]) {
         await scrollTo(page, y);
         const { opacity, visible, short } = await line(page);
         assert.deepEqual([opacity, visible], [1, true], `at ${y}`);

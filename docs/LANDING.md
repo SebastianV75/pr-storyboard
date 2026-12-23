@@ -129,7 +129,7 @@ They live in `site/src/styles/tokens.css`. `--ease-develop`, `--animate-develop`
 
 ### By section
 
-"Arrival" means the piece's top reaches 80% of the window's height. The rests, travel and drag of the line are in [The line](#the-line).
+"Arrival" means the piece's top reaches 80% of the window's height; 45% for a piece inside a stage of a narrow screen, so the stage's line has crossed it. The rests, travel and drag of the line are in [The line](#the-line).
 
 | Section | What moves | Trigger | Time and curve | Interrupted, or scrolling back |
 | --- | --- | --- | --- | --- |
@@ -220,7 +220,7 @@ Section contract: `<section data-rest="62">` with a paired heading, an optional 
 
 - The sentence about what a diff tells you: the hero now shows it.
 - The second picture of the same invoices page inside the app window.
-- The three numbered steps with their command blocks. The commands appear where they happen; the setup, `twoup guide >> AGENTS.md`, moves next to the install commands.
+- The three numbered steps with their command blocks. The commands appear where they happen; the setup, `twoup setup`, moves next to the install commands.
 - The rows with a title on the left and a paragraph on the right, and the lines between them.
 
 ## Done when

@@ -244,6 +244,16 @@
     font-size: clamp(2.75rem, 5.4vw, 5.25rem);
   }
 }
+/* A number compared with another, as large as the narrow side of the line lets it be. */
+@utility type-metric {
+  font-size: min(19vw, 9rem);
+  line-height: 0.9;
+  letter-spacing: -0.045em;
+  font-weight: 600;
+  @variant wide {
+    font-size: min(12vw, 11.875rem);
+  }
+}
 /* For a page that is only a message. */
 @utility type-notice {
   font-size: 2.5rem;
