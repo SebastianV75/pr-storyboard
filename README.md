@@ -225,7 +225,7 @@ Later: a phone companion, the few diff lines behind each issue, a log of what th
 
 - [Concept](docs/CONCEPT.md): the four questions every PR should answer, and the research behind them.
 - [Performance](docs/PERFORMANCE.md): measurements, budgets and how to reproduce them.
-- [Accessibility](docs/ACCESSIBILITY.md): the audit, and which of its findings have been fixed.
+- [Accessibility](docs/ACCESSIBILITY.md): the audit, with notes on findings fixed since.
 - [Review rules and test cases](docs/EVALS.md): the plan for verdicts, which no code runs yet.
 
 ## Contributing

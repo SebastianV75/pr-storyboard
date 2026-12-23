@@ -89,8 +89,7 @@ branch of the pull request, after opening it:
    If it prints a warning, fix that and run it again.
 2. twoup reply --wait 600
    If your tool stops commands sooner, wait less and run it again while it says \"waiting\".
-   \"changes\": make them, push, and run add with --after; title, request and \"before\"
-   stay. Send numbers again with --metric.
+   \"changes\": make them, push, and run add with --after; it remembers the rest.
    \"approved\": it is still open; merging is up to the person. \"merged\": they merged it.
    \"closed\": it was closed without merging; stop there.
 
@@ -204,7 +203,7 @@ fn pairs<'a>(args: &'a [String], known: &[&str]) -> Result<Vec<(&'a str, &'a str
     while let Some(arg) = rest.next() {
         let (name, given) = arg.split_once('=').map_or((arg, None), |(n, v)| (n, Some(v)));
         if !opt(name) {
-            return Err(format!("unknown option {name}; it takes --{}. Give a pull request as --pr NUMBER", known.join(", --")));
+            return Err(format!("unknown option {name}; it takes --{}", known.join(", --")));
         }
         let name = &name[2..];
         let value = match given {
