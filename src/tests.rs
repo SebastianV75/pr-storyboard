@@ -201,9 +201,17 @@ fn the_evidence_is_the_largest_thing_in_the_window() {
 fn the_sidebar_toggle_always_does_something() {
     for size in [(1440.0, 900.0), (960.0, 600.0)] {
         let mut rt = start_at(size);
-        for shown in [true, false] {
+        for shown in [false, true] {
             press(&mut rt, "[");
-            assert_eq!(rt.presented("nav-all").is_some(), shown);
+            assert_eq!(rt.presented("list-rows").is_some(), shown);
+            assert!(rt.presented("toggle-side").is_some(), "what brings it back is always there");
+        }
+        // The keyboard stays on the button, wherever it is drawn.
+        tab_to(&mut rt, "toggle-side");
+        for shown in [false, true] {
+            rt.key(KeyEvent::from(Key::Enter));
+            settle(&mut rt);
+            assert_eq!((rt.state.sidebar, focused(&rt)), (shown, "toggle-side".into()));
         }
     }
 }
@@ -465,12 +473,24 @@ fn the_divider_moves_with_the_arrows() {
 }
 
 #[test]
-fn picking_a_repository_closes_the_sidebar_that_covers_the_page() {
+fn the_repositories_are_a_menu_the_keyboard_can_use() {
     let mut rt = start_at((960.0, 600.0));
-    press(&mut rt, "[");
-    click(&mut rt, "nav-harbor-api");
-    assert!(rt.presented("nav-all").is_none());
-    assert_eq!(rt.state.repo, Some("harbor-api"));
+    tab_to(&mut rt, "repos");
+    key(&mut rt, Key::Enter);
+    assert_eq!(focused(&rt), "nav-all");
+    let [x, y, w, h] = rect(&rt, "repos-menu");
+    assert!(x >= 0.0 && y >= 0.0 && x + w <= 960.0 && y + h <= 600.0);
+    // Nothing is decided under it.
+    let was = id(&rt);
+    press(&mut rt, "j");
+    press(&mut rt, "m");
+    assert_eq!((id(&rt), rt.state.confirming), (was, false));
+    key(&mut rt, Key::Escape);
+    assert_eq!((rt.presented("repos-menu").is_none(), focused(&rt)), (true, "repos".into()));
+    key(&mut rt, Key::Enter);
+    key(&mut rt, Key::Down);
+    key(&mut rt, Key::Enter);
+    assert_eq!((rt.state.repo, focused(&rt)), (Some(rt.state.repos()[0]), "repos".into()));
 }
 
 #[test]
@@ -680,14 +700,14 @@ fn an_empty_list_says_what_is_left_and_where() {
 }
 
 #[test]
-fn a_repository_filter_shows_and_clears_without_the_sidebar() {
+fn a_repository_filter_shows_and_clears() {
     let mut rt = start_at((960.0, 600.0));
-    assert!(rt.presented("clear-repo").is_none());
-    press(&mut rt, "[");
+    click(&mut rt, "repos");
     click(&mut rt, "nav-harbor-api");
     let n = PRS.iter().zip(&rt.state.status).filter(|(p, st)| p.repo == "harbor-api" && **st != Status::Agent).count();
     assert_eq!((rt.state.visible().len(), rt.state.count(Some(Group::Decide))), (n, n));
-    click(&mut rt, "clear-repo");
+    click(&mut rt, "repos");
+    click(&mut rt, "nav-all");
     assert_eq!(rt.state.visible().len(), rt.state.count(Some(Group::Decide)));
 }
 
@@ -1084,8 +1104,12 @@ fn the_audit_finds_nothing_on_any_page() {
         check(&rt, "no evidence open");
         press(&mut rt, "1");
         press(&mut rt, "[");
-        check(&rt, "the sidebar");
+        check(&rt, "no sidebar");
         press(&mut rt, "[");
+        click(&mut rt, "repos");
+        check(&rt, "the repositories");
+        rt.key(KeyEvent::from(Key::Escape));
+        settle(&mut rt);
         press(&mut rt, "m");
         check(&rt, "confirming");
         press(&mut rt, "m");
@@ -1121,11 +1145,10 @@ fn figures_say_in_words_what_they_draw() {
 #[test]
 fn names_carry_the_counts_and_shortcuts_that_are_seen() {
     let mut rt = start();
-    press(&mut rt, "[");
     let t = tree(&rt);
     let all = told(&t);
     let name = |k: &str| by_key(&all, k)["name"].as_str().unwrap().to_owned();
-    assert_eq!(name("nav-all"), format!("All repositories, {} to decide", PRS.len() - 1));
+    assert_eq!(name("repos"), "All repositories");
     assert_eq!((name("waiting"), has(by_key(&all, "waiting"), "collapsed")), ("Waiting, 1".into(), true));
     assert!(name("tab-0").ends_with(", 2 findings"), "{}", name("tab-0"));
     assert_eq!((name("merge"), by_key(&all, "merge")["shortcut"].as_str()), ("Merge".into(), Some("M")));
@@ -1134,29 +1157,33 @@ fn names_carry_the_counts_and_shortcuts_that_are_seen() {
     assert_eq!(name("theme"), "Switch to light theme");
     assert!(has(by_key(&all, "toggle-side"), "expanded"));
     click(&mut rt, "theme");
+    let t = tree(&rt);
+    assert_eq!(by_key(&told(&t), "theme")["name"], "Switch to dark theme");
     press(&mut rt, "[");
     let t = tree(&rt);
     let all = told(&t);
-    assert_eq!(by_key(&all, "theme")["name"], "Switch to dark theme");
     assert!(has(by_key(&all, "toggle-side"), "collapsed"));
+    press(&mut rt, "[");
+    click(&mut rt, "repos");
+    let t = tree(&rt);
+    assert_eq!(by_key(&told(&t), "nav-all")["name"], format!("All repositories, {} to decide", PRS.len() - 1));
 }
 
 #[test]
 fn lists_and_tabs_have_their_own_roles() {
     let mut rt = start();
-    press(&mut rt, "[");
     press(&mut rt, "w");
     let t = tree(&rt);
     let all = told(&t);
-    for (key, role) in [("list-rows", "list-box"), ("pr-482", "list-box-option"), ("finding-0", "list-box-option"), ("tab-0", "tab"), ("evidence-body", "tab-panel"), ("nav-all", "button")] {
+    for (key, role) in [("list-rows", "list-box"), ("pr-482", "list-box-option"), ("finding-0", "list-box-option"), ("tab-0", "tab"), ("evidence-body", "tab-panel"), ("repos", "button")] {
         assert_eq!(by_key(&all, key)["role"], role, "{key}");
     }
     assert!(has(by_key(&all, "pr-482"), "selected") && has(by_key(&all, "finding-1"), "unselected"));
     assert!(by_key(&all, "tab-0")["controls"].as_array().is_some_and(|c| c.len() == 1));
-    // Counted without the heading between the groups, in the order they are drawn.
+    // Each list counts its own.
     let at: Vec<_> = all.iter().filter(|n| n["key"].as_str().is_some_and(|k| k.starts_with("pr-"))).map(|n| n["position"].as_u64()).collect();
-    assert_eq!(at, (1..=PRS.len() as u64).map(Some).collect::<Vec<_>>());
-    assert_eq!(by_key(&all, "list-rows")["setSize"], PRS.len());
+    assert_eq!(at, (1..PRS.len() as u64).chain([1]).map(Some).collect::<Vec<_>>());
+    assert_eq!((&by_key(&all, "list-rows")["setSize"], &by_key(&all, "waiting-rows")["setSize"]), (&(PRS.len() - 1).into(), &1.into()));
 }
 
 #[test]
@@ -1180,26 +1207,25 @@ fn letters_stay_shortcuts_while_a_list_has_the_focus() {
 #[test]
 fn the_page_has_landmarks_and_headings() {
     let mut rt = start();
-    press(&mut rt, "[");
     press(&mut rt, "w");
     let t = tree(&rt);
     let all = told(&t);
     let named = |role: &str| all.iter().filter(|n| n["role"] == role).map(|n| n["name"].as_str().unwrap_or_default()).collect::<Vec<_>>();
-    assert_eq!((named("navigation"), named("region"), named("main")), (vec!["Repositories"], vec!["Pull requests"], vec![PRS[0].title]));
+    assert_eq!((named("region"), named("main")), (vec!["Pull requests"], vec![PRS[0].title]));
     let heads: Vec<_> = all.iter().filter(|n| n["role"] == "heading").map(|n| (n["name"].as_str().unwrap_or_default(), n["level"].as_u64())).collect();
-    for h in [(PRS[0].title, Some(1)), ("To decide", Some(2)), ("Waiting", Some(2))] {
+    for h in [(PRS[0].title, Some(1)), ("To decide", Some(2))] {
         assert!(heads.contains(&h), "{h:?} in {heads:?}");
     }
     assert_eq!(heads.iter().filter(|h| h.1 == Some(1)).count(), 1);
 
     // F6 goes around them, and enters the list on the open PR.
     let mut stops = Vec::new();
-    for _ in 0..3 {
+    for _ in 0..2 {
         key(&mut rt, Key::Function(6));
         stops.push(focused(&rt));
     }
     stops.sort();
-    assert_eq!(stops, ["later", "nav-all", "pr-482"]);
+    assert_eq!(stops, ["later", "pr-482"]);
 
     press(&mut rt, "m");
     let t = tree(&rt);
@@ -1419,7 +1445,7 @@ fn a_capture_on_screen_stays_when_its_file_is_gone_and_the_window_grows() {
 }
 
 #[test]
-fn the_repository_over_the_list_never_goes_under_the_buttons() {
+fn the_repository_over_the_list_fits_in_the_sidebar() {
     for (size, long) in [(960.0, false), (1100.0, false), (1440.0, false), (960.0, true), (1100.0, true), (1440.0, true)] {
         let mut s = App::new();
         // A repository in another account with the same name shows both with the owner.
@@ -1432,9 +1458,10 @@ fn the_repository_over_the_list_never_goes_under_the_buttons() {
         s.repo = Some(if long { repo } else { "harbor-web" });
         let mut rt = Runtime::new(s, view::view, (size, 600.0), Env::new(true, 1.0));
         settle(&mut rt);
-        let ([x, _, w, _], [next, ..]) = (rect(&rt, "clear-repo"), rect(&rt, "keys"));
-        assert!(w > 60.0 && x + w <= next, "{size} {long}: {x} + {w} and {next}");
-        click(&mut rt, "clear-repo");
+        let ([sx, _, sw, _], [x, _, w, _]) = (rect(&rt, "sidebar"), rect(&rt, "repos"));
+        assert!(w > 60.0 && x >= sx && x + w <= sx + sw, "{size} {long}: {x} + {w} in {sx} + {sw}");
+        click(&mut rt, "repos");
+        click(&mut rt, "nav-all");
         assert_eq!((rt.state.repo, rt.state.updates.open), (None, false));
     }
 }
@@ -1460,6 +1487,17 @@ fn a_row_picture_compares_a_change_at_the_edge_and_stays_small() {
     // Without a before only the right half is there, so what is new has to be in it.
     let c = capture(None, shot("c.png", wide), [0.0, 80.0, 40.0, 40.0]);
     assert!(-evidence::thumb_from(c)[0] >= evidence::THUMB[0] / 2.0);
+    // A published capture with no before is drawn whole and centered, never leaving blank space on the left.
+    let published_alone = Capture::Shots(Box::leak(Box::new(data::Shots { before: None, after: shot("c.png", wide), marks: Vec::new(), published: true })));
+    let k = evidence::thumb_width(published_alone) / 320.0;
+    assert!((evidence::thumb_from(published_alone)[0] - (160.0 * k - evidence::THUMB[0] / 2.0)).abs() < 0.01);
+    let published_edge = Capture::Shots(Box::leak(Box::new(data::Shots {
+        before: None,
+        after: shot("c.png", wide),
+        marks: vec![data::Mark { spot: data::Spot::Changed, rect: [0.0, 80.0, 40.0, 40.0], label: "" }],
+        published: true,
+    })));
+    assert_eq!(evidence::thumb_from(published_edge)[0], 0.0);
 
     let s = App::new();
     s.scale.set(2.0);
@@ -1469,4 +1507,69 @@ fn a_row_picture_compares_a_change_at_the_edge_and_stays_small() {
         let (w, h) = i.with_mip(0, |w, h, _| (w, h)).unwrap();
         assert!(w * h <= 410_000, "{w}x{h}");
     }
+}
+
+#[test]
+fn waiting_keeps_its_own_list_when_nothing_is_to_decide_and_returns_focus_on_close() {
+    let mut rt = start();
+    // Collapse Waiting while keyboard focus is inside waiting-list: focus moves to the open row.
+    press(&mut rt, "w");
+    let wait = rt.state.visible().into_iter().find(|&i| rt.state.group(i) == Some(Group::Waiting)).unwrap();
+    let wait_key = format!("pr-{}", rt.state.prs[wait].key());
+    tab_to(&mut rt, &wait_key);
+    assert_eq!(focused(&rt), wait_key);
+    // Waiting rows have no thumbnail even on a wide window.
+    assert!(rt.presented(&format!("thumb-{}", rt.state.prs[wait].key())).is_none());
+    press(&mut rt, "w");
+    assert!(!rt.state.waiting_open);
+    assert_eq!(focused(&rt), format!("pr-{}", rt.state.pr().key()));
+
+    // When To decide is empty and Waiting is open, Waiting still uses waiting-rows and keeps F6 landmark entry.
+    for i in 0..rt.state.prs.len() {
+        if rt.state.group(i) == Some(Group::Decide) {
+            rt.state.status[i] = Status::Merged;
+        }
+    }
+    rt.state.settle_selection();
+    press(&mut rt, "w");
+    assert!(rt.state.waiting_open && rt.state.listed());
+    assert!(rt.presented("waiting-rows").is_some() && rt.presented("list-rows").is_none());
+    let found = rt.a11y_audit_with(&rune::A11yAuditOptions::default().enable(rune::A11yAuditRule::DanglingControls));
+    assert!(found.is_empty(), "{found:#?}");
+    // Collapsing Waiting when nothing else is listed returns focus to the Waiting toggle.
+    tab_to(&mut rt, &wait_key);
+    press(&mut rt, "w");
+    assert_eq!(focused(&rt), "waiting");
+}
+
+#[test]
+fn short_name_ignores_merged_samples_and_pr_number_never_truncates() {
+    let dir = Dir::new("short-name");
+    cli::add(&strings(&["--repo", "alice/harbor-web", "--pr", "10", "--title", "One", "--metric", "Load,9,3,ms"]), &dir.0).unwrap();
+    let mut rt = start();
+    rt.state.root = dir.0.clone();
+    // Hide the built-in samples (they become Status::Merged, including "harbor-web").
+    rt.state.examples(false);
+    rt.state.receive(inbox::load_all(&dir.0));
+    settle(&mut rt);
+    // Hidden merged sample "harbor-web" must not force "alice/harbor-web" to show its owner.
+    assert_eq!(view::short_name(&rt.state, "alice/harbor-web"), "harbor-web");
+    // When an active colliding repository arrives, short_name includes the owner for both.
+    cli::add(&strings(&["--repo", "bob/harbor-web", "--pr", "11", "--title", "Two", "--metric", "Load,9,3,ms"]), &dir.0).unwrap();
+    rt.state.receive(inbox::load_all(&dir.0));
+    settle(&mut rt);
+    assert_eq!(view::short_name(&rt.state, "alice/harbor-web"), "alice/harbor-web");
+    assert_eq!(view::short_name(&rt.state, "bob/harbor-web"), "bob/harbor-web");
+
+    // In a narrow window with a long repository name, the PR number keeps its full width.
+    let measure = |repo: &'static str| {
+        let mut s = App::new();
+        s.prs[0] = Box::leak(Box::new(data::Pr { id: 99999, repo, ..*s.prs[0] }));
+        let mut rt = Runtime::new(s, view::view, (960.0, 600.0), Env::new(true, 1.0));
+        settle(&mut rt);
+        rect(&rt, &format!("id-{}", rt.state.prs[0].key()))[2]
+    };
+    let short_w = measure("a");
+    let long_w = measure("harbor-company/very-long-harbor-web-storefront-repository");
+    assert!((short_w - long_w).abs() < 0.5 && short_w > 30.0, "{short_w} vs {long_w}");
 }

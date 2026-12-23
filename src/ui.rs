@@ -3,7 +3,7 @@
 use crate::flow::Tone;
 use crate::theme::*;
 use rune::tok::motion;
-use rune::{Anim, Color, Curve, Easing, El, FocusGroupAxis, LineCap, Shape, Transition, canvas, el, row, text};
+use rune::{Anim, Color, Curve, Easing, El, FocusGroupAxis, LineCap, ScrollSpec, Shape, Transition, canvas, col, el, row, text};
 
 /// A strong ease-out, for what enters and for presses.
 pub const OUT: Easing = Easing::cubic(0.23, 1.0, 0.32, 1.0);
@@ -46,11 +46,12 @@ pub const CHECK: &str = "M4.500 8.300 7 10.800 11.500 5.600";
 /// How a pull request looks at a glance. Only a problem is red.
 pub fn tone(t: &Theme, s: Tone, size: f32) -> El {
     const RING: &str = "M8 1.700A6.300 6.300 0 1 1 8 14.300A6.300 6.300 0 1 1 8 1.700Z";
+    const FULL: &str = "M8 1A7 7 0 1 1 8 15A7 7 0 1 1 8 1Z";
     let sh = Shape::new();
     let sh = match s {
         Tone::Plain => sh.stroke_svg(RING, 1.5, LineCap::Round, t.text_2).fill_svg("M8 5.800A2.200 2.200 0 1 1 8 10.200A2.200 2.200 0 1 1 8 5.800Z", t.text),
-        Tone::Problem => sh.stroke_svg(RING, 1.5, LineCap::Round, t.red).fill_svg("M8 4.800A3.200 3.200 0 1 1 8 11.200A3.200 3.200 0 1 1 8 4.800Z", t.red),
-        Tone::Good => sh.fill_svg("M8 1A7 7 0 1 1 8 15A7 7 0 1 1 8 1Z", t.green).stroke_svg(CHECK, 1.6, LineCap::Round, t.panel),
+        Tone::Problem => sh.fill_svg(FULL, t.red).stroke_svg("M5.700 5.700l4.600 4.600M10.300 5.700l-4.600 4.600", 1.7, LineCap::Round, t.panel),
+        Tone::Good => sh.fill_svg(FULL, t.green).stroke_svg(CHECK, 1.6, LineCap::Round, t.panel),
         Tone::Waiting => sh.stroke_svg(RING, 1.5, LineCap::Round, t.text_3).fill_svg("M8 4.500A3.500 3.500 0 0 1 8 11.500Z", t.text_2),
     };
     canvas(sh.view_box(16.0, 16.0)).size(size, size).a11y_hidden()
@@ -154,4 +155,46 @@ pub fn option(t: &Theme, group: &str, key: &str, label: &str, d: Option<&str>, o
 
 pub fn switch(t: &Theme) -> El {
     row().role("radiogroup").label("Comparison").focus_group().focus_group_axis(FocusGroupAxis::Horizontal).h(28.0).px(1.0).items_center().radius(8.0).fill(t.raised).border(1.0, t.line)
+}
+
+/// A list of choices over the window. Place it with `anchored_fit`, and close it with `modal_tx`.
+pub fn menu(t: &Theme, key: &str, label: &str, w: f32, items: Vec<El>) -> El {
+    col()
+        .key(key.to_owned())
+        .role("menu")
+        .label(label.to_owned())
+        .focus_group()
+        .focus_group_axis(FocusGroupAxis::Vertical)
+        .focus_group_wrap(true)
+        .w(w)
+        .max_h(320.0)
+        .px(4.0)
+        .py(4.0)
+        .radius(9.0)
+        .fill(t.popover)
+        .border(1.0, t.line_strong)
+        .shadow(12.0, 36.0, Color::BLACK.alpha(if t.dark { 0.5 } else { 0.16 }))
+        .scroll(ScrollSpec::default())
+        .transition(Transition::scale(0.98).combined(Transition::opacity()))
+        .transition_motion(motion::SNAP, motion::SNAP_EXIT)
+        .children(items)
+}
+
+/// One choice of a [`menu`]. `role` says whether it does something or is one of several.
+pub fn menu_item(t: &Theme, key: &str, role: &'static str, d: Option<&str>, label: &str, after: Option<&str>) -> El {
+    row()
+        .key(key.to_owned())
+        .role(role)
+        .focusable(true)
+        .w_full()
+        .h(30.0)
+        .px(9.0)
+        .gap(9.0)
+        .items_center()
+        .radius(6.0)
+        .hover_fill(t.pointed)
+        .focus_fill(t.pointed)
+        .child(el().size(16.0, 16.0).children(d.map(|d| icon(d, 16.0, t.text_2))))
+        .child(text(label.to_owned()).font(BODY).color(t.text).truncate().min_w(0.0).grow(1.0))
+        .children(after.map(|a| text(a.to_owned()).font(SMALL).color(t.text_3).a11y_hidden()))
 }

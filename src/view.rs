@@ -7,17 +7,21 @@ use crate::github::{self, Trouble};
 use crate::outbox::{Failure, Stage};
 use crate::theme::*;
 use crate::ui::*;
-use crate::{App, ListEntry, evidence, published, request};
+use crate::{App, evidence, published, request};
 use rune::tok::motion;
 use rune::{Align, Anim, Curve, Cx, Edge, Effect, El, FocusGroupAxis, FocusGroupMove, GrowthSpec, Key, KeyEvent, LiveRegion, ScrollSpec, Span, Spring, Transition, Tx, col, el, memo, rich, row, text};
 use rune_kit::diff::{Annotation, DiffView, LineRef, Side};
 use rune_kit::{Kit, TextArea};
 
-const SIDEBAR: f32 = 216.0;
-/// How wide the list is: with pictures, and in a small window, where the evidence needs the room more.
-const LIST: f32 = 340.0;
-const LIST_NARROW: f32 = 272.0;
-const PAD: f32 = 32.0;
+/// How wide the sidebar is, and in a small window, where the evidence needs the room more.
+const SIDEBAR: f32 = 296.0;
+const SIDEBAR_NARROW: f32 = 264.0;
+const PAD: f32 = 24.0;
+/// Every row of the list is this tall: where it is, what it is and why it needs you.
+const ROW: f32 = 75.0;
+const ROW_NARROW: f32 = 71.0;
+/// The most room what waits takes from what is to be decided.
+const WAITING: f32 = 236.0;
 /// The widest the page of a pull request gets, and the tallest a whole capture does.
 pub const WIDE: f32 = 1760.0;
 pub const WHOLE: f32 = 900.0;
@@ -42,13 +46,19 @@ pub fn swap(tx: &mut Tx) {
 /// Opens the next or previous PR, with no motion.
 pub fn walk(s: &mut App, by: i32, tx: &mut Tx) {
     swap(tx);
-    // Focus goes along if it was on the list, so Return never opens the row left behind.
-    let along = tx.focus_within("list");
+    // Focus goes along if it was on a list, so Return never opens the row left behind.
+    let along = tx.focus_within("list") || tx.focus_within("waiting-list");
     s.step(by);
+    let row = open_row(s);
     if along {
-        tx.focus_when_shown(format!("pr-{}", s.pr().key()), tx.focus_visible());
+        tx.focus_when_shown(row.clone(), tx.focus_visible());
     }
-    tx.scroll_into_view_in("list", format!("pr-{}", s.pr().key()));
+    tx.scroll_into_view_in(holder(s), row);
+}
+
+/// The list the open PR is in.
+fn holder(s: &App) -> &'static str {
+    if s.group(s.sel) == Some(Group::Waiting) { "waiting-list" } else { "list" }
 }
 
 /// Points at a finding and takes the view to the spot that shows it.
@@ -247,9 +257,12 @@ pub fn toggle_waiting(s: &mut App, tx: &mut Tx) {
         return;
     }
     swap(tx);
+    let in_waiting = tx.focus_within("waiting-list");
     s.toggle_waiting();
     if s.waiting_open {
-        tx.scroll_into_view_in("list", "group-waiting");
+        tx.scroll_into_view_in("waiting-list", open_row(s));
+    } else if in_waiting {
+        hand_focus(tx, if s.listed() { open_row(s) } else { "waiting".into() });
     }
 }
 
@@ -292,11 +305,14 @@ pub fn cancel(s: &mut App, tx: &mut Tx) {
 }
 
 pub fn toggle_sidebar(s: &mut App, tx: &mut Tx) {
-    if s.wide.get() {
-        // Every line of the page would rewrap on the way.
-        swap(tx);
+    // Every line of the page would rewrap on the way.
+    swap(tx);
+    let along = tx.focus_within("sidebar") || tx.focus_within("top-bar");
+    s.sidebar = !s.sidebar;
+    if along {
+        // The button is in both places, so the keyboard never loses it.
+        tx.focus_when_shown("toggle-side", tx.focus_visible());
     }
-    s.toggle_sidebar();
 }
 
 pub fn compose(s: &mut App, tx: &mut Tx) {
@@ -340,15 +356,17 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     s.scale.set(cx.env().scale);
     cx.press_on_return();
     cx.focus_ring(2.0, 2.0, t.ring);
-    let wide = w >= 1200.0;
-    s.wide.set(wide);
-    s.list_top.set(cx.window_layout_with("list-rows", |r| r[1] >= 48.0).unwrap_or(true));
-    let shown = s.sidebar;
-    s.sidebar_shown.set(shown);
-    let side = shown && wide;
-    let list_w = if w < 1080.0 { LIST_NARROW } else if w < 1280.0 { 316.0 } else { LIST };
-    let detail_w = w - if side { SIDEBAR } else { 8.0 } - 8.0 - list_w;
-    let inner = (detail_w - PAD * 2.0).min(((h - 360.0) * 2.0).clamp(1040.0, WIDE));
+    let list_y = cx.window_layout_with("list", |r| r[1]).unwrap_or(0.0);
+    s.list_top.set(cx.window_layout_with("list-rows", move |r| r[1] >= list_y).unwrap_or(true));
+    let small = w < 1100.0;
+    let side_w = match (s.sidebar, small) {
+        (false, _) => 8.0,
+        (true, true) => SIDEBAR_NARROW,
+        (true, false) => SIDEBAR,
+    };
+    let detail_w = w - side_w - 8.0;
+    let pad = if small { 20.0 } else { PAD };
+    let inner = (detail_w - pad * 2.0).min(((h - 360.0) * 2.0).clamp(1040.0, WIDE));
 
     // What is over the evidence takes about 330 points, and all of a capture has to be in sight.
     let whole = (h - 380.0).clamp(WHOLE_USUAL, WHOLE);
@@ -369,16 +387,13 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .radius(10.0)
         .clip_rounded(10.0)
         .fill(t.panel)
-        .child(list(s, &t, list_w))
         .child(detail(s, &t, k, detail_w, inner));
     let framed = row().grow(1.0).min_w(0.0).h_full().radius(10.0).border(1.0, t.line).child(panel);
     let mut body = row().w_full().h_full().fill(t.ground).on_window_focus(|s: &mut App, on, tx| s.look(tx.window_visible(), !on));
-    if side {
-        let side_fp = s.list_fingerprint();
-        let stories = (s.stories.len(), s.samples, s.github.version);
-        body = body.child(el().key("sidebar-place").h_full().child(memo("sidebar", (dark, side_fp, stories), || sidebar(s, &t))));
+    if s.sidebar {
+        body = body.child(sidebar(s, &t, side_w, h));
     }
-    body = body.child(row().key("panel").grow(1.0).min_w(0.0).h_full().py(8.0).pr(8.0).pl(if side { 0.0 } else { 8.0 }).child(framed));
+    body = body.child(row().key("panel").grow(1.0).min_w(0.0).h_full().py(8.0).pr(8.0).pl(if s.sidebar { 0.0 } else { 8.0 }).child(framed));
     if !s.composing || !s.listed() {
         // One on top of the other, so no notice covers the Undo of another.
         let (said, sent) = (toast(s, &t, inner), outbox(s, &t, inner));
@@ -386,19 +401,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             body = body.child(col().key("notices").pin(None, None, Some(8.0 + (detail_w - inner) / 2.0), Some(28.0)).items_end().gap(8.0).children(sent).children(said));
         }
     }
-    if shown && !wide {
-        // No room beside the list: it comes out over it, and goes back once it has been used.
-        body = body.child(
-            el().key("drawer")
-                .pin(Some(0.0), Some(0.0), None, Some(0.0))
-                .fill(t.ground)
-                .border_sides([0.0, 1.0, 0.0, 0.0], t.line_strong)
-                .shadow(0.0, 24.0, rune::Color::BLACK.alpha(if t.dark { 0.5 } else { 0.14 }))
-                .modal(true, |s: &mut App| s.sidebar = false)
-                .transition(Transition::move_edge(Edge::Leading).fade_last(0.01))
-                .transition_motion(motion::SNAP, motion::SNAP_EXIT)
-                .child(sidebar(s, &t)),
-        );
+    if let Some(m) = s.menu {
+        body = body.child(repos_menu(s, &t, m));
     }
     body.children(crate::keys::panel(s, &t)).children(crate::update_view::panel(s, &t))
 }
@@ -416,66 +420,193 @@ fn letters_are_shortcuts(list: El) -> El {
     })
 }
 
-/// Something in the sidebar was chosen. Over the list, it has to get out of the way.
-fn picked(s: &mut App) {
-    if !s.wide.get() {
-        s.sidebar = false;
-    }
+/// A line of the sidebar that opens something: an icon, words, and what comes after them.
+fn nav(t: &Theme, key: &str, d: &str, label: &str, after: El) -> El {
+    row()
+        .key(key.to_owned())
+        .role("button")
+        .label(label.to_owned())
+        .focusable(true)
+        .w_full()
+        .h(30.0)
+        .px(10.0)
+        .gap(9.0)
+        .items_center()
+        .radius(7.0)
+        .hover_fill(t.hover)
+        .press_fill(t.active)
+        .child(icon(d, 16.0, t.text_2))
+        .child(text(label.to_owned()).font(MEDIUM).color(t.text_2).truncate().min_w(0.0).grow(1.0))
+        .child(after)
 }
 
-/// Every repository, or only one. It stays out of the way until someone asks for it.
-fn sidebar(s: &App, t: &Theme) -> El {
-    let item = |key: &str, label: &str, n: usize, on: bool| {
-        let mut e = row()
-            .key(format!("nav-{key}"))
-            .role("button")
-            .label(format!("{label}, {n} to decide"))
-            .checked(on)
-            .focusable(true)
-            .w_full()
-            .h(30.0)
-            .px(9.0)
-            .gap(9.0)
-            .items_center()
-            .radius(7.0)
-            .hover_fill(t.active)
-            .child(text(label.to_owned()).font(MEDIUM).color(if on { t.text } else { t.text_2 }).truncate().min_w(0.0).grow(1.0))
-            .child(text(n.to_string()).font(SMALL).color(t.text_3).a11y_hidden());
-        if on {
-            e = e.fill(t.active);
-        }
-        e
+const DOWN: &str = "M4.500 6.500 8 10l3.500-3.500";
+const RIGHT: &str = "M6.500 4.500 10 8l-3.500 3.500";
+
+/// Everything there is to decide, in sight at once, and what waits folded under it.
+fn sidebar(s: &App, t: &Theme, w: f32, h: f32) -> El {
+    let small = w < SIDEBAR;
+    let waiting = s.count(Some(Group::Waiting));
+    // The logo: before in outline, after raised and solid. Whole pixels at this size.
+    let logo = el()
+        .size(16.0, 16.0)
+        .child(el().absolute(1.0, 6.0).size(6.0, 9.0).radius(2.0).border(1.4, t.text))
+        .child(el().absolute(8.0, 1.0).size(6.0, 9.0).radius(2.0).fill(t.text));
+    let brand = row()
+        .w_full()
+        .h(if small { 46.0 } else { 52.0 })
+        .pl(18.0)
+        .pr(10.0)
+        .gap(9.0)
+        .items_center()
+        .child(logo)
+        .child(text("Twoup").font(MEDIUM.tracking(-0.1)).color(t.text).grow(1.0))
+        .child(side_button(s, t));
+    let open = s.menu == Some(Menu::Repos);
+    let repos = nav(t, "repos", "M3.500 3h9v10h-9zM3.500 10.500h9M6 3v7.500", s.repo.unwrap_or("All repositories"), icon(DOWN, 14.0, t.text_3)).has_popup(rune::HasPopup::Menu).expanded(open).on_press(show_repos);
+    let (decide, _) = s.list_split();
+    let head = row()
+        .w_full()
+        .px(18.0)
+        .pt(if small { 12.0 } else { 18.0 })
+        .pb(4.0)
+        .gap(7.0)
+        .child(text("To decide").role("heading").level(2).font(SMALL_MEDIUM).color(t.text_2).single_line())
+        .children((!s.github.connecting).then(|| text(s.count(Some(Group::Decide)).to_string()).font(SMALL).color(t.text_3)));
+    let rows = if decide == 0 {
+        col().w_full().px(18.0).pt(4.0).child(text(if s.github.connecting { "Reading GitHub" } else { "Nothing here" }).font(BODY).color(t.text_3))
+    } else {
+        rows(s, t, "To decide", 0, decide, small, false)
     };
-    let count = |r| s.count_in(Some(Group::Decide), r);
-    // However many there are, the line under them stays in the window.
-    let mut repos = col().key("repos").w_full().h_full().gap(2.0).scroll(ScrollSpec::default()).child(item("all", "All repositories", count(None), s.repo.is_none()).on_press(|s: &mut App, tx: &mut Tx| only(s, None, tx)));
-    for r in s.repos() {
-        let on = s.repo == Some(r);
-        repos = repos.child(item(r, short_name(s, r), count(Some(r)), on).help(r).on_press(move |s: &mut App, tx: &mut Tx| only(s, (!on).then_some(r), tx)));
-    }
     col()
         .key("sidebar")
-        .role("navigation")
-        .label("Repositories")
+        .role("region")
+        .label("Pull requests")
+        .w(w)
+        .h_full()
+        .child(brand)
+        .child(row().w_full().px(8.0).child(repos))
+        .child(head)
+        .child(el().grow(1.0).min_h(0.0).w_full().child(col().key("list").w_full().h_full().scroll(ScrollSpec::default()).child(rows)))
+        .children(s.github_note().map(|said| {
+            let stuck = s.github.trouble.is_some();
+            let said = text(said).key("github-note").role("status").live_region(LiveRegion::Polite).font(if stuck { BODY } else { SMALL }).color(if stuck { t.text } else { t.text_2 }).wrap().w_full();
+            under(t).child(col().w_full().gap(10.0).px(10.0).pt(10.0).pb(if stuck { 14.0 } else { 10.0 }).child(said).children(ways_out(s, t)))
+        }))
+        .children((waiting > 0 || s.waiting_open).then(|| waiting_part(s, t, waiting, small, h)))
+        .children(crate::update_view::notice(s, t))
+        .child(foot(s, t))
+}
+
+/// A part under the list, with the line that sets it apart.
+fn under(t: &Theme) -> El {
+    col().w_full().px(8.0).child(el().w_full().h(1.0).fill(t.line))
+}
+
+fn side_button(s: &App, t: &Theme) -> El {
+    let b = icon_button(t, "toggle-side", if s.sidebar { "Hide the sidebar ([)" } else { "Show the sidebar ([)" }, "M2.500 3.500h11v9h-11zM6.500 3.500v9").shortcut_hint("[").expanded(s.sidebar).on_press(toggle_sidebar);
+    if s.sidebar { b.controls("sidebar") } else { b }
+}
+
+/// Where the list comes from, and what is about the whole window.
+fn foot(s: &App, t: &Theme) -> El {
+    let said = match &s.github.inbox {
+        _ if s.samples => Some(if s.stories.is_empty() { "Sample data".to_owned() } else { "Includes sample data".into() }),
+        Some(i) => Some(format!("GitHub: {}", i.login)),
+        None => None,
+    };
+    let hide = s.github.examples.then(|| button(t, "hide-examples", "Hide", None, false).label("Hide the examples").on_press(|s: &mut App, tx: &mut Tx| see_examples(s, false, tx)));
+    let keys = icon_button(t, "keys", "Shortcuts (?)", "M5.800 6.200a2.200 2.200 0 1 1 3.300 1.900c-.700.400-1.100.800-1.100 1.600M8 12v.100").shortcut_hint("?").on_press(crate::keys::show);
+    let dark = t.dark;
+    let theme = icon_button(t, "theme", if dark { "Switch to light theme" } else { "Switch to dark theme" }, "M8 2.500a5.500 5.500 0 1 0 0 11zM8 2.500a5.500 5.500 0 0 1 0 11").on_press(move |s: &mut App, tx: &mut Tx| {
+        swap(tx);
+        s.dark = Some(!dark);
+        if let Some(Err(e)) = s.prefs.as_ref().map(|at| crate::inbox::keep_theme(at, !dark)) {
+            s.problem = Some(format!("The theme will not be remembered: {e}"));
+        }
+    });
+    let (label, d) = if s.notices.on() { ("Turn notifications off", BELL) } else { ("Turn notifications on", BELL_OFF) };
+    let notify = icon_button(t, "notify", label, d).on_press(|s: &mut App, _: &mut Tx| s.toggle_notices());
+    under(t).child(row().w_full().h(44.0).pl(10.0).pr(2.0).gap(2.0).items_center().child(text(said.unwrap_or_default()).key("source").font(SMALL).color(t.text_3).truncate().min_w(0.0).grow(1.0)).children(hide).child(keys).child(crate::update_view::button_for(t)).child(notify).child(theme))
+}
+
+/// Rows `from..from + count` of the list, drawn only where they are seen.
+fn rows(s: &App, t: &Theme, title: &'static str, from: usize, count: usize, small: bool, waiting: bool) -> El {
+    let (list_fp, _) = s.ensure_list_cache();
+    let dark = t.dark;
+    let scale = s.scale.get();
+    let mut e = letters_are_shortcuts(col()).key(if waiting { "waiting-rows" } else { "list-rows" }).role("listbox").label(title);
+    if holder(s) == if waiting { "waiting-list" } else { "list" } {
+        // F6 lands on the open PR, not on the buttons over the list.
+        e = e.landmark_entry();
+    }
+    e.w_full()
+        .px(8.0)
+        .pt(3.0)
+        .pb(8.0)
+        .gap(1.0)
+        .growth(GrowthSpec::default())
         .focus_group()
         .focus_group_axis(FocusGroupAxis::Vertical)
-        .w(SIDEBAR)
-        .h_full()
-        .px(10.0)
-        .pt(14.0)
-        .pb(12.0)
-        .gap(2.0)
-        .child(
-            row().h(30.0).px(9.0).mb(10.0).gap(9.0).items_center().child(
-                // The logo: before in outline, after raised and solid. Whole pixels at this size.
-                el().size(16.0, 16.0)
-                    .child(el().absolute(1.0, 6.0).size(6.0, 9.0).radius(2.0).border(1.4, t.text))
-                    .child(el().absolute(8.0, 1.0).size(6.0, 9.0).radius(2.0).fill(t.text)),
-            )
-            .child(text("Twoup").font(MEDIUM.tracking(-0.1)).color(t.text)),
+        .on_focus_group_move(|s: &mut App, to: FocusGroupMove, tx: &mut Tx| {
+            if let Some(i) = to.key.and_then(|k| s.visible().into_iter().find(|&i| k == format!("pr-{}", s.prs[i].key()))) {
+                swap(tx);
+                s.open(i);
+            }
+        })
+        .virtual_rows(
+            count,
+            if small { ROW_NARROW } else { ROW },
+            move |s: &App, idx| s.list_entry_key(from + idx).into(),
+            move |s: &App, idx| {
+                let t = theme(dark);
+                let i = s.list_entry(from + idx);
+                let p = s.prs[i];
+                let on = s.sel == i;
+                // The line over a row gives way to the fill of the open one, on both sides of it.
+                let line = idx > 0 && !on && s.list_entry(from + idx - 1) != s.sel;
+                let (age, said, repo) = (p.age(), summary(s, i), short_name(s, p.repo));
+                let key = format!("pr-{}", p.key());
+                memo(&key, (dark, (on, line, small), s.status[i] as u8, (age.as_str(), said.as_str(), repo), p.uid(), s.arrived.contains(&i), scale.to_bits()), || {
+                    list_row(s, &t, i, repo, &said, line, small)
+                })
+            },
         )
-        .child(el().grow(1.0).min_h(0.0).w_full().child(repos))
-        .children(s.github.inbox.as_ref().map(|i| text(format!("GitHub: {}", i.login)).key("source").font(SMALL).color(t.text_3).pl(9.0).truncate()))
+        .virtual_rows_version(list_fp ^ (u64::from(scale.to_bits()) << 1 | u64::from(small)))
+        .virtual_row_set_pos(move |i| Some((i + 1, Some(count))))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Menu {
+    Repos,
+}
+
+fn show_repos(s: &mut App, tx: &mut Tx) {
+    s.menu = Some(Menu::Repos);
+    tx.motion(motion::SNAP);
+    let on = s.repo.map_or("nav-all".into(), |r| format!("nav-{r}"));
+    tx.focus_when_shown(on, tx.focus_visible());
+}
+
+/// Every repository, or only one.
+fn repos_menu(s: &App, t: &Theme, _: Menu) -> El {
+    let item = |key: &str, label: &'static str, r: Option<&'static str>| {
+        let (on, n) = (s.repo == r, s.count_in(Some(Group::Decide), r));
+        menu_item(t, &format!("nav-{key}"), "menuitemradio", if on { Some(CHECK) } else { None }, label, Some(&n.to_string()))
+            .label(format!("{label}, {n} to decide"))
+            .checked(on)
+            .on_press(move |s: &mut App, tx: &mut Tx| {
+                s.menu = None;
+                only(s, r, tx);
+                tx.focus_when_shown("repos", tx.focus_visible());
+            })
+    };
+    let items = std::iter::once(item("all", "All repositories", None)).chain(s.repos().into_iter().map(|r| item(r, r, Some(r))));
+    menu(t, "repos-menu", "Repositories", 280.0, items.collect()).anchored_fit("repos", rune::Side::Bottom, Align::Start, 4.0).modal_tx(true, |s: &mut App, tx: &mut Tx| {
+        s.menu = None;
+        tx.motion(motion::SNAP);
+        tx.focus_when_shown("repos", tx.focus_visible());
+    })
 }
 
 /// Holds the list to a repository, or to none.
@@ -483,116 +614,6 @@ fn only(s: &mut App, repo: Option<&'static str>, tx: &mut Tx) {
     swap(tx);
     s.repo = repo;
     s.settle_selection();
-    picked(s);
-}
-
-fn list(s: &App, t: &Theme, w: f32) -> El {
-    let title = "To decide";
-    let waiting = s.count(Some(Group::Waiting));
-    let head = row()
-        .w_full()
-        .h(48.0)
-        .pl(18.0)
-        .pr(10.0)
-        .items_center()
-        .gap(2.0)
-        // In a small window the repository takes its place, or its name wouldn't fit.
-        .children((s.repo.is_none() || w >= LIST).then(|| text(title).role("heading").level(2).font(MEDIUM).color(t.text).single_line().pr(8.0)))
-        .child(row().grow(1.0).min_w(0.0).children(s.repo.map(|r| repo_chip(t, r, short_name(s, r)))))
-        .child(icon_button(t, "keys", "Shortcuts (?)", "M5.800 6.200a2.200 2.200 0 1 1 3.300 1.900c-.700.400-1.100.800-1.100 1.600M8 12v.100").shortcut_hint("?").on_press(crate::keys::show))
-        .child(crate::update_view::button_for(t))
-        .child(
-            icon_button(t, "theme", if t.dark { "Switch to light theme" } else { "Switch to dark theme" }, "M8 2.500a5.500 5.500 0 1 0 0 11zM8 2.500a5.500 5.500 0 0 1 0 11")
-                .on_press({
-                    let dark = t.dark;
-                    move |s: &mut App, tx: &mut Tx| {
-                        swap(tx);
-                        s.dark = Some(!dark);
-                        if let Some(Err(e)) = s.prefs.as_ref().map(|at| crate::inbox::keep_theme(at, !dark)) {
-                            s.problem = Some(format!("The theme will not be remembered: {e}"));
-                        }
-                    }
-                }),
-        )
-        .child({
-            let on = s.notices.on();
-            let (label, d) = if on { ("Turn notifications off", BELL) } else { ("Turn notifications on", BELL_OFF) };
-            icon_button(t, "notify", label, d).on_press(|s: &mut App, _: &mut Tx| s.toggle_notices())
-        })
-        .child({
-            let shown = s.sidebar_shown.get();
-            let b = icon_button(t, "toggle-side", "Show or hide the repositories", "M2.500 3.500h11v9h-11zM6.500 3.500v9").shortcut_hint("[").expanded(shown).on_press(toggle_sidebar);
-            if shown { b.controls("sidebar") } else { b }
-        });
-    let (list_fp, count) = s.ensure_list_cache();
-    let dark = t.dark;
-    let positions = s.list_positions();
-    let total = positions.iter().flatten().count();
-    let pictures = w > LIST_NARROW;
-    let scale = s.scale.get();
-    let many = s.repo.is_none() && s.repos().len() > 1;
-    let rows = if count == 0 {
-        col().w_full().px(8.0).pb(12.0).gap(1.0).child(text("Nothing to decide").font(BODY).color(t.text_3).pl(10.0).mt(8.0))
-    } else {
-        letters_are_shortcuts(col())
-            .key("list-rows")
-            .role("listbox")
-            .label(title)
-            // F6 lands on the open PR, not on the buttons over the list.
-            .landmark_entry()
-            .w_full()
-            .px(8.0)
-            .pb(12.0)
-            .gap(1.0)
-            .growth(GrowthSpec::default())
-            .focus_group()
-            .focus_group_axis(FocusGroupAxis::Vertical)
-            .on_focus_group_move(|s: &mut App, to: FocusGroupMove, tx: &mut Tx| {
-                if let Some(i) = to.key.and_then(|k| s.visible().into_iter().find(|&i| k == format!("pr-{}", s.prs[i].key()))) {
-                    swap(tx);
-                    s.open(i);
-                }
-            })
-            .virtual_rows(
-                count,
-                56.0,
-                |s: &App, idx| s.list_entry_key(idx).into(),
-                move |s: &App, idx| {
-                    let t = theme(dark);
-                    match s.list_entry(idx) {
-                        ListEntry::Waiting => memo("group-waiting", dark, || text("Waiting").key("group-waiting").role("heading").level(2).font(SMALL).color(t.text_3).pl(10.0).mt(16.0).mb(5.0)),
-                        ListEntry::Pr(i) => {
-                            let p = s.prs[i];
-                            let on = s.sel == i;
-                            let (age, said) = (p.age(), summary(s, i));
-                            let key = format!("pr-{}", p.key());
-                            memo(&key, (dark, on, many, s.status[i] as u8, (age.as_str(), said.as_str()), p.uid(), s.arrived.contains(&i), (pictures, scale.to_bits())), || list_row(s, &t, i, &said, many, pictures))
-                        }
-                    }
-                },
-            )
-            .virtual_rows_version(list_fp ^ (u64::from(scale.to_bits()) << 1 | u64::from(pictures)))
-            .virtual_row_set_pos(move |i| positions.get(i).copied().flatten().map(|at| (at, Some(total))))
-    };
-    col()
-        .role("region")
-        .label("Pull requests")
-        .w(w)
-        .h_full()
-        .border_sides([0.0, 1.0, 0.0, 0.0], t.line)
-        .child(head)
-        .child(el().grow(1.0).min_h(0.0).w_full().child(col().key("list").w_full().h_full().scroll(ScrollSpec::default()).child(rows)))
-        .children((waiting > 0 || s.waiting_open).then(|| waiting_row(s, t, waiting)))
-        .children(s.samples.then(|| text(if s.stories.is_empty() { "Sample data" } else { "Includes sample data" }).key("sample").font(SMALL).color(t.text_3).grow(1.0)).map(|said| {
-            let hide = s.github.examples.then(|| button(t, "hide-examples", "Hide", None, false).label("Hide the examples").on_press(|s: &mut App, tx: &mut Tx| see_examples(s, false, tx)));
-            row().w_full().items_center().pl(18.0).pr(12.0).py(if hide.is_some() { 5.0 } else { 10.0 }).border_sides([1.0, 0.0, 0.0, 0.0], t.line).child(said).children(hide)
-        }))
-        .children(s.github_note().map(|said| {
-            let stuck = s.github.trouble.is_some();
-            let said = text(said).key("github-note").role("status").live_region(LiveRegion::Polite).font(if stuck { BODY } else { SMALL }).color(if stuck { t.text } else { t.text_2 }).wrap().w_full();
-            col().w_full().gap(10.0).px(18.0).pt(10.0).pb(if stuck { 14.0 } else { 10.0 }).border_sides([1.0, 0.0, 0.0, 0.0], t.line).child(said).children(ways_out(s, t))
-        }))
-        .children(crate::update_view::notice(s, t))
 }
 
 /// What can be done about GitHub not answering. It says why right over this.
@@ -621,64 +642,28 @@ fn see_examples(s: &mut App, on: bool, tx: &mut Tx) {
 }
 
 /// What is nobody's turn here yet: folded, but never out of sight.
-fn waiting_row(s: &App, t: &Theme, n: usize) -> El {
+fn waiting_part(s: &App, t: &Theme, n: usize, small: bool, h: f32) -> El {
     let open = s.waiting_open;
-    row()
-        .key("waiting")
-        .role("button")
+    let after = row().gap(8.0).items_center().child(text(n.to_string()).font(SMALL).color(t.text_3).single_line().a11y_hidden()).child(keycap(t, "W", false).a11y_hidden());
+    let head = nav(t, "waiting", if open { DOWN } else { RIGHT }, "Waiting", after)
         .label(format!("Waiting, {n}"))
         .help("Checks running, drafts, requests on their way and what you postponed")
         .expanded(open)
         .shortcut_hint("W")
-        .focusable(true)
-        .w_full()
-        .h(40.0)
-        .px(18.0)
-        .gap(8.0)
-        .items_center()
-        .border_sides([1.0, 0.0, 0.0, 0.0], t.line)
-        .hover_fill(t.hover)
-        .press_fill(t.active)
-        .on_press(toggle_waiting)
-        .child(icon(if open { "M4.500 6.500 8 10l3.500-3.500" } else { "M6.500 4.500 10 8l-3.500 3.500" }, 14.0, t.text_3))
-        .child(text("Waiting").font(MEDIUM).color(t.text_2))
-        .child(text(n.to_string()).font(SMALL).color(t.text_3))
-        .child(el().grow(1.0))
-        .child(keycap(t, "W", false))
+        .on_press(toggle_waiting);
+    let (from, count) = s.list_split();
+    // Also folded, the one being read stays in sight.
+    let rows = (count > 0).then(|| {
+        let all = 11.0 + count as f32 * (if small { ROW_NARROW } else { ROW } + 1.0);
+        col().key("waiting-list").w_full().h(all.min(WAITING).min(h * 0.32)).scroll(ScrollSpec::default()).child(rows(s, t, "Waiting", from, count, small, true))
+    });
+    col().w_full().child(under(t).child(row().w_full().py(4.0).child(head))).children(rows)
 }
 
-/// Without the owner, unless another repository in the list has the same name.
-fn short_name(s: &App, repo: &'static str) -> &'static str {
+/// Without the owner, unless another open repository in the list has the same name.
+pub(crate) fn short_name(s: &App, repo: &'static str) -> &'static str {
     let name = |r: &'static str| r.rsplit('/').next().unwrap_or(r);
-    if s.prs.iter().any(|p| p.repo != repo && name(p.repo) == name(repo)) { repo } else { name(repo) }
-}
-
-/// Says the list is held to one repository, also while the sidebar is away, and lifts it.
-fn repo_chip(t: &Theme, repo: &'static str, short: &'static str) -> El {
-    pressable(row())
-        .key("clear-repo")
-        .role("button")
-        .label(format!("Only {repo}. Show every repository"))
-        .help("Show every repository")
-        .focusable(true)
-        .max_w(150.0)
-        .min_w(0.0)
-        .shrink()
-        .h(24.0)
-        .pl(8.0)
-        .pr(4.0)
-        .gap(4.0)
-        .items_center()
-        .radius(6.0)
-        .border(1.0, t.line_strong)
-        .hover_fill(t.active)
-        .on_press(|s: &mut App, tx: &mut Tx| {
-            swap(tx);
-            s.repo = None;
-            s.settle_selection();
-        })
-        .child(text(short).font(SMALL).color(t.text_2).truncate().min_w(0.0).shrink())
-        .child(icon(CROSS, 14.0, t.text_3))
+    if s.prs.iter().zip(&s.status).any(|(p, &st)| st != Status::Merged && p.repo != repo && name(p.repo) == name(repo)) { repo } else { name(repo) }
 }
 
 pub fn ago(age: &str) -> String {
@@ -700,7 +685,7 @@ fn waits(s: &App, i: usize) -> Option<String> {
     (s.status[i] == Status::Agent).then(|| if s.prs[i].added.is_some() { format!("Waiting for {who}") } else { format!("{who} is working on it") })
 }
 
-/// What the list says about a PR: why it waits, what is new in it, and the worst thing known.
+/// What the list says about a PR: why it waits, or why it needs you. One reason, the most pressing.
 fn summary(s: &App, i: usize) -> String {
     let p = s.prs[i];
     if let Some(why) = waits(s, i) {
@@ -716,25 +701,28 @@ fn summary(s: &App, i: usize) -> String {
     v.truncate(1);
     // "Checks pass now. Checks pass." says it twice.
     let first = v.first().and_then(|n| n.split(' ').next()).unwrap_or_default().to_owned();
-    v.extend(flow::facts(p, &s.failed(i)).into_iter().filter(|f| first.is_empty() || !f.contains(&first)));
+    v.extend(flow::why(p, &s.failed(i)).into_iter().filter(|f| first.is_empty() || !f.contains(&first)));
     flow::sentence(&v)
 }
 
-fn list_row(s: &App, t: &Theme, i: usize, said: &str, many: bool, pictures: bool) -> El {
+/// Where it is, what it is and why it needs you, with a glimpse of the change if there are captures.
+fn list_row(s: &App, t: &Theme, i: usize, repo: &'static str, said: &str, line: bool, small: bool) -> El {
     let p = s.prs[i];
     let on = s.sel == i;
-    let mut e = row()
+    let waits = s.group(i) == Some(Group::Waiting);
+    let quiet = |x: String| text(x).font(MONO).color(t.text_3).single_line().a11y_hidden();
+    let mut e = col()
         .key(format!("pr-{}", p.key()))
         .role("option")
-        .label(format!("{}. {said}", p.title))
-        .description(format!("{}, {} #{}, {}", if s.group(i) == Some(Group::Waiting) { "Waiting" } else { "To decide" }, p.repo, p.id, ago(&p.age())))
+        .label(format!("#{} {}. {said}", p.id, p.title))
+        .description(format!("{}, {} #{}, {}", if waits { "Waiting" } else { "To decide" }, p.repo, p.id, ago(&p.age())))
         .checked(on)
         .focusable(true)
         .focus_selected(on)
         .w_full()
+        .h(if small { ROW_NARROW } else { ROW })
         .px(10.0)
-        .py(9.0)
-        .gap(10.0)
+        .pt(if small { 7.0 } else { 9.0 })
         .radius(8.0)
         .hover_fill(if on { t.active } else { t.hover })
         .press_fill(t.active)
@@ -752,27 +740,28 @@ fn list_row(s: &App, t: &Theme, i: usize, said: &str, many: bool, pictures: bool
                 s.open(i);
             }
         })
-        .child(if pictures { evidence::thumb(s, t, i) } else { el().pt(1.500).child(tone(t, s.tone(i), 15.0)) })
+        .children(line.then(|| el().pin(Some(10.0), Some(-1.0), Some(10.0), None).h(1.0).fill(t.line).a11y_hidden()))
         .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(1.0)
-                .child(
-                    row()
-                        .w_full()
-                        .gap(8.0)
-                        .child(text(p.title).font(MEDIUM).color(t.text).truncate().grow(1.0))
-                        .child(text(p.age()).font(SMALL.lh(19.0)).color(t.text_3).a11y_hidden()),
-                )
-                .child(
-                    row()
-                        .w_full()
-                        .gap(7.0)
-                        .children(pictures.then(|| el().pt(2.0).child(tone(t, s.tone(i), 13.0))))
-                        .children(many.then(|| text(short_name(s, p.repo)).font(MONO.lh(17.0)).color(t.text_3).truncate().max_w(110.0).a11y_hidden()))
-                        .child(text(said.to_owned()).font(SMALL.lh(17.0)).color(t.text_2).truncate().min_w(0.0).grow(1.0)),
-                ),
+            row()
+                .w_full()
+                .gap(8.0)
+                .items_center()
+                // The number is what a pull request is looked for by: first, and whole. The name of
+                // the repository gives way.
+                .child(text(format!("#{}", p.id)).key(format!("id-{}", p.key())).font(NUMBER).color(t.text).single_line().a11y_hidden())
+                .child(quiet(repo.into()).truncate().min_w(0.0).grow(1.0))
+                .child(text(p.age()).font(SMALL).color(t.text_3).single_line().a11y_hidden()),
+        )
+        .child(
+            row().w_full().mt(2.0).gap(10.0).child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(3.0)
+                    .child(text(p.title).font(MEDIUM).color(if waits && !on { t.text_2 } else { t.text }).truncate().w_full())
+                    .child(row().w_full().gap(6.0).items_center().child(tone(t, s.tone(i), 14.0)).child(text(said.to_owned()).font(SMALL).color(t.text_2).truncate().min_w(0.0).grow(1.0))),
+            )
+            .children(if waits || small { None } else { evidence::thumb(s, t, i) }),
         );
     if on {
         e = e.fill(t.active);
@@ -783,8 +772,10 @@ fn list_row(s: &App, t: &Theme, i: usize, said: &str, many: bool, pictures: bool
 /// Nothing is open: what is left, and the way to it.
 fn empty(s: &App, t: &Theme) -> El {
     let page = |title: &str, said: String| {
+        let open = (!s.sidebar).then(|| row().key("top-bar").pin(Some(8.0), Some(7.0), None, None).child(side_button(s, t)));
         col()
             .role("main")
+            .children(open)
             .label(title.to_owned())
             .grow(1.0)
             .h_full()
@@ -799,10 +790,18 @@ fn empty(s: &App, t: &Theme) -> El {
     if s.github.connecting {
         return page("Reading GitHub", "Your open pull requests are on their way.".into());
     }
-    let (elsewhere, waiting) = (s.count_in(Some(Group::Decide), None), s.count(Some(Group::Waiting)));
-    if let Some(r) = s.repo.filter(|_| elsewhere > 0) {
-        let n = if elsewhere == 1 { "1 pull request is".to_owned() } else { format!("{elsewhere} pull requests are") };
-        return page(&format!("Nothing to decide in {}", short_name(s, r)), format!("{n} waiting for you in other repositories.")).child(button(t, "show-all", "Show every repository", None, true).on_press(|s: &mut App, tx: &mut Tx| {
+    let (elsewhere, waiting, any_elsewhere) = (s.count_in(Some(Group::Decide), None), s.count(Some(Group::Waiting)), s.count_in(None, None));
+    if let Some(r) = s.repo.filter(|_| elsewhere > 0 || (waiting == 0 && any_elsewhere > 0)) {
+        let said = if elsewhere == 1 {
+            "1 pull request is waiting for you in other repositories.".to_owned()
+        } else if elsewhere > 1 {
+            format!("{elsewhere} pull requests are waiting for you in other repositories.")
+        } else if any_elsewhere == 1 {
+            "1 pull request is waiting in another repository.".to_owned()
+        } else {
+            format!("{any_elsewhere} pull requests are waiting in other repositories.")
+        };
+        return page(&format!("Nothing to decide in {}", short_name(s, r)), said).child(button(t, "show-all", "Show every repository", None, true).on_press(|s: &mut App, tx: &mut Tx| {
             only(s, None, tx);
             hand_focus(tx, open_row(s));
         }));
@@ -1041,7 +1040,9 @@ fn toast(s: &App, t: &Theme, room: f32) -> Option<El> {
 
 /// Lined up with the page under it, however wide the window is.
 fn top_bar(s: &App, t: &Theme, inner: f32) -> El {
-    row().w_full().h(48.0).justify_center().border_sides([0.0, 0.0, 1.0, 0.0], t.line).child(actions(s, t, inner).w(inner))
+    // With the sidebar away, what brings it back goes before everything else.
+    let open = (!s.sidebar).then(|| side_button(s, t));
+    row().key("top-bar").w_full().h(43.0).justify_center().border_sides([0.0, 0.0, 1.0, 0.0], t.line).child(row().h_full().w(inner).gap(8.0).items_center().children(open).child(actions(s, t, inner).grow(1.0).min_w(0.0)))
 }
 
 fn actions(s: &App, t: &Theme, inner: f32) -> El {

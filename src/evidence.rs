@@ -258,6 +258,11 @@ pub fn thumb_width(c: Capture) -> f32 {
     THUMB[0] / part.clamp(0.35, 0.8)
 }
 
+/// One published capture with no before is drawn whole, without a seam down the middle.
+fn alone(c: Capture) -> bool {
+    matches!(c, Capture::Shots(c) if c.published && c.before.is_none())
+}
+
 /// Which corner of the drawn capture a row's picture starts from. The first thing pointed at goes
 /// where before meets after, even when it sits against the edge of the page: half of it is before
 /// and half is after. With no before it goes in the middle of the only side there is.
@@ -266,59 +271,44 @@ pub fn thumb_from(c: Capture) -> [f32; 2] {
     let (cw, ch) = capture::size(c);
     let k = thumb_width(c) / cw;
     let [mx, my] = capture::marks(c).first().map_or([cw / 2.0, 0.0], |m| [m.rect[0] + m.rect[2] / 2.0, m.rect[1] + m.rect[3] / 2.0]);
-    let x = if capture::has_before(c) { mx * k - w / 2.0 } else { (mx * k - w * 0.75).clamp(-w / 2.0, (cw * k - w).max(-w / 2.0)) };
+    let x = if capture::has_before(c) {
+        mx * k - w / 2.0
+    } else if alone(c) {
+        (mx * k - w / 2.0).clamp(0.0, (cw * k - w).max(0.0))
+    } else {
+        (mx * k - w * 0.75).clamp(-w / 2.0, (cw * k - w).max(-w / 2.0))
+    };
     [x, (my * k - h / 2.0).clamp(0.0, (ch * k - h).max(0.0))]
 }
 
-/// A pull request at a glance, before on the left and after on the right: the part of its captures
-/// that changed, its first measurement, or how much code it takes away and adds.
-pub fn thumb(s: &App, t: &Theme, i: usize) -> El {
+/// The part of a pull request's captures that changed, before on the left and after on the right.
+/// Nothing without captures: a drawing of anything else would only look like one.
+pub fn thumb(s: &App, t: &Theme, i: usize) -> Option<El> {
     let [w, h] = THUMB;
     let p = s.prs[i];
     let mid = (w / 2.0).round();
-    let capture = p.evidence.iter().find_map(|e| match e {
+    let c = p.evidence.iter().find_map(|e| match e {
         Evidence::Interface(c) => Some(*c),
         Evidence::Artifacts(g) => g.cover(),
         _ => None,
-    });
-    // One nobody said is from before or after is whole, without the line between the two.
-    let alone = matches!(capture, Some(Capture::Shots(c)) if c.published && c.before.is_none());
-    let frame = el().key(format!("thumb-{}", p.key())).size(w, h).clip_rounded(5.0).fill(t.raised).a11y_hidden();
-    let frame = if let Some(c) = capture {
-        let k = thumb_width(c) / capture::size(c).0;
-        let [x, y] = thumb_from(c);
-        let shots = s.thumbs(c);
-        let drawn = |after: bool| match c {
-            // One that is on its way, or can't be opened, leaves its side empty.
-            Capture::Shots(p) => {
-                let [iw, ih] = if after { p.after.1 } else { p.before.as_ref().map_or([0; 2], |b| b.1) };
-                shots[after as usize].as_ref().map(|i| el().size(iw as f32 * k, ih as f32 * k).pixels(i.pixels()))
-            }
-            _ => Some(capture::draw(&shots, &[None, None], c, after, k)),
-        };
-        let side = |after: bool, from: f32, wide: f32| el().absolute(from, 0.0).size(wide, h).clip_soft(0.0).children(drawn(after).map(|d| d.absolute(-x - from, -y)));
-        let old = capture::has_before(c).then(|| side(false, 0.0, mid));
-        if alone { frame.child(side(true, 0.0, w)) } else { frame.child(side(true, mid, w - mid)).children(old) }
-    } else {
-        let metric = p.evidence.iter().find_map(|e| if let Evidence::Performance(d) = e { d.metrics.first() } else { None });
-        let (old, new) = if let Some(m) = metric {
-            let most = m.before.max(m.after).max(f32::MIN_POSITIVE);
-            (m.before / most, m.after / most)
-        } else {
-            let (added, taken) = s.lines(i);
-            // In steps of proportion: 20 lines and 2,000 are both worth telling apart.
-            let tall = |n: usize| (n as f32 + 1.0).ln() / 2000f32.ln();
-            (tall(taken), tall(added))
-        };
-        // As in the logo: before in outline, after solid.
-        let bar = |v: f32| (v.clamp(0.0, 1.0) * (h - 10.0)).round().max(2.0);
-        let (a, b) = (bar(old), bar(new));
-        let wide = mid - 11.0;
-        frame
-            .child(el().absolute(7.0, h - 5.0 - a).size(wide, a).border_sides([1.0, 1.0, 1.0, 1.0], t.text_3))
-            .child(el().absolute(mid + 5.0, h - 5.0 - b).size(wide, b).fill(t.text_3))
+    })?;
+    let alone = alone(c);
+    let k = thumb_width(c) / capture::size(c).0;
+    let [x, y] = thumb_from(c);
+    let shots = s.thumbs(c);
+    let drawn = |after: bool| match c {
+        // One that is on its way, or can't be opened, leaves its side empty.
+        Capture::Shots(p) => {
+            let [iw, ih] = if after { p.after.1 } else { p.before.as_ref().map_or([0; 2], |b| b.1) };
+            shots[after as usize].as_ref().map(|i| el().size(iw as f32 * k, ih as f32 * k).pixels(i.pixels()))
+        }
+        _ => Some(capture::draw(&shots, &[None, None], c, after, k)),
     };
-    frame.children((!alone).then(|| el().absolute(mid - 0.5, 0.0).size(1.0, h).fill(t.seam))).child(el().absolute(0.0, 0.0).size(w, h).radius(5.0).border(1.0, t.line_strong))
+    let side = |after: bool, from: f32, wide: f32| el().absolute(from, 0.0).size(wide, h).clip_soft(0.0).children(drawn(after).map(|d| d.absolute(-x - from, -y)));
+    let both = capture::has_before(c);
+    let frame = el().key(format!("thumb-{}", p.key())).size(w, h).clip_rounded(5.0).fill(t.raised).a11y_hidden();
+    let frame = if alone { frame.child(side(true, 0.0, w)) } else { frame.child(side(true, mid, w - mid)).children(both.then(|| side(false, 0.0, mid))) };
+    Some(frame.children((!alone).then(|| el().absolute(mid - 0.5, 0.0).size(1.0, h).fill(t.seam))).child(el().absolute(0.0, 0.0).size(w, h).radius(5.0).border(1.0, t.line_strong)))
 }
 
 const GAP: f32 = 14.0;
