@@ -57,6 +57,28 @@ export const invoices = [
   ["INV-2027", "Tailspin Toys", "Nov 28", "$430.00"],
 ] as const;
 
+/** The samples that show one before and after each, in the order of their buttons. */
+export const looks = [
+  {
+    sample: "charts",
+    label: "Charts upgrade",
+    says: "The colors changed. You asked for the same look.",
+    alt: "The revenue chart after the pull request. Business and Starter went from two blues to orange and purple.",
+  },
+  {
+    sample: "picker",
+    label: "Date picker",
+    says: "Now it fits the screen.",
+    alt: "A new invoice screen on a phone after the pull request. The calendar fits the screen, where before it was cut off at the right.",
+  },
+  {
+    sample: "invoices",
+    label: "CSV export",
+    says: "A PDF export nobody asked for, and 1,284 rows.",
+    alt: "The invoices page after the pull request. It has an Export CSV button and an Export PDF button that nobody asked for, and the file it exports has 1,284 rows.",
+  },
+] as const;
+
 /** What `twoup reply` prints: see `reply` in src/cli.rs. */
 export function replyText(request: string | null) {
   return request === null ? "approved" : `changes\n${request.replaceAll("\n", "\n  ")}`;
