@@ -1364,7 +1364,7 @@ fn a_large_window_shows_larger_captures_read_at_that_size() {
 
     // Maximized in one step, the frame that learns the new size asks for the one that reads it.
     let mut rt = start((1440.0, 900.0));
-    let small = read(&mut rt).1;
+    read(&mut rt);
     let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let count = asked.clone();
     rt.state.wake = Some(std::sync::Arc::new(move || {
@@ -1377,19 +1377,42 @@ fn a_large_window_shows_larger_captures_read_at_that_size() {
     asked.store(0, std::sync::atomic::Ordering::Relaxed);
     settle(&mut rt);
     assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), 0, "and only once");
+}
 
-    // Without the file, the capture that was already on screen stays.
-    let mut rt = start((1440.0, 900.0));
-    read(&mut rt);
-    std::fs::remove_file(&b).unwrap();
-    rt.set_viewport((2400.0, 1350.0), 1.0);
+#[test]
+fn a_capture_on_screen_stays_when_its_file_is_gone_and_the_window_grows() {
+    let dir = Dir::new("large-gone");
+    let at = dir.0.join("after.png");
+    std::fs::write(&at, rune::encode_png_rgba8(2560, 1600, &page(2560, 1600, &[]).rgba).unwrap()).unwrap();
+    cli::add(&strings(&["--repo", "acme/shop", "--pr", "1", "--title", "Move the button", "--after", &at.to_string_lossy()]), &dir.0).unwrap();
+    let mut s = App::new();
+    s.root = dir.0.clone();
+    s.scale.set(1.0);
+    s.receive(inbox::load_all(&dir.0));
+    s.open(PRS.len());
+    let mut rt = Runtime::new(s, view::view, (1440.0, 900.0), Env::new(true, 1.0));
+    rt.poll = Some(poll);
     settle(&mut rt);
-    if let Some(l) = &rt.state.larger {
-        l.iter().flatten().for_each(|i| _ = i.wait());
+    let shown = rt.state.shots[1].clone().unwrap();
+    shown.wait().unwrap();
+    // Also the copy kept with the story.
+    let files = |d: &std::path::Path| std::fs::read_dir(d).unwrap().map(|e| e.unwrap().path()).collect::<Vec<_>>();
+    let mut there = files(&dir.0);
+    while let Some(p) = there.pop() {
+        if p.is_dir() {
+            there.extend(files(&p));
+        } else if p.extension().is_some_and(|e| e == "png") {
+            std::fs::remove_file(p).unwrap();
+        }
     }
+    rt.set_viewport((2400.0, 1350.0), 1.0);
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    let larger = rt.state.larger.clone().expect("it tries to read it larger");
+    assert!(larger[1].as_ref().unwrap().wait().is_err());
     settle(&mut rt);
-    assert!(rt.state.larger.is_none() && rt.state.shots_size > 0, "it tried");
-    assert_eq!(read(&mut rt).1, small);
+    assert!(rt.state.larger.is_none());
+    assert_eq!(rt.state.shots[1].as_ref().map(Image::id), Some(shown.id()));
 }
 
 #[test]
