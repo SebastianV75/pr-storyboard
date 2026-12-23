@@ -36,8 +36,18 @@ Collected on 2026-12-21. Quotes and numbers are transcribed from research notes;
 - Screenshots and previews are moving next to the change.
 - Work from many agents is moving into one inbox that can send instructions back to the branch or worktree.
 
+## Where the original request comes from
+
+The first of these that exists, always with its source:
+
+1. What the agent wrote down with `twoup add --ask`, in the person's own words. Any linked issue stays one click away.
+2. The GitHub issues linked to the pull request (`closingIssuesReferences`), with who wrote each one. With several, only their titles.
+3. An issue in Linear the description links to. Only its link: reading it needs an API key or an OAuth app of the person's workspace, and Twoup asks for no credentials beyond those of `gh`.
+4. None of them: the description of the pull request, labeled as such. Whoever did the work wrote it, so it is never presented as the request.
+
+If the linked issues can't be read, the page says so instead of saying that there are none. The session of the agent is not read: it lives on another machine or in another app, and holds much more than the request.
+
 ## Open questions
 
-- Where does the original request come from: PR body, linked issue or agent session?
 - What does a wrong "Ready" cost, and how is it caught?
 - Should risk zones be configured per repository?

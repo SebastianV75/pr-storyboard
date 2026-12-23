@@ -4,6 +4,7 @@ What changed in each version of Twoup. The section of a version is also its rele
 
 ## Unreleased
 
+- A pull request linked to an issue shows what was asked, in the words of whoever wrote it, with a link to the issue. Issues in Linear show only their link.
 - The captures published on a pull request in GitHub, as with `gh pr-artifact publish`, show up in Twoup on their own. They are compared only when the page says which one is from before, and each document says who published it and for which commit.
 
 ## 0.1.0

@@ -7,7 +7,7 @@ use crate::github::{self, Trouble};
 use crate::outbox::{Failure, Stage};
 use crate::theme::*;
 use crate::ui::*;
-use crate::{App, ListEntry, evidence, published};
+use crate::{App, ListEntry, evidence, published, request};
 use rune::tok::motion;
 use rune::{Align, Anim, Curve, Cx, Edge, Effect, El, FocusGroupAxis, FocusGroupMove, GrowthSpec, Key, KeyEvent, LiveRegion, ScrollSpec, Span, Spring, Transition, Tx, col, el, memo, rich, row, text};
 use rune_kit::diff::{Annotation, DiffView, LineRef, Side};
@@ -933,22 +933,36 @@ fn detail(s: &App, t: &Theme, k: &Kit, w: f32, inner: f32) -> El {
     let described = p.github.filter(|g| p.prompt.is_empty() && !g.body.is_empty());
     let asked = !p.prompt.is_empty() || !s.asked[s.sel].is_empty();
     // The page is a before and after from its first lines: what was asked, against what came back.
-    let two_up = inner >= TWO_UP && (asked || described.is_some()) && !p.findings.is_empty();
+    let mut from = request::panel(s, t, asked);
+    let cut = !asked && request::body(s).is_some_and(|b| lines(b, inner) > LINES);
+    let some = asked || described.is_some() || from.is_some();
+    let two_up = inner >= TWO_UP && some && !p.findings.is_empty();
     let head = |said: &'static str| two_up.then(|| text(said).role("heading").level(2).font(SMALL).color(t.text_3).mb(6.0));
+    let solves = s.github.details.get(&s.sel).and_then(|d| d.request.as_ref()).is_some_and(|r| !r.issues.is_empty());
     let mut request = col().key("asked").gap(12.0);
+    if !asked {
+        // The person's words go before the ones of whoever did the work.
+        request = request.children(from.take());
+    }
     if let Some(g) = described {
         request = request.child(
-            col().w_full().gap(4.0).child(text("Description").role("heading").level(2).font(SMALL).color(t.text_3)).child(long(s, t, "description", lines(&g.body, inner), |lines| text(g.body.as_str()).font(BODY).color(t.text_2).wrap().max_lines(lines))),
+            col().w_full().gap(4.0).child(text("Description").role("heading").level(2).font(SMALL).color(t.text_3)).child(long(s, t, "description", if solves { 2 } else { LINES }, lines(&g.body, inner), cut, |lines| text(g.body.as_str()).font(BODY).color(t.text_2).wrap().max_lines(lines))),
         );
+    }
+    if cut && described.is_none() {
+        request = request.child(row().child(more(s, t, "issue")));
     }
     if asked {
         request = request.child(memo("detail-ask", (t.dark, p.uid(), st as u8, &s.asked[s.sel], two_up, (s.whole, inner.to_bits())), || col().w_full().children(head("Asked").filter(|_| described.is_none())).child(ask(s, t, if two_up { inner / 2.0 } else { inner }))));
+    }
+    if asked {
+        request = request.children(from);
     }
     let found = (!p.findings.is_empty()).then(|| memo("detail-findings", (t.dark, p.uid(), s.focus, two_up), || col().w_full().children(head("Got").map(|h| h.pl(10.0))).child(findings(s, t, two_up))));
     if two_up {
         page = page.child(row().w_full().mt(16.0).gap(24.0).child(request.grow(1.0).flex_basis(0.0).min_w(0.0)).child(col().key("got").grow(1.0).flex_basis(0.0).min_w(0.0).children(found)));
     } else {
-        page = page.children((asked || described.is_some()).then(|| request.w_full().mt(14.0))).children(found.map(|f| f.mt(14.0)));
+        page = page.children(some.then(|| request.w_full().mt(14.0))).children(found.map(|f| f.mt(14.0)));
     }
     page = page.child(evidence_panel(s, t, k, inner).mt(18.0));
 
@@ -1089,13 +1103,18 @@ fn lines(words: &str, w: f32) -> usize {
     words.lines().map(|l| (one(l).ceil() as usize).max(1)).sum()
 }
 
-/// Words somebody else wrote, held to a few lines so they never push the evidence out of sight.
-fn long(s: &App, t: &Theme, key: &str, lines: usize, words: impl FnOnce(usize) -> El) -> El {
-    const LINES: usize = 4;
-    let more = lines > LINES;
+/// How many lines of somebody else's words are shown at first, so they never push the evidence out of sight.
+pub const LINES: usize = 4;
+
+/// Words held to `hold` lines. `cut` when others above them are held too: one button shows everything.
+fn long(s: &App, t: &Theme, key: &str, hold: usize, lines: usize, cut: bool, words: impl FnOnce(usize) -> El) -> El {
+    let e = col().w_full().max_w(760.0).gap(6.0).items_start().child(words(if lines > hold && !s.whole { hold } else { usize::MAX }));
+    e.children((cut || lines > hold).then(|| more(s, t, key)))
+}
+
+fn more(s: &App, t: &Theme, key: &str) -> El {
     let label = if s.whole { "Show less" } else { "Show all" };
-    let e = col().w_full().max_w(760.0).gap(6.0).items_start().child(words(if more && !s.whole { LINES } else { usize::MAX }));
-    e.children(more.then(|| button(t, &format!("{key}-more"), label, None, false).expanded(s.whole).on_press(|s: &mut App, _: &mut Tx| s.whole = !s.whole)))
+    button(t, &format!("{key}-more"), label, None, false).expanded(s.whole).on_press(|s: &mut App, _: &mut Tx| s.whole = !s.whole)
 }
 
 /// The request in the person's words, with the part that was missed marked.
@@ -1111,7 +1130,7 @@ fn ask(s: &App, t: &Theme, w: f32) -> El {
     }
     let mut e = col().w_full().gap(8.0);
     if !full.is_empty() {
-        e = e.child(long(s, t, "request", lines(&full, w), |lines| rich(full, spans).font(LEAD).color(t.text_2).max_lines(lines)));
+        e = e.child(long(s, t, "request", LINES, lines(&full, w), false, |lines| rich(full, spans).font(LEAD).color(t.text_2).max_lines(lines)));
     }
     if s.status[s.sel] == Status::Agent {
         for a in &s.asked[s.sel] {

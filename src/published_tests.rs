@@ -294,3 +294,50 @@ fn live() {
         println!("#{} in {:?}: {:?} captures, trouble {}", p.number, start.elapsed(), told.found.map(|g| g.all.len()), told.trouble.is_some());
     }
 }
+
+/// How long a frame takes while going down a list read by [`live`], with what is published and without.
+#[test]
+#[ignore = "needs what `live` leaves in TWOUP_LIVE"]
+fn perf_walk() {
+    let root = std::path::PathBuf::from(std::env::var("TWOUP_LIVE").unwrap());
+    for run in 0..6 {
+        for with in [false, true] {
+            let f = Fake::new("p-perf");
+            let mut s = f.app();
+            s.scale.set(1.0);
+            for news in crate::github::kept(&root, 20) {
+                s.hear(news);
+            }
+            let pulls: Vec<_> = (0..s.prs.len()).filter_map(|at| s.on_github(at).cloned()).collect();
+            for p in pulls.iter().filter(|_| with) {
+                let found = crate::artifacts::kept(&root, p);
+                s.take_published(Told { pull: Box::new(p.clone()), found, trouble: None });
+            }
+            s.open(row(&s, pulls[0].number));
+            let mut rt = window(s, (1440.0, 900.0));
+            let mut took = Vec::new();
+            for i in 0..40 {
+                let mut time = |f: &mut dyn FnMut(&mut Rt)| {
+                    let start = Instant::now();
+                    f(&mut rt);
+                    took.push(start.elapsed().as_secs_f64() * 1000.0);
+                };
+                time(&mut |rt| {
+                    rt.key(KeyEvent::from(Key::Text(if i / 10 % 2 == 0 { "j" } else { "k" }.into())));
+                    rt.frame(1.0 / 60.0);
+                });
+                // The captures are read in the background meanwhile, as when someone looks at it.
+                for _ in 0..12 {
+                    std::thread::sleep(Duration::from_millis(5));
+                    time(&mut |rt| {
+                        rt.frame(1.0 / 60.0);
+                    });
+                }
+            }
+            let mut keys: Vec<f64> = took.iter().step_by(13).copied().collect();
+            keys.sort_by(f64::total_cmp);
+            took.sort_by(f64::total_cmp);
+            println!("run {run}, published {with}: a key takes p50 {:.2} ms, p95 {:.2} ms; the slowest frame {:.2} ms", keys[20], keys[37], took[took.len() - 1]);
+        }
+    }
+}

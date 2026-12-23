@@ -6,6 +6,7 @@
 
 use crate::data::{Evidence, Pr};
 use crate::inbox::{keep, now, read};
+use crate::request::{self, Request};
 use rune::Waker;
 use rune_kit::diff::{FileDiff, FileStatus, parse};
 use serde::de::DeserializeOwned;
@@ -248,10 +249,8 @@ impl Pull {
 
     /// `repos/owner/name`, if it is one. It goes into an address, so nothing else may.
     pub fn api(&self) -> Option<String> {
-        let fine = |s: &str| !s.is_empty() && !s.starts_with('.') && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
-        let (owner, name) = self.repo.split_once('/')?;
         let sha = !self.head_sha.is_empty() && self.head_sha.chars().all(|c| c.is_ascii_hexdigit());
-        (fine(owner) && fine(name) && sha).then(|| format!("repos/{owner}/{name}"))
+        (own_name(&self.repo) && sha).then(|| format!("repos/{}", self.repo))
     }
 
     pub fn file(&self, dir: &Path) -> PathBuf {
@@ -302,6 +301,8 @@ pub struct Detail {
     pub checks: Vec<Check>,
     /// Newest first.
     pub notes: Vec<Note>,
+    /// Where it comes from. Nothing until it was read.
+    pub request: Option<Request>,
 }
 
 pub enum News {
@@ -470,6 +471,14 @@ impl Gh {
         Ok((listed(&a.body)?, a.until))
     }
 
+    /// Asks `query` about a pull request, and until when to leave GitHub alone.
+    pub fn about(&self, query: &str, p: &Pull) -> Result<(String, Option<u64>), Trouble> {
+        p.api().ok_or_else(odd_name)?;
+        let (owner, name) = p.repo.split_once('/').ok_or_else(odd_name)?;
+        let a = self.api(&["graphql", "--raw-field", &format!("query={query}"), "--raw-field", &format!("owner={owner}"), "--raw-field", &format!("name={name}"), "--field", &format!("number={}", p.number)])?;
+        Ok((a.body, a.until))
+    }
+
     /// The pull request as it is now. `me` is whose reviews matter.
     pub fn now(&self, p: &Pull, me: &str) -> Result<Now, Trouble> {
         p.api().ok_or_else(odd_name)?;
@@ -494,6 +503,12 @@ impl Gh {
         let at = format!("{}/pulls/{}/reviews", p.api().ok_or_else(odd_name)?, p.number);
         self.call(&["--method", "POST", &at, "--input", "-"], Some(&json!({ "commit_id": p.head_sha, "event": event, "body": body }))).map(|_| ())
     }
+}
+
+/// Whether it is the name of a repository, `owner/name`, and can go in an address.
+pub fn own_name(repo: &str) -> bool {
+    let fine = |s: &str| !s.is_empty() && !s.starts_with('.') && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+    repo.split_once('/').is_some_and(|(owner, name)| fine(owner) && fine(name))
 }
 
 fn odd_name() -> Trouble {
@@ -793,6 +808,9 @@ struct Kept {
     reviews: Page<Vec<RawNote>>,
     lines: Page<Vec<RawNote>>,
     comments: Page<Vec<RawNote>>,
+    /// Nothing until it was read once.
+    #[serde(default)]
+    request: Option<Request>,
 }
 
 impl Kept {
@@ -803,7 +821,7 @@ impl Kept {
     /// Whether the code and comments, and the checks, may be other ones by now.
     fn old(&self, p: &Pull) -> (bool, bool) {
         let pushed = self.checked != p.head_sha;
-        (pushed || self.updated != Some(p.updated), pushed || p.ci == Ci::Running || self.ci != Some(p.ci))
+        (pushed || self.updated != Some(p.updated) || self.request.is_none(), pushed || p.ci == Ci::Running || self.ci != Some(p.ci))
     }
 
     /// Asks for what may have changed. Returns whether anything did, until when to stop, and what failed.
@@ -819,7 +837,8 @@ impl Kept {
         }
         let (n, sha) = (p.number, &p.head_sha);
         let (mut until, mut trouble) = (None, None);
-        let (files, said, ran) = thread::scope(|s| {
+        let (files, said, ran, asked) = thread::scope(|s| {
+            let asked = talk.then(|| s.spawn(move || request::read(gh, p)));
             macro_rules! ask {
                 ($when:ident, $page:ident, $path:expr) => {{
                     let page = &mut self.$page;
@@ -849,17 +868,27 @@ impl Kept {
             ];
             // One that was not asked for is as good as one that said "nothing new".
             let done = |h: Option<thread::ScopedJoinHandle<_>>| h.map_or(Ok((false, None)), |h| h.join().unwrap_or(Err(Trouble::Other("the request failed".into()))));
-            (done(files), said.map(done), ran.map(done))
+            let asked = asked.map(|h| h.join().unwrap_or(Err(Trouble::Other("the request failed".into()))));
+            (done(files), said.map(done), ran.map(done), asked)
         });
+        let asked = match asked {
+            None => Ok((false, None)),
+            Some(Ok((r, until))) => {
+                let new = self.request.as_ref() != Some(&r);
+                self.request = Some(r);
+                Ok((new, until))
+            }
+            Some(Err(e)) => Err(e),
+        };
         if files.is_ok() {
             // A push since the list was read makes these the files of another commit.
             let of = self.files.body.first().and_then(|f| f.contents_url.rsplit_once("?ref=")).map_or(p.head_sha.as_str(), |(_, sha)| sha);
             changed |= self.head != of;
             self.head = of.to_owned();
         }
-        self.updated = (files.is_ok() && self.head == p.head_sha && said.iter().all(Result::is_ok)).then_some(p.updated);
+        self.updated = (files.is_ok() && self.head == p.head_sha && said.iter().all(Result::is_ok) && asked.is_ok()).then_some(p.updated);
         self.ci = ran.iter().all(Result::is_ok).then_some(p.ci);
-        for r in [files].into_iter().chain(said).chain(ran) {
+        for r in [files].into_iter().chain(said).chain(ran).chain([asked]) {
             match r {
                 Ok((c, u)) => {
                     changed |= c;
@@ -887,7 +916,7 @@ impl Kept {
         checks.extend(self.statuses.body.statuses.iter().map(|s| Check { name: s.context.clone(), url: None, passed: (s.state != "pending").then_some(s.state == "success") }));
         let mut notes: Vec<Note> = [&self.reviews, &self.lines, &self.comments].iter().flat_map(|p| &p.body).filter_map(note).collect();
         notes.sort_by_key(|n| std::cmp::Reverse(n.at));
-        Detail { head: self.head.clone(), checked: self.checked.clone(), files: self.files.body.iter().map(file).collect(), checks, notes }
+        Detail { head: self.head.clone(), checked: self.checked.clone(), files: self.files.body.iter().map(file).collect(), checks, notes, request: self.request.clone() }
     }
 }
 

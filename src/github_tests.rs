@@ -172,7 +172,7 @@ fn asking_again_sends_the_tags_and_only_takes_what_changed() {
         let (changed, _, trouble) = k.refresh(&fake.gh(), p);
         assert_eq!(trouble, None);
         let calls = fake.calls().split_off(before);
-        assert!(calls.iter().all(|c| c.contains("If-None-Match: W/")), "{calls:#?}");
+        assert!(calls.iter().all(|c| c.contains("If-None-Match: W/") || c.contains(" graphql ")), "{calls:#?}");
         (changed, calls.len(), calls.iter().filter(|c| c.contains("/commits/")).count())
     };
     assert_eq!(asked(&mut k, &p), (false, 0, 0));
@@ -188,7 +188,7 @@ fn asking_again_sends_the_tags_and_only_takes_what_changed() {
     // Someone wrote something: the checks are still the same ones.
     fake.set("issue-comments.json", "[]");
     let p = Pull { updated: p.updated + 1, ..p };
-    assert_eq!(asked(&mut k, &p), (true, 4, 0));
+    assert_eq!(asked(&mut k, &p), (true, 5, 0));
     assert_eq!(k.detail().notes.len(), 2);
 
     // After a push the checks are other ones, and what fails keeps the code that was there.
@@ -214,16 +214,16 @@ fn looking_never_writes() {
     let p = fake.inbox().pulls.remove(0);
     Kept::default().refresh(&fake.gh(), &p);
     let calls = fake.calls();
-    assert_eq!(calls.len(), 7);
+    assert_eq!(calls.len(), 8);
     for c in calls {
         let get = c.contains(" --method GET repos/SebastianV75/twoup/");
-        assert!(get || c.contains(" graphql --raw-field query=query {"), "{c}");
+        assert!(get || c.contains(" graphql --raw-field query=query"), "{c}");
         assert!(!c.contains("mutation"));
     }
     // A name that would change the address is refused before asking.
     let odd = Pull { repo: "a/../../user".into(), ..p };
     assert!(Kept::default().refresh(&fake.gh(), &odd).2.is_some());
-    assert_eq!(fake.calls().len(), 7);
+    assert_eq!(fake.calls().len(), 8);
 }
 
 #[test]
@@ -286,10 +286,10 @@ fn nothing_is_asked_without_a_reason() {
     let News::Inbox(i) = next(&line.news) else { panic!("no list") };
     line.want.send(i.pulls[0].clone()).unwrap();
     next(&line.news);
-    assert_eq!(fake.calls().len(), 7);
+    assert_eq!(fake.calls().len(), 8);
     // The same PR again, as after each look at the list.
     line.want.send(i.pulls[0].clone()).unwrap();
-    still(&line, 7);
+    still(&line, 8);
     drop(line);
 
     // Closed and opened again: all of it comes from disk.
@@ -297,7 +297,7 @@ fn nothing_is_asked_without_a_reason() {
     next(&line.news);
     line.want.send(i.pulls[0].clone()).unwrap();
     assert!(matches!(next(&line.news), News::Pull { detail: Some(_), trouble: None, .. }));
-    still(&line, 7);
+    still(&line, 8);
     drop(line);
 
     // An hour later it is read again, and not while nobody sees the window.
@@ -306,7 +306,7 @@ fn nothing_is_asked_without_a_reason() {
     next(&line.news);
     assert!(matches!(next(&line.news), News::Inbox(_)));
     line.look.send(Look::Away).unwrap();
-    still(&line, 8);
+    still(&line, 9);
 }
 
 #[test]
@@ -587,6 +587,7 @@ fn the_checks_that_fail_are_named_and_say_why() {
     s.hear(News::Pull {
         pull: Box::new(red.clone()),
         detail: Some(Detail {
+            request: None,
             head: red.head_sha.clone(),
             checked: red.head_sha.clone(),
             files: Vec::new(),
@@ -1338,5 +1339,24 @@ fn a_request_of_many_short_lines_is_held_too() {
             // The button always has something to show.
             assert!(tab(&rt) > before + 10.0, "{ask}");
         }
+    }
+}
+
+/// Reads from the real GitHub the pull requests in the list of `TWOUP_LIVE`, and keeps them there.
+/// The scenes `github-1` and on can then be drawn with `TWOUP_DIR` set to it.
+#[test]
+#[ignore = "uses the network and the account of gh"]
+fn live() {
+    let dir = PathBuf::from(std::env::var("TWOUP_LIVE").unwrap()).join("github");
+    let list: Inbox = read(&dir.join("inbox.json")).unwrap();
+    for p in &list.pulls {
+        let mut kept = Kept::default();
+        let start = Instant::now();
+        let (_, _, trouble) = kept.refresh(&find().unwrap(), p);
+        println!("#{} in {:?}: {} linked issues, trouble {trouble:?}", p.number, start.elapsed(), kept.request.as_ref().map_or(0, |r| r.issues.len()));
+        keep(&dir, p.file(&dir).file_name().unwrap().to_str().unwrap(), &kept).unwrap();
+        let start = Instant::now();
+        let alone = crate::request::read(&find().unwrap(), p).is_ok();
+        println!("    the linked issues alone in {:?}, {alone}", start.elapsed());
     }
 }

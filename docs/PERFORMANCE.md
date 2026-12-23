@@ -6,6 +6,37 @@ All runtime and benchmark numbers are the **median of 5 runs** (after 1 warmup) 
 
 ---
 
+## Published Captures and Linked Issues: What They Add
+
+Both are read from GitHub on other threads, so the window never waits for them.
+
+| Reading a real pull request | Time |
+| --- | --- |
+| What is published on it, 12 pull requests with 0 to 6 captures | `0.70–1.07 s` |
+| Code, checks, comments and linked issues, 18 pull requests | `0.52–0.70 s` |
+| The linked issues alone | `0.34–0.48 s` |
+
+The linked issues are asked for at the same time as the rest and take less than all of it, so they don't make it longer. What was read before opens from disk.
+
+Going down a list of real pull requests with `j` and `k`, with the same build and the same list (5 runs after 1 warmup, median with the range):
+
+| Frame CPU, `1440x900`, development build | Without what is published | With it |
+| --- | --- | --- |
+| A key, p50 | `2.40 ms` `[2.13–2.49]` | `3.31 ms` `[3.17–3.92]` |
+| A key, p95 | `3.26 ms` `[3.15–3.60]` | `4.96 ms` `[4.60–5.62]` |
+| The slowest frame | `3.79 ms` `[3.39–4.07]` | `6.09 ms` `[5.44–6.56]` |
+
+There is more to draw, and it stays inside the `8.3 ms` of a 120 Hz screen even without the optimizations of a release. To repeat it, put an `inbox.json` in the `github` folder of an empty one:
+
+```sh
+export TWOUP_LIVE=/path/to/that/folder
+cargo test published::tests::live -- --ignored --nocapture
+cargo test github::tests::live -- --ignored --nocapture
+cargo test perf_walk -- --ignored --nocapture
+```
+
+---
+
 ## Captures at 1320 pt: What Changed
 
 Captures went from `1040` to `1320` pt wide after the numbers further down were taken. Measured again on the same machine, comparing three builds: the same code with the old limit (`1040`), `main` at `8a78fc5` (`1320`), and this change. Other work was running on the machine, so compare columns with each other and not with the older tables.

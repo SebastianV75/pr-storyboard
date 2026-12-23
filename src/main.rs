@@ -12,6 +12,7 @@ mod github;
 mod inbox;
 mod outbox;
 mod published;
+mod request;
 mod shoot;
 mod theme;
 mod ui;
@@ -25,6 +26,7 @@ use flow::{Group, Seen, Step, Tone};
 use github::{Ci, Line, Look, News, Pull, Trouble};
 use inbox::{Decision, Story, Verdict};
 use outbox::{Act, Doubt, Outbox, Yes};
+use request::Request;
 use rune::tok::motion;
 use rune::{App as RuneApp, AppSpec, Image, ImageCache, ImageLimits, Key, KeyEvent, SurfaceFit, TextEdit, Tx, WakeKey, Waker};
 use rune_kit::Kit;
@@ -110,6 +112,8 @@ pub struct Details {
     pub checked: String,
     pub notes: Vec<github::Note>,
     pub trouble: Option<Trouble>,
+    /// The issues it comes from. Nothing until they are read.
+    pub request: Option<Request>,
     /// What is published on it. Nothing until it is read.
     pub published: Option<&'static Gallery>,
     /// Why that could not be read.
@@ -998,7 +1002,7 @@ impl App {
                 let same = !asked && d.trouble == trouble && detail.is_none();
                 d.trouble = trouble;
                 if let Some(new) = detail {
-                    (d.checks, d.checked, d.notes) = (new.checks, new.checked, new.notes);
+                    (d.checks, d.checked, d.notes, d.request) = (new.checks, new.checked, new.notes, new.request);
                     d.head = Some(new.head).filter(|h| !h.is_empty());
                     // Setting the same code again would scroll it back to the start.
                     if self.diffs[at].files() != new.files {
