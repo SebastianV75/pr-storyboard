@@ -879,6 +879,11 @@ fn an_option_without_its_value_does_not_take_the_next_one() {
     // Case-insensitive owner/name on rev 2 updates the existing folder instead of making a second one.
     let said = cli::add(&strings(&["--repo", "ACME/Shop", "--pr", "7", "--metric", "Load,2,1,ms"]), &dir.0).unwrap();
     assert!(said.contains("acme/shop #7") && inbox::load_all(&dir.0).len() == 1, "{said}");
+    // Where the disk ignores capitals, as on macOS, the other spelling opens the same folder: the name stays.
+    let dir3 = Dir::new("same-folder");
+    dir3.add(&["--metric=Load,2,1,ms"]).unwrap();
+    std::fs::rename(inbox::folder(&dir3.0, "acme/shop", 7), inbox::folder(&dir3.0, "ACME/Shop", 7)).unwrap();
+    assert_eq!(inbox::whole(&dir3.0, "ACME/Shop", 7), Ok("acme/shop".into()));
     // Wait resolves canonical repo when a decision arrives mid-wait.
     let dir2 = Dir::new("wait-case");
     let d_dir = inbox::folder(&dir2.0, "Acme/Shop", 9);
