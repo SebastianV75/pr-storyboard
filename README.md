@@ -46,7 +46,7 @@ Twoup is young. This is what to expect before you install it.
 | --- | --- |
 | **Works** | Agents send captures, marks and measurements. You approve or request changes, and they read your answer, or get it in their T3 Code thread. Your open GitHub PRs, and the ones waiting for your review, are sorted into what needs you and what can wait, each with its reason and its next step. You merge your own and review the others from the window. New versions install [from the app](#update). |
 | **Samples only** | Findings, request against result and behavior timelines. Without GitHub, the app opens with seven sample PRs that show where it is going. |
-| **Not yet** | Asking for changes on your own PR reaches your agent, not GitHub. Captures are not published there either. Nobody has tried the window or an update by hand on a Mac: only the automated tests run there. |
+| **Not yet** | Asking for changes on your own PR reaches your agent, not GitHub. Captures can be read from there, not published. Nobody has tried the window or an update by hand on a Mac: only the automated tests run there. |
 
 ## Install
 
@@ -79,7 +79,7 @@ sudo ln -s "/Applications/Twoup.app/Contents/MacOS/twoup" /usr/local/bin/twoup
 
 ### Update
 
-Press `u`, or the arrow over the list. Twoup looks for a new version, shows its notes and installs it when you say so. Then it offers to restart. It never installs or restarts by itself, and what you decided and what you were writing is still there afterwards.
+Press `u`, or the arrow under the list. Twoup looks for a new version, shows its notes and installs it when you say so. Then it offers to restart. It never installs or restarts by itself, and what you decided and what you were writing is still there afterwards.
 
 - **Once a day** it also looks by itself, and a row under the list says when there is something new. While a new version waits to be installed, it also looks each time you open the app. That sends GitHub a request for the latest release, with nothing about you or your pull requests. To turn it off, untick **Check once a day** in the same panel.
 - **Before installing**, the download is compared with the checksum published next to it, and it has to start on your system. If anything fails, the version you have stays as it was. This catches a damaged download, not a malicious release published by somebody who took over the repository: releases are not signed.
@@ -108,12 +108,10 @@ twoup setup
 
 It shows the instructions it will add to the `AGENTS.md` or `CLAUDE.md` your agent reads, and asks before writing. Without either file it makes an `AGENTS.md`; `--file CLAUDE.md` chooses another one. Run it again after updating Twoup: it only changes its own part. `twoup setup --undo` takes it out of those files, or of the one named with `--file`.
 
-**2. It sends its work.** The agent runs this when it opens or updates a PR:
+**2. It sends its work.** The agent runs this on the branch of the PR, when it opens or updates it:
 
 ```sh
-twoup add --repo harbor-web --pr 512 \
-  --title "Show the total on the pay button" \
-  --ask "Show the final total before people pay." --agent "Claude Code" \
+twoup add --ask "Show the final total before people pay." \
   --before http://localhost:3000/cart --after http://localhost:3001/cart \
   --metric "Page load,840,310,ms"
 ```
@@ -128,16 +126,18 @@ twoup add --repo harbor-web --pr 512 \
 **4. It reads your answer.**
 
 ```sh
-twoup reply --repo harbor-web --pr 512 --wait 600
+twoup reply --wait 600
 ```
 
 If the agent works in T3 Code, it doesn't have to ask: what you requested is [sent to its thread](#agents-in-t3-code).
 
 A few details:
 
+- **Which PR.** The repository, the number and the title come from the branch, with [GitHub CLI](https://cli.github.com). Without it, or from another folder, say them: `--repo harbor/harbor-web --pr 512 --title "Show the total on the pay button"`. `--pr` also takes the address of the PR.
 - **Captures.** `--before` and `--after` take a PNG the agent made, an HTML file, or a page address. For the last two the app takes the screenshot itself with an installed Chromium-based browser and an empty profile, so a page behind a login needs a PNG.
-- **What changed.** The two captures are compared and the parts that differ get an outline. An agent can name them instead with `--mark X,Y,W,H,LABEL`. If the captures look the same, both the agent and you are told.
-- **Your answer.** `reply` prints `waiting`, `approved`, `merged`, or `changes` followed by your requests, one per line (further lines of the same request are indented). `merged` means you merged it on GitHub from Twoup; after `approved` it is still open there. Running `add` again sends a new revision and asks you again.
+- **What changed.** The two captures are compared and the parts that differ get an outline. An agent can name them instead with `--mark X,Y,W,H,LABEL`. If the captures look the same, both the agent and you are told. The agent is also told when it marks a part where nothing changed.
+- **Your answer.** `reply` prints `waiting`, `approved`, `merged`, or `changes` followed by your requests, one per line (further lines of the same request are indented). `merged` means you merged it on GitHub from Twoup; after `approved` it is still open there. Running `add` again sends a new revision and asks you again. The title, the request, the agent and the capture from before stay as they were unless they are sent again. Sending exactly the same before you answer changes nothing, so a retry is safe.
+- **For scripts.** `--json` makes `add` and `reply` print JSON. The exit code is 0 when it is done or answered, 2 while nobody has answered, and 1 for an error, with the reason on stderr.
 
 `twoup help` lists every option.
 
@@ -155,7 +155,7 @@ When you request changes, Twoup sends your words to the T3 Code thread that crea
 
 ## Your GitHub pull requests
 
-Install [GitHub CLI](https://cli.github.com) and sign in once with `gh auth login`. Twoup then lists your open PRs and the ones waiting for your review. `gh` keeps the login: Twoup never sees a token. The only things it writes to GitHub are the decisions you take in the window. The samples go away once your PRs are there.
+Install [GitHub CLI](https://cli.github.com) and sign in once with `gh auth login`. Twoup then lists your open PRs and the ones waiting for your review. `gh` keeps the login: Twoup never sees a token. The only things it writes to GitHub are the decisions you take in the window. The samples go away once your PRs are there. If you have none yet, *See examples* brings them back.
 
 - **To decide.** PRs you can act on now. Each one opens with a sentence of facts, such as "Checks fail: lint. Has conflicts. No captures.", and one main button. One without captures or measurements opens on its code, or on its checks if they fail. Security warnings are always in sight.
 - **Waiting.** Drafts, PRs whose checks are running, the ones your agent is working on and the ones you postponed. It is folded; `w` opens it.
@@ -167,6 +167,10 @@ Install [GitHub CLI](https://cli.github.com) and sign in once with `gh auth logi
 - **What changed.** A PR you already looked at says what is new since then. One you are reading stays open while others come and go; it only leaves if it is closed on GitHub.
 - **Postpone.** `h` puts a PR off for a day, or until it has new commits. Press it again on that PR, under Waiting, to bring it back.
 - **Evidence.** What an agent sends with `twoup add` joins the PR with the same repository and number. `--repo` takes `owner/name`, or just `name` if only one listed repository is called that: when two are, it joins neither.
+- **What was asked.** A PR linked to an issue shows it in the words of whoever wrote it, with its link. If the description links to Linear, you get the link: Twoup can't read Linear. Without either, it says that what you read is the PR's own description.
+- **Captures published on GitHub.** The artifacts an agent published on the PR, as with `gh pr-artifact publish`, show up under *Artifacts* without running anything else, and you don't need that extension to see them. Two captures are compared only when the page says which one is from before; any other is shown on its own. Each document says who published it and for which commit, and tells you if that isn't the current one. What was sent with `twoup add` comes first.
+- **What a page can do.** Nothing: Twoup takes its PNG, JPEG and WebP pictures and some of its words, never runs its scripts, and loads nothing from other servers. The rest is one *Open on GitHub* away. It reads up to 30 documents, 120 pictures and 160 MB per PR.
+- **When something is in the way.** Without `gh`, without a session or without network, the list says so and offers what helps: get it, copy the command to sign in, or try again. A check that fails is named in the first line of the PR, and *See why* opens its log.
 - **Offline.** What was read last is kept in the `github` folder of the inbox, readable only by you, so the window opens with it. It includes code from private repositories. Delete the folder to remove it.
 - **Limits.** It looks at most once a minute while you use the window, less and less often when nothing changes, and at most every five minutes while the window is hidden or another one is in use. With [notifications](#notifications) off, it doesn't look at all while the window is hidden. A PR is only read again when something in it changed. It stops when a tenth of your hourly GitHub allowance is left.
 - **Turning it off.** Set `TWOUP_GH=off` to use only the local inbox. `TWOUP_GH` also takes the path of `gh` if it is somewhere unusual.
@@ -178,7 +182,7 @@ While you are not using the window, Twoup tells you when a pull request needs yo
 - **Once for each revision.** And again if it had to wait and needs you once more, as when its checks run again or a postponement ends. Those that come together are a single notification. What you already had on screen is never announced, and coming back to the window takes the notification away.
 - **What it says.** The repository, the number and the title. Code, comments and requests stay in the window.
 - **Press it** to open that pull request.
-- **Turning them off.** The bell above the list. Your choice is remembered, and turning them off in one window silences the others.
+- **Turning them off.** The bell under the list. Your choice is remembered, and turning them off in one window silences the others.
 - **Where.** On Linux it uses the notifications of your desktop. A desktop that doesn't tell apps when they are hidden, such as Sway, may show the second one late and never announces the pull request that is open in the window. On macOS it needs `Twoup.app` (not `cargo run`), and the system asks you the first time.
 
 ## Shortcuts
@@ -187,11 +191,12 @@ While you are not using the window, Twoup tells you when a pull request needs yo
 | --- | --- |
 | `j` / `k` | Next / previous PR |
 | `n` | Next finding, and the spot that shows it; without findings, the next part that changed |
+| `←` / `→` | Previous / next capture published on GitHub |
 | `b` | Flip between before and after |
 | `s` | Slider or side by side |
 | `+` / `-` / `0` | Zoom the captures in or out, or fit them again |
 | `Shift` + arrows | Move a zoomed capture (dragging and the wheel work too) |
-| `1` to `9` | Open or close a kind of evidence, in the order shown: interface, performance, behavior, code, checks, comments |
+| `1` to `9` | Open or close a kind of evidence, in the order shown: interface, performance, behavior, artifacts, code, checks, comments |
 | `r` | Request changes or ask for a fix, prefilled with what is wrong |
 | `Ctrl` + `Enter` (`⌘` + `Enter` on macOS) | Send the request |
 | `a` | Approve somebody else's PR on GitHub, or the evidence an agent sent |
@@ -201,7 +206,8 @@ While you are not using the window, Twoup tells you when a pull request needs yo
 | `w` | Show or hide what is waiting |
 | `z` | Undo the last answer or postponement, also after its notice is gone. What goes to GitHub, only until it is sent |
 | `u` | Check for updates |
-| `[` | Show or hide the repositories |
+| `[` | Show or hide the sidebar |
+| `?` | Show these shortcuts in the window |
 
 ## Roadmap
 

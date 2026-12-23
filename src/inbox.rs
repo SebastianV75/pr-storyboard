@@ -145,6 +145,39 @@ pub fn asked(root: &Path, repo: &str, pr: u32) -> Option<Decision> {
     found.next().filter(|_| found.next().is_none())
 }
 
+/// The whole name of the repository meant by `repo`, which may lack its owner or its capitals. The same
+/// name if nothing in the inbox is called that. An error if it could be more than one.
+pub fn whole(root: &Path, repo: &str, pr: u32) -> Result<String, String> {
+    // By its name, not its folder: a disk that ignores capitals opens it under any spelling.
+    if Story::load(root, repo, pr).is_some_and(|s| s.repo == repo) {
+        return Ok(repo.to_owned());
+    }
+    let is = |r: &str| r.eq_ignore_ascii_case(repo) || !repo.contains('/') && r.rsplit('/').next().is_some_and(|r| r.eq_ignore_ascii_case(repo));
+    let mut all: Vec<String> = names(root, pr).into_iter().filter(|r| is(r)).collect();
+    all.dedup();
+    match all.len() {
+        0 => Ok(repo.to_owned()),
+        1 => Ok(all.remove(0)),
+        _ => Err(format!("{repo} #{pr} could be {}; say which with --repo", all.join(" or "))),
+    }
+}
+
+/// The repositories with a pull request `pr` in the inbox, in order.
+fn names(root: &Path, pr: u32) -> Vec<String> {
+    let end = format!("-{pr}");
+    let dirs = fs::read_dir(root).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(&end)).map(|e| e.path());
+    let of = |d: PathBuf| read::<Story>(&d.join("story.json")).map(|s| s.repo).or_else(|| read::<Decision>(&d.join("decision.json"))?.repo);
+    let mut all: Vec<String> = dirs.filter_map(of).collect();
+    all.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)));
+    all
+}
+
+/// What to say after "not in the inbox": the same number in other repositories, or how to send it.
+pub fn near(root: &Path, repo: &str, pr: u32) -> String {
+    let others: Vec<String> = names(root, pr).into_iter().filter(|r| r != repo).take(3).map(|r| format!("{r} #{pr}")).collect();
+    if others.is_empty() { "; send it first with twoup add".into() } else { format!("; there is {}. Say which with --repo", others.join(", ")) }
+}
+
 pub fn root() -> PathBuf {
     let set = |k: &str| env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
     set("TWOUP_DIR").unwrap_or_else(|| {
@@ -279,7 +312,7 @@ impl Story {
                 .iter()
                 .map(|r| Mark { spot: Spot::Changed, rect: r.rect, label: r.label.clone().leak() })
                 .collect();
-            evidence.push(Evidence::Interface(Capture::Shots(Box::leak(Box::new(Shots { before: self.before.as_ref().map(at), after: at(after), marks })))));
+            evidence.push(Evidence::Interface(Capture::Shots(Box::leak(Box::new(Shots { before: self.before.as_ref().map(at), after: at(after), marks, published: false })))));
         }
         if !self.metrics.is_empty() {
             let metrics: Vec<Metric> = self

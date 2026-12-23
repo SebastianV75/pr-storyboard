@@ -90,15 +90,34 @@ pub fn facts(p: &Pr, failed: &[&str]) -> Vec<String> {
         None => vec![if p.checks.iter().all(|c| c.2) { "Checks pass" } else { "Checks fail" }.into()],
     };
     if let Some(f) = v.iter_mut().find(|f| *f == "Checks fail").filter(|_| !failed.is_empty()) {
-        *f = format!("Checks fail: {}", failed.join(", "));
+        // Two names fit on a line. The rest are one tab away.
+        let more = failed.len().saturating_sub(2);
+        *f = if more > 1 { format!("Checks fail: {} and {more} more", failed[..2].join(", ")) } else { format!("Checks fail: {}", failed.join(", ")) };
     }
     match p.findings.len() {
         0 => {}
         1 => v.insert(0, "1 finding".into()),
         n => v.insert(0, format!("{n} findings")),
     }
-    let captures = p.evidence.iter().any(|e| matches!(e, Evidence::Interface(_)));
+    let captures = p.evidence.iter().any(|e| matches!(e, Evidence::Interface(_)) || matches!(e, Evidence::Artifacts(g) if !g.all.is_empty()));
     v.push(p.note.unwrap_or(if captures { "Has captures" } else { "No captures" }).into());
+    v
+}
+
+/// Why the list shows it, in a line: what is wrong with it if something is, what changed if it can
+/// be seen, or else how its checks went and what there is to look at.
+pub fn why(p: &Pr, failed: &[&str]) -> Vec<String> {
+    let mut v = facts(p, failed);
+    let what = v.pop().unwrap_or_default();
+    let pressing: Vec<String> = v.iter().filter(|f| !matches!(f.as_str(), "Checks pass" | "No checks")).cloned().collect();
+    if !pressing.is_empty() {
+        return pressing;
+    }
+    if p.evidence.iter().any(|e| matches!(e, Evidence::Interface(_)) || matches!(e, Evidence::Artifacts(g) if !g.all.is_empty())) {
+        return vec![what];
+    }
+    let bare = p.note.is_none() && !p.evidence.iter().any(|e| !e.on_demand());
+    v.push(if bare { "Only code".into() } else { what });
     v
 }
 

@@ -50,6 +50,12 @@ impl Drop for Repo {
     }
 }
 
+/// Changes words of the guide, which have to be in it.
+fn swap(s: &str, from: &str, to: &str) -> String {
+    assert!(s.contains(from), "the guide no longer says {from:?}");
+    s.replace(from, to)
+}
+
 #[test]
 fn it_shows_what_it_writes_and_waits_for_a_yes() {
     let r = Repo::new("shows");
@@ -83,7 +89,7 @@ fn again_changes_nothing_and_an_older_text_is_replaced() {
     assert!(now.starts_with("# Rules\n\n<!--") && now.ends_with("-->\n\n## Tests\nRun them.\n") && !now.contains("Old words"));
     assert_eq!(now.matches(GUIDE).count(), 1);
     // What stays is not shown as if it went.
-    r.set("AGENTS.md", &now.replace("2. Send it", "2. Sent it"));
+    r.set("AGENTS.md", &swap(&now, "2. twoup reply", "2. twoup answer"));
     let (_, shown) = r.run("", Some(true));
     assert_eq!(shown.lines().filter(|l| l.starts_with(['-', '+'])).count(), 2, "{shown}");
     // Something added with `>>` where the last line had no end.
@@ -292,15 +298,15 @@ fn what_is_shown_is_all_that_changes_and_cannot_hide() {
     r.set("AGENTS.md", "One\n");
     r.yes("");
     let good = r.get("AGENTS.md");
-    r.set("AGENTS.md", &good.replace("2. Send it, with the person's request in their own words:\n", "2. Send it, with the person's request in their own words:\r\n"));
+    r.set("AGENTS.md", &swap(&good, "--wait 600\n", "--wait 600\r\n"));
     let (_, shown) = r.run("", Some(true));
     let signs = |s: &str| s.lines().filter(|l| l.starts_with(['-', '+'])).count();
-    assert!(signs(&shown) == 2 && shown.contains("words:\\r"), "{shown}");
+    assert!(signs(&shown) == 2 && shown.contains("--wait 600\\r"), "{shown}");
     assert_eq!(r.get("AGENTS.md"), good);
-    r.set("AGENTS.md", &good.replace("measured.\n", "measured.  \n"));
+    r.set("AGENTS.md", &swap(&good, "by itself.\n", "by itself.  \n"));
     assert_eq!(signs(&r.run("", Some(false)).1), 2);
 
-    r.set("AGENTS.md", &good.replace("2. Send it", "\u{1b}[2K\u{1b}[1A\u{202e}2. Send it"));
+    r.set("AGENTS.md", &swap(&good, "2. twoup reply", "\u{1b}[2K\u{1b}[1A\u{202e}2. twoup reply"));
     let (_, shown) = r.run("", Some(false));
     assert!(!shown.contains(['\u{1b}', '\u{202e}']) && shown.contains("- \\u{1b}[2K"), "{shown}");
 }

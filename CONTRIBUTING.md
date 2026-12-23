@@ -15,6 +15,7 @@ cargo run
 ## Before you open a pull request
 
 - Run `cargo test --locked`. It drives the window without a display.
+- Check the change where people use it: the CLI, the window or the website. The steps are in the [`verify-twoup` skill](.claude/skills/verify-twoup/SKILL.md), with `scripts/verify.sh`.
 - Add a test when you fix a bug.
 - For a visual change, attach before and after pictures in dark and light.
 - Keep one topic per pull request, and use [conventional commits](https://www.conventionalcommits.org) (`fix: …`, `feat: …`, `docs: …`).
@@ -44,6 +45,9 @@ cargo run -- --list-scenes
 | `src/data.rs` | What a PR holds, and the samples |
 | `src/inbox.rs` | The folder shared with agents: stories, answers and watching for new ones |
 | `src/github.rs` | Reading PRs and sending decisions through `gh`, and what is kept on disk |
+| `src/artifacts/` | What is published on a PR in GitHub: `page.rs` takes the pictures out of a page without running it, `label.rs` tells which are before and after, and `mod.rs` checks them and keeps them on disk |
+| `src/request.rs` | What was asked for: the issues linked to a PR |
+| `src/published.rs` | The *Artifacts* evidence in the window |
 | `src/outbox.rs` | Decisions on their way to GitHub: the wait, the last look before sending, and what went wrong. Its `Rules` hold what could work another way |
 | `src/service.rs` | The service that owns the inbox and sends to GitHub, for the windows connected to it. See [docs/SERVICE.md](docs/SERVICE.md) |
 | `src/wire.rs` | What a window and the service say to each other, and its limits |
@@ -53,7 +57,8 @@ cargo run -- --list-scenes
 | `src/update_view.rs` | When the app looks for updates, the panel about them and the restart |
 | `src/notify.rs` | Notifications: what needs the person and hasn't been seen, and posting it |
 | `src/wake.rs` | Telling the agent's T3 Code thread what was asked, once |
-| `src/cli.rs` | The `add`, `reply` and `guide` commands |
+| `src/cli.rs` | The `add`, `reply` and `guide` commands, and the way into `setup` |
+| `src/here.rs` | What the folder an agent works in says: its repository, the PR of its branch and which agent it is |
 | `src/setup.rs` | The `setup` command: the instructions for agents in the files of a project |
 | `src/shoot.rs` | Taking screenshots and finding what changed |
 | `src/theme.rs`, `src/ui.rs` | Colors, type and shared controls |

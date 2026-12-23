@@ -201,9 +201,17 @@ fn the_evidence_is_the_largest_thing_in_the_window() {
 fn the_sidebar_toggle_always_does_something() {
     for size in [(1440.0, 900.0), (960.0, 600.0)] {
         let mut rt = start_at(size);
-        for shown in [true, false] {
+        for shown in [false, true] {
             press(&mut rt, "[");
-            assert_eq!(rt.presented("nav-all").is_some(), shown);
+            assert_eq!(rt.presented("list-rows").is_some(), shown);
+            assert!(rt.presented("toggle-side").is_some(), "what brings it back is always there");
+        }
+        // The keyboard stays on the button, wherever it is drawn.
+        tab_to(&mut rt, "toggle-side");
+        for shown in [false, true] {
+            rt.key(KeyEvent::from(Key::Enter));
+            settle(&mut rt);
+            assert_eq!((rt.state.sidebar, focused(&rt)), (shown, "toggle-side".into()));
         }
     }
 }
@@ -379,6 +387,8 @@ fn wrong_input_is_refused_with_a_reason() {
         (&["--after", "/no/such.png"], "can't read"),
         (&["--after", "x.html", "--size", "9x9"], "--size takes"),
         (&["--nope", "1"], "unknown option"),
+        (&["--after", "localhost:3000"], "start it with http://"),
+        (&["--after", "Cargo.toml"], "Cargo.toml is not an image; pass a PNG"),
     ] {
         let e = dir.add(args).unwrap_err();
         assert!(e.contains(says), "{e}");
@@ -465,12 +475,24 @@ fn the_divider_moves_with_the_arrows() {
 }
 
 #[test]
-fn picking_a_repository_closes_the_sidebar_that_covers_the_page() {
+fn the_repositories_are_a_menu_the_keyboard_can_use() {
     let mut rt = start_at((960.0, 600.0));
-    press(&mut rt, "[");
-    click(&mut rt, "nav-harbor-api");
-    assert!(rt.presented("nav-all").is_none());
-    assert_eq!(rt.state.repo, Some("harbor-api"));
+    tab_to(&mut rt, "repos");
+    key(&mut rt, Key::Enter);
+    assert_eq!(focused(&rt), "nav-all");
+    let [x, y, w, h] = rect(&rt, "repos-menu");
+    assert!(x >= 0.0 && y >= 0.0 && x + w <= 960.0 && y + h <= 600.0);
+    // Nothing is decided under it.
+    let was = id(&rt);
+    press(&mut rt, "j");
+    press(&mut rt, "m");
+    assert_eq!((id(&rt), rt.state.confirming), (was, false));
+    key(&mut rt, Key::Escape);
+    assert_eq!((rt.presented("repos-menu").is_none(), focused(&rt)), (true, "repos".into()));
+    key(&mut rt, Key::Enter);
+    key(&mut rt, Key::Down);
+    key(&mut rt, Key::Enter);
+    assert_eq!((rt.state.repo, focused(&rt)), (Some(rt.state.repos()[0]), "repos".into()));
 }
 
 #[test]
@@ -680,14 +702,14 @@ fn an_empty_list_says_what_is_left_and_where() {
 }
 
 #[test]
-fn a_repository_filter_shows_and_clears_without_the_sidebar() {
+fn a_repository_filter_shows_and_clears() {
     let mut rt = start_at((960.0, 600.0));
-    assert!(rt.presented("clear-repo").is_none());
-    press(&mut rt, "[");
+    click(&mut rt, "repos");
     click(&mut rt, "nav-harbor-api");
     let n = PRS.iter().zip(&rt.state.status).filter(|(p, st)| p.repo == "harbor-api" && **st != Status::Agent).count();
     assert_eq!((rt.state.visible().len(), rt.state.count(Some(Group::Decide))), (n, n));
-    click(&mut rt, "clear-repo");
+    click(&mut rt, "repos");
+    click(&mut rt, "nav-all");
     assert_eq!(rt.state.visible().len(), rt.state.count(Some(Group::Decide)));
 }
 
@@ -700,7 +722,7 @@ fn a_revision_keeps_the_evidence_being_read_and_says_it_changed() {
     dir.add(&args).unwrap();
     let mut rt = start_with(&dir);
     click(&mut rt, "tab-1");
-    dir.add(&args).unwrap();
+    dir.add(&[&args[..3], &["Load,900,200,ms"]].concat()).unwrap();
     let now = inbox::load_all(&dir.0);
     rt.update(move |s, _| {
         s.receive(now);
@@ -721,12 +743,12 @@ fn a_revision_keeps_the_evidence_being_read_and_says_it_changed() {
 
 #[test]
 fn a_long_page_keeps_a_readable_width() {
-    let shots = |w, h| Capture::Shots(Box::leak(Box::new(data::Shots { before: None, after: (PathBuf::new(), [w, h]), marks: Vec::new() })));
+    let shots = |w, h| Capture::Shots(Box::leak(Box::new(data::Shots { before: None, after: (PathBuf::new(), [w, h]), marks: Vec::new(), published: false })));
     for (w, h, width) in [(1280, 800, 1024.0), (1280, 5000, 480.0), (390, 1600, 390.0)] {
         let c = shots(w, h);
-        assert!((capture::tallest(c) / h as f32 * w as f32 - width).abs() < 1.0, "{w}x{h}");
+        assert!((capture::tallest(c, 640.0) / h as f32 * w as f32 - width).abs() < 1.0, "{w}x{h}");
     }
-    assert!(capture::tallest(shots(1280, 90_000)) <= 4000.0);
+    assert!(capture::tallest(shots(1280, 90_000), 640.0) <= 4000.0);
 }
 
 #[test]
@@ -740,6 +762,136 @@ fn a_mistyped_command_is_refused_and_a_long_wait_is_fine() {
     inbox::answer(&inbox::folder(&dir.0, &s.repo, s.pr), Some(&d)).unwrap();
     let said = cli::reply(&strings(&["--repo", "acme/shop", "--pr", "7", "--wait", &u64::MAX.to_string()]), &dir.0).unwrap();
     assert_eq!(said.1, "changes\nOne\n  two\nThree");
+}
+
+#[test]
+fn a_new_revision_keeps_what_was_not_said_again() {
+    let dir = Dir::new("keeps");
+    let file = |name: &str, side: u32| {
+        let p = dir.0.join(name);
+        std::fs::write(&p, white_png(side, side)).unwrap();
+        p.to_str().unwrap().to_owned()
+    };
+    let (old, new) = (file("old.png", 100), file("new.png", 120));
+    let add = |more: &[&str]| cli::add(&strings(&[&["--repo", "acme/shop", "--pr=7"], more].concat()), &dir.0).unwrap();
+    let said = add(&["--title", "Bigger", "--ask", "Make it bigger", "--agent", "G", "--before", &old, "--after", &old]);
+    assert!(said.contains("revision 1.") && said.contains("look the same") && said.ends_with("twoup reply --repo acme/shop --pr 7 --wait 600"), "{said}");
+    let story = || inbox::load_all(&dir.0).remove(0);
+    for revision in 2..5 {
+        // Something new each time.
+        let said = add(&["--after", if revision % 2 == 0 { &new } else { &old }]);
+        assert!(said.contains(&format!("revision {revision}.")) && said.contains("Before is still the page from the first time you sent it."), "{said}");
+        let s = story();
+        assert_eq!((s.title.as_str(), s.ask.as_str(), s.agent.as_str(), s.revision), ("Bigger", "Make it bigger", "G", revision));
+        let before = s.before.unwrap();
+        assert!(before.size == [100, 100] && inbox::folder(&dir.0, "acme/shop", 7).join(before.file).is_file());
+    }
+    // A page that turned out to be new.
+    add(&["--after", &new, "--before", ""]);
+    assert_eq!(story().before, None);
+    // Numbers alone don't bring old captures back.
+    add(&["--metric", "Load,2,1,ms"]);
+    assert_eq!((story().before, story().after), (None, None));
+}
+
+#[test]
+fn sending_the_same_twice_asks_once_until_it_is_answered() {
+    let dir = Dir::new("twice");
+    let png = dir.0.join("x.png");
+    std::fs::write(&png, white_png(100, 100)).unwrap();
+    let args = ["--before", png.to_str().unwrap(), "--after", png.to_str().unwrap(), "--mark", "1,1,9,9,Here"];
+    dir.add(&args).unwrap();
+    let files = || std::fs::read_dir(inbox::folder(&dir.0, "acme/shop", 7)).unwrap().count();
+    let had = files();
+    let said = dir.add(&args).unwrap();
+    assert!(said.contains("already has this, as revision 1"), "{said}");
+    assert_eq!((inbox::load_all(&dir.0)[0].revision, files()), (1, had));
+    // After an answer it is a new question: the fix may be somewhere the captures don't show.
+    let d = Decision { revision: 1, verdict: Verdict::Changes, requests: vec!["Fix it".into()], head: None, repo: None, merged: false };
+    inbox::answer(&inbox::folder(&dir.0, "acme/shop", 7), Some(&d)).unwrap();
+    assert!(dir.add(&args).unwrap().contains("revision 2."));
+    assert_eq!(dir.reply().0, 2);
+}
+
+#[test]
+fn a_mark_where_nothing_changed_is_pointed_out() {
+    let dir = Dir::new("mark");
+    let save = |name: &str, boxes: &[[u32; 4]]| {
+        let p = dir.0.join(name);
+        std::fs::write(&p, rune::encode_png_rgba8(400, 400, &page(400, 400, boxes).rgba).unwrap()).unwrap();
+        p.to_str().unwrap().to_owned()
+    };
+    let (old, new) = (save("a.png", &[]), save("b.png", &[[200, 200, 80, 80]]));
+    let said = dir.add(&["--before", &old, "--after", &new, "--mark", "210,210,20,20,Button"]).unwrap();
+    assert!(said.contains("1 part changed.") && !said.contains("Warning"), "{said}");
+    let said = dir.add(&["--before", &old, "--after", &new, "--mark", "10,10,50,50,Button"]).unwrap();
+    assert!(said.contains("nothing changed at the mark \"Button\". What changed is at 200,200,80,80 (X,Y,W,H)"), "{said}");
+    let json = |after: &str| serde_json::from_str::<serde_json::Value>(&dir.add(&["--json", "--before", &old, "--after", after]).unwrap()).unwrap();
+    assert_eq!(json(&new), serde_json::json!({ "repo": "acme/shop", "pr": 7, "revision": 3, "new": true, "changed": [[200, 200, 80, 80]], "notes": [] }));
+    let same = json(&old);
+    assert!(same["changed"] == serde_json::json!([]) && same["notes"][0].as_str().unwrap().contains("look the same"), "{same}");
+}
+
+#[test]
+fn an_answer_is_found_by_the_short_name_only_if_it_is_clear() {
+    let dir = Dir::new("short");
+    let send = |repo: &str| cli::add(&strings(&["--repo", repo, "--pr", "7", "--title", "T", "--metric", "Load,2,1,ms"]), &dir.0).unwrap();
+    let reply = |args: &[&str]| cli::reply(&strings(args), &dir.0);
+    send("acme/shop");
+    for args in [&["--repo", "shop", "--pr", "7"][..], &["--repo=ACME/Shop", "--pr=#7"], &["--pr", "https://github.com/acme/shop/pull/7"]] {
+        assert_eq!(reply(args), Ok((2, "waiting".into())), "{args:?}");
+    }
+    // Never the answer about somebody else's.
+    let e = reply(&["--repo", "other/shop", "--pr", "7"]).unwrap_err();
+    assert!(e.contains("not in the inbox") && e.contains("acme/shop #7"), "{e}");
+    assert!(reply(&["--repo", "other/shop", "--pr", "https://github.com/acme/shop/pull/7"]).is_err());
+    send("other/shop");
+    let e = reply(&["--repo", "shop", "--pr", "7"]).unwrap_err();
+    assert!(e.contains("acme/shop or other/shop"), "{e}");
+    let d = Decision { revision: 1, verdict: Verdict::Changes, requests: vec!["One\ntwo".into()], head: None, repo: None, merged: false };
+    inbox::answer(&inbox::folder(&dir.0, "acme/shop", 7), Some(&d)).unwrap();
+    let (code, said) = reply(&["--json", "--repo", "acme/shop", "--pr", "7"]).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&said).unwrap();
+    assert_eq!((code, v), (0, serde_json::json!({ "repo": "acme/shop", "pr": 7, "answer": "changes", "requests": ["One\ntwo"], "revision": 1 })));
+    let (code, said) = reply(&["--repo", "other/shop", "--pr", "7", "--json"]).unwrap();
+    assert!(code == 2 && said.contains(r#""answer":"waiting""#));
+}
+
+#[test]
+fn an_option_without_its_value_does_not_take_the_next_one() {
+    let dir = Dir::new("value");
+    let e = cli::add(&strings(&["--repo", "acme/shop", "--pr", "7", "--title", "--ask", "Bigger", "--metric", "Load,2,1,ms"]), &dir.0).unwrap_err();
+    assert_eq!(e, "--title needs a value");
+    let e = cli::add(&strings(&["--repo", "acme/shop", "--pr", "7", "--title", "--ask=Bigger", "--metric", "Load,2,1,ms"]), &dir.0).unwrap_err();
+    assert_eq!(e, "--title needs a value");
+    let e = cli::add(&strings(&["--repo", "acme/shop", "--pr", "7", "--title", "T", "--metric", "Load,2,1,ms", "--json=false"]), &dir.0).unwrap_err();
+    assert_eq!(e, "--json takes no value");
+    assert!(cli::add(&strings(&["--repo", "acme/shop", "--pr", "0", "--title", "T", "--metric", "Load,2,1,ms"]), &dir.0).is_err());
+    assert!(cli::add(&strings(&["--repo", "acme/shop", "--pr", "##7", "--title", "T", "--metric", "Load,2,1,ms"]), &dir.0).is_err());
+    dir.add(&["--metric=Load,2,1,ms", "--ask=a=b"]).unwrap();
+    assert_eq!(inbox::load_all(&dir.0)[0].ask, "a=b");
+    // `-h` / `--help` as an option value is not treated as asking for help.
+    assert_eq!(cli::run(&strings(&["add", "--title", "-h", "--repo", "acme/shop", "--pr", "0"])), Some(1));
+    assert_eq!(cli::run(&strings(&["add", "--title", "--help", "--repo", "acme/shop", "--pr", "0"])), Some(1));
+    for args in [&["add", "--help"][..], &["reply", "-h"], &["help", "add"], &["add", "--json", "--help"]] {
+        assert_eq!(cli::run(&strings(args)), Some(0), "{args:?}");
+    }
+    // Case-insensitive owner/name on rev 2 updates the existing folder instead of making a second one.
+    let said = cli::add(&strings(&["--repo", "ACME/Shop", "--pr", "7", "--metric", "Load,2,1,ms"]), &dir.0).unwrap();
+    assert!(said.contains("acme/shop #7") && inbox::load_all(&dir.0).len() == 1, "{said}");
+    // Where the disk ignores capitals, as on macOS, the other spelling opens the same folder: the name stays.
+    let dir3 = Dir::new("same-folder");
+    dir3.add(&["--metric=Load,2,1,ms"]).unwrap();
+    std::fs::rename(inbox::folder(&dir3.0, "acme/shop", 7), inbox::folder(&dir3.0, "ACME/Shop", 7)).unwrap();
+    assert_eq!(inbox::whole(&dir3.0, "ACME/Shop", 7), Ok("acme/shop".into()));
+    // Wait resolves canonical repo when a decision arrives mid-wait.
+    let dir2 = Dir::new("wait-case");
+    let d_dir = inbox::folder(&dir2.0, "Acme/Shop", 9);
+    let d = Decision { revision: 0, verdict: Verdict::Approved, requests: vec![], head: None, repo: Some("Acme/Shop".into()), merged: false };
+    inbox::answer(&d_dir, Some(&d)).unwrap();
+    let (code, said) = cli::reply(&strings(&["--repo", "shop", "--pr", "9", "--json"]), &dir2.0).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&said).unwrap();
+    assert_eq!((code, v["repo"].as_str(), v["answer"].as_str()), (0, Some("Acme/Shop"), Some("approved")));
 }
 
 #[test]
@@ -1084,8 +1236,12 @@ fn the_audit_finds_nothing_on_any_page() {
         check(&rt, "no evidence open");
         press(&mut rt, "1");
         press(&mut rt, "[");
-        check(&rt, "the sidebar");
+        check(&rt, "no sidebar");
         press(&mut rt, "[");
+        click(&mut rt, "repos");
+        check(&rt, "the repositories");
+        rt.key(KeyEvent::from(Key::Escape));
+        settle(&mut rt);
         press(&mut rt, "m");
         check(&rt, "confirming");
         press(&mut rt, "m");
@@ -1121,11 +1277,10 @@ fn figures_say_in_words_what_they_draw() {
 #[test]
 fn names_carry_the_counts_and_shortcuts_that_are_seen() {
     let mut rt = start();
-    press(&mut rt, "[");
     let t = tree(&rt);
     let all = told(&t);
     let name = |k: &str| by_key(&all, k)["name"].as_str().unwrap().to_owned();
-    assert_eq!(name("nav-all"), format!("All repositories, {} to decide", PRS.len() - 1));
+    assert_eq!(name("repos"), "All repositories");
     assert_eq!((name("waiting"), has(by_key(&all, "waiting"), "collapsed")), ("Waiting, 1".into(), true));
     assert!(name("tab-0").ends_with(", 2 findings"), "{}", name("tab-0"));
     assert_eq!((name("merge"), by_key(&all, "merge")["shortcut"].as_str()), ("Merge".into(), Some("M")));
@@ -1134,29 +1289,33 @@ fn names_carry_the_counts_and_shortcuts_that_are_seen() {
     assert_eq!(name("theme"), "Switch to light theme");
     assert!(has(by_key(&all, "toggle-side"), "expanded"));
     click(&mut rt, "theme");
+    let t = tree(&rt);
+    assert_eq!(by_key(&told(&t), "theme")["name"], "Switch to dark theme");
     press(&mut rt, "[");
     let t = tree(&rt);
     let all = told(&t);
-    assert_eq!(by_key(&all, "theme")["name"], "Switch to dark theme");
     assert!(has(by_key(&all, "toggle-side"), "collapsed"));
+    press(&mut rt, "[");
+    click(&mut rt, "repos");
+    let t = tree(&rt);
+    assert_eq!(by_key(&told(&t), "nav-all")["name"], format!("All repositories, {} to decide", PRS.len() - 1));
 }
 
 #[test]
 fn lists_and_tabs_have_their_own_roles() {
     let mut rt = start();
-    press(&mut rt, "[");
     press(&mut rt, "w");
     let t = tree(&rt);
     let all = told(&t);
-    for (key, role) in [("list-rows", "list-box"), ("pr-482", "list-box-option"), ("finding-0", "list-box-option"), ("tab-0", "tab"), ("evidence-body", "tab-panel"), ("nav-all", "button")] {
+    for (key, role) in [("list-rows", "list-box"), ("pr-482", "list-box-option"), ("finding-0", "list-box-option"), ("tab-0", "tab"), ("evidence-body", "tab-panel"), ("repos", "button")] {
         assert_eq!(by_key(&all, key)["role"], role, "{key}");
     }
     assert!(has(by_key(&all, "pr-482"), "selected") && has(by_key(&all, "finding-1"), "unselected"));
     assert!(by_key(&all, "tab-0")["controls"].as_array().is_some_and(|c| c.len() == 1));
-    // Counted without the heading between the groups, in the order they are drawn.
+    // Each list counts its own.
     let at: Vec<_> = all.iter().filter(|n| n["key"].as_str().is_some_and(|k| k.starts_with("pr-"))).map(|n| n["position"].as_u64()).collect();
-    assert_eq!(at, (1..=PRS.len() as u64).map(Some).collect::<Vec<_>>());
-    assert_eq!(by_key(&all, "list-rows")["setSize"], PRS.len());
+    assert_eq!(at, (1..PRS.len() as u64).chain([1]).map(Some).collect::<Vec<_>>());
+    assert_eq!((&by_key(&all, "list-rows")["setSize"], &by_key(&all, "waiting-rows")["setSize"]), (&(PRS.len() - 1).into(), &1.into()));
 }
 
 #[test]
@@ -1180,26 +1339,25 @@ fn letters_stay_shortcuts_while_a_list_has_the_focus() {
 #[test]
 fn the_page_has_landmarks_and_headings() {
     let mut rt = start();
-    press(&mut rt, "[");
     press(&mut rt, "w");
     let t = tree(&rt);
     let all = told(&t);
     let named = |role: &str| all.iter().filter(|n| n["role"] == role).map(|n| n["name"].as_str().unwrap_or_default()).collect::<Vec<_>>();
-    assert_eq!((named("navigation"), named("region"), named("main")), (vec!["Repositories"], vec!["Pull requests"], vec![PRS[0].title]));
+    assert_eq!((named("region"), named("main")), (vec!["Pull requests"], vec![PRS[0].title]));
     let heads: Vec<_> = all.iter().filter(|n| n["role"] == "heading").map(|n| (n["name"].as_str().unwrap_or_default(), n["level"].as_u64())).collect();
-    for h in [(PRS[0].title, Some(1)), ("To decide", Some(2)), ("Waiting", Some(2))] {
+    for h in [(PRS[0].title, Some(1)), ("To decide", Some(2))] {
         assert!(heads.contains(&h), "{h:?} in {heads:?}");
     }
     assert_eq!(heads.iter().filter(|h| h.1 == Some(1)).count(), 1);
 
     // F6 goes around them, and enters the list on the open PR.
     let mut stops = Vec::new();
-    for _ in 0..3 {
+    for _ in 0..2 {
         key(&mut rt, Key::Function(6));
         stops.push(focused(&rt));
     }
     stops.sort();
-    assert_eq!(stops, ["later", "nav-all", "pr-482"]);
+    assert_eq!(stops, ["later", "pr-482"]);
 
     press(&mut rt, "m");
     let t = tree(&rt);
@@ -1234,4 +1392,316 @@ fn captures_waiting_at_launch_are_decoded_at_the_size_of_the_window() {
         i.wait().unwrap();
         assert_eq!(i.with_mip(0, |w, h, _| (w, h)), Some((1024, 640)));
     }
+}
+
+#[test]
+fn every_row_shows_its_before_and_after_and_lets_go_of_what_left() {
+    let dir = Dir::new("thumbs");
+    let png = |name: &str, x: u32| {
+        let at = dir.0.join(name);
+        std::fs::write(&at, rune::encode_png_rgba8(320, 200, &page(320, 200, &[[x, 40, 60, 40]]).rgba).unwrap()).unwrap();
+        at.to_string_lossy().into_owned()
+    };
+    let (a, b) = (png("a.png", 20), png("b.png", 200));
+    for n in 0..60 {
+        cli::add(&strings(&["--repo", "acme/shop", "--pr", &format!("{}", 100 + n), "--title", "Move the button", "--before", &a, "--after", &b]), &dir.0).unwrap();
+    }
+    let mut s = App::new();
+    s.root = dir.0.clone();
+    s.scale.set(1.0);
+    s.receive(inbox::load_all(&dir.0));
+    s.open(s.visible()[0]);
+    let mut rt = Runtime::new(s, view::view, (1440.0, 900.0), Env::new(true, 1.0));
+    rt.on_key = Some(on_key);
+    settle(&mut rt);
+    let first = format!("thumb-{}", rt.state.pr().key());
+    let [x, _, w, h] = rect(&rt, &first);
+    assert_eq!(([w, h], x < 340.0), (evidence::THUMB, true));
+    for _ in 0..59 {
+        rt.key(KeyEvent::from(Key::Text("j".into())));
+        rt.frame(1.0 / 60.0);
+    }
+    // Going through the whole list keeps only what a window shows.
+    assert!((1..=32).contains(&rt.state.thumbs.borrow().len()), "{}", rt.state.thumbs.borrow().len());
+
+    // The smallest window needs the room for the words.
+    let rt = start_at((960.0, 600.0));
+    assert!(rt.presented(&format!("thumb-{}", rt.state.pr().key())).is_none());
+}
+
+#[test]
+fn the_shortcuts_are_all_on_their_panel_and_none_acts_under_it() {
+    let mut rt = start_at((960.0, 600.0));
+    press(&mut rt, "?");
+    rt.repeat_key(KeyEvent::from(Key::Text("?".into())));
+    let found = rt.a11y_audit_with(&rune::A11yAuditOptions::default().enable(rune::A11yAuditRule::DanglingControls));
+    assert!(found.is_empty(), "{found:#?}");
+    let [x, y, w, h] = rect(&rt, "keys-panel");
+    assert!(x >= 0.0 && y >= 0.0 && x + w <= 960.0 && y + h <= 600.0, "it fits in the smallest window: {:?}", [x, y, w, h]);
+    let (open, count) = (id(&rt), rt.state.count(None));
+    for k in ["j", "m", "a", "r", "h", "w", "s", "[", "u"] {
+        press(&mut rt, k);
+    }
+    assert_eq!((id(&rt), rt.state.count(None), rt.state.composing, rt.state.confirming, rt.state.updates.open, rt.state.keys), (open, count, false, false, false, true));
+    press(&mut rt, "?");
+    assert!(!rt.state.keys);
+    click(&mut rt, "keys");
+    rt.key(KeyEvent::from(Key::Escape));
+    settle(&mut rt);
+    assert!(!rt.state.keys);
+
+    // The README and the panel name the same keys.
+    let read = include_str!("../README.md").split("## Shortcuts").nth(1).unwrap().split("## ").next().unwrap();
+    let there: std::collections::BTreeSet<String> = read.lines().filter(|l| l.starts_with("| `")).flat_map(|l| l.split('|').nth(1).unwrap().split('`').skip(1).step_by(2).map(str::to_lowercase).collect::<Vec<_>>()).filter(|k| k != "⌘").collect();
+    let here: std::collections::BTreeSet<String> = keys::KEYS.iter().flat_map(|g| g.1).flat_map(|k| k.0).filter(|k| **k != "arrows").map(|k| if *k == "⌘" { "ctrl".into() } else { k.to_lowercase() }).collect();
+    assert_eq!(there, here);
+}
+
+#[test]
+fn a_large_window_shows_larger_captures_read_at_that_size() {
+    let dir = Dir::new("large");
+    let png = |name: &str, there: &[[u32; 4]]| {
+        let at = dir.0.join(name);
+        std::fs::write(&at, rune::encode_png_rgba8(2560, 1600, &page(2560, 1600, there).rgba).unwrap()).unwrap();
+        at.to_string_lossy().into_owned()
+    };
+    let (a, b) = (png("a.png", &[]), png("b.png", &[[1500, 40, 600, 400]]));
+    cli::add(&strings(&["--repo", "acme/shop", "--pr", "1", "--title", "Move the button", "--before", &a, "--after", &b]), &dir.0).unwrap();
+    let start = |size: (f32, f32)| {
+        let mut s = App::new();
+        s.root = dir.0.clone();
+        s.scale.set(1.0);
+        s.receive(inbox::load_all(&dir.0));
+        s.open(PRS.len());
+        let mut rt = Runtime::new(s, view::view, size, Env::new(true, 1.0));
+        rt.poll = Some(poll);
+        settle(&mut rt);
+        rt
+    };
+    let read = |rt: &mut Rt| {
+        while let Some(l) = rt.state.larger.clone() {
+            assert!(rt.state.shots[1].is_some(), "what was there stays until the larger one is ready");
+            for i in l.iter().flatten() {
+                i.wait().unwrap();
+            }
+            settle(rt);
+        }
+        let shot = rt.state.shots[1].clone().unwrap();
+        shot.wait().unwrap();
+        (rect(rt, "frame-after")[2], shot.with_mip(0, |w, _, _| w as f32).unwrap())
+    };
+    let seen = |size: (f32, f32)| {
+        let mut rt = start(size);
+        let [_, y, _, h] = rect(&rt, "frame-after");
+        assert!(y + h <= size.1, "all of it is in sight: {y} + {h} in {size:?}");
+        read(&mut rt)
+    };
+    let (usual, large) = (seen((1440.0, 900.0)), seen((2400.0, 1350.0)));
+    assert!(large.0 > usual.0 * 1.3, "{usual:?} {large:?}");
+    assert!(usual.1 >= usual.0 && large.1 >= large.0 && usual.1 <= 1100.0, "no blurry capture, and no more pixels than needed: {usual:?} {large:?}");
+    let between = seen((1920.0, 1080.0));
+    assert!(between.1 >= between.0 && between.1 < large.1, "a window a little larger doesn't pay for the largest: {between:?}");
+
+    // Growing while looking closer keeps every pixel, and reads the fitted ones once.
+    let mut rt = start((1440.0, 900.0));
+    read(&mut rt);
+    // Near the top edge, where the change is.
+    rt.update(|s, _| {
+        s.zoom(1);
+    });
+    let (at, sharp) = (rt.state.at, rt.state.sharp[1].as_ref().map(Image::id));
+    rt.set_viewport((2400.0, 1350.0), 1.0);
+    settle(&mut rt);
+    assert_eq!(read(&mut rt).1, large.1);
+    assert!(sharp.is_some() && rt.state.sharp[1].as_ref().map(Image::id) == sharp);
+    let mut wide = start((2400.0, 1350.0));
+    wide.update(|s, _| {
+        s.zoom(1);
+    });
+    assert!(at != [0.5, 0.5] && wide.state.at == at, "looking closer starts at the change in any window");
+
+    // Maximized in one step, the frame that learns the new size asks for the one that reads it.
+    let mut rt = start((1440.0, 900.0));
+    read(&mut rt);
+    let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = asked.clone();
+    rt.state.wake = Some(std::sync::Arc::new(move || {
+        count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }));
+    rt.set_viewport((2400.0, 1350.0), 1.0);
+    rt.frame(1.0 / 60.0);
+    assert!(asked.load(std::sync::atomic::Ordering::Relaxed) > 0);
+    settle(&mut rt);
+    asked.store(0, std::sync::atomic::Ordering::Relaxed);
+    settle(&mut rt);
+    assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), 0, "and only once");
+}
+
+#[test]
+fn a_capture_on_screen_stays_when_its_file_is_gone_and_the_window_grows() {
+    let dir = Dir::new("large-gone");
+    let at = dir.0.join("after.png");
+    std::fs::write(&at, rune::encode_png_rgba8(2560, 1600, &page(2560, 1600, &[]).rgba).unwrap()).unwrap();
+    cli::add(&strings(&["--repo", "acme/shop", "--pr", "1", "--title", "Move the button", "--after", &at.to_string_lossy()]), &dir.0).unwrap();
+    let mut s = App::new();
+    s.root = dir.0.clone();
+    s.scale.set(1.0);
+    s.receive(inbox::load_all(&dir.0));
+    s.open(PRS.len());
+    let mut rt = Runtime::new(s, view::view, (1440.0, 900.0), Env::new(true, 1.0));
+    rt.poll = Some(poll);
+    settle(&mut rt);
+    let shown = rt.state.shots[1].clone().unwrap();
+    shown.wait().unwrap();
+    // Also the copy kept with the story.
+    let files = |d: &std::path::Path| std::fs::read_dir(d).unwrap().map(|e| e.unwrap().path()).collect::<Vec<_>>();
+    let mut there = files(&dir.0);
+    while let Some(p) = there.pop() {
+        if p.is_dir() {
+            there.extend(files(&p));
+        } else if p.extension().is_some_and(|e| e == "png") {
+            std::fs::remove_file(p).unwrap();
+        }
+    }
+    rt.set_viewport((2400.0, 1350.0), 1.0);
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.shots_size > 0, "it tries to read it larger");
+    // It may have failed already.
+    if let Some(l) = rt.state.larger.clone() {
+        assert!(l[1].as_ref().unwrap().wait().is_err());
+    }
+    settle(&mut rt);
+    assert!(rt.state.larger.is_none());
+    assert_eq!(rt.state.shots[1].as_ref().map(Image::id), Some(shown.id()));
+}
+
+#[test]
+fn the_repository_over_the_list_fits_in_the_sidebar() {
+    for (size, long) in [(960.0, false), (1100.0, false), (1440.0, false), (960.0, true), (1100.0, true), (1440.0, true)] {
+        let mut s = App::new();
+        // A repository in another account with the same name shows both with the owner.
+        let repo = "harbor-company/harbor-web-storefront";
+        if long {
+            for (at, repo) in [(0, repo), (1, "harbor/harbor-web-storefront")] {
+                s.prs[at] = Box::leak(Box::new(data::Pr { repo, ..*s.prs[at] }));
+            }
+        }
+        s.repo = Some(if long { repo } else { "harbor-web" });
+        let mut rt = Runtime::new(s, view::view, (size, 600.0), Env::new(true, 1.0));
+        settle(&mut rt);
+        let ([sx, _, sw, _], [x, _, w, _]) = (rect(&rt, "sidebar"), rect(&rt, "repos"));
+        assert!(w > 60.0 && x >= sx && x + w <= sx + sw, "{size} {long}: {x} + {w} in {sx} + {sw}");
+        click(&mut rt, "repos");
+        click(&mut rt, "nav-all");
+        assert_eq!((rt.state.repo, rt.state.updates.open), (None, false));
+    }
+}
+
+#[test]
+fn a_row_picture_compares_a_change_at_the_edge_and_stays_small() {
+    let dir = Dir::new("thumb-edge");
+    let shot = |name: &str, [w, h]: [u32; 2]| {
+        let at = dir.0.join(name);
+        std::fs::write(&at, rune::encode_png_rgba8(w, h, &page(w, h, &[]).rgba).unwrap()).unwrap();
+        (at, [w, h])
+    };
+    let capture = |before: Option<(std::path::PathBuf, [u32; 2])>, after, rect| {
+        let marks = vec![data::Mark { spot: data::Spot::Changed, rect, label: "" }];
+        Capture::Shots(Box::leak(Box::new(data::Shots { before, after, marks, published: false })))
+    };
+    let (wide, tall) = ([320, 200], [390, 8000]);
+    for left in [0.0, 280.0] {
+        let c = capture(Some(shot("a.png", wide)), shot("b.png", wide), [left, 80.0, 40.0, 40.0]);
+        let k = evidence::thumb_width(c) / 320.0;
+        assert!(((left + 20.0) * k - evidence::thumb_from(c)[0] - evidence::THUMB[0] / 2.0).abs() < 0.01, "the change is where before meets after");
+    }
+    // Without a before only the right half is there, so what is new has to be in it.
+    let c = capture(None, shot("c.png", wide), [0.0, 80.0, 40.0, 40.0]);
+    assert!(-evidence::thumb_from(c)[0] >= evidence::THUMB[0] / 2.0);
+    // A published capture with no before is drawn whole and centered, never leaving blank space on the left.
+    let published_alone = Capture::Shots(Box::leak(Box::new(data::Shots { before: None, after: shot("c.png", wide), marks: Vec::new(), published: true })));
+    let k = evidence::thumb_width(published_alone) / 320.0;
+    assert!((evidence::thumb_from(published_alone)[0] - (160.0 * k - evidence::THUMB[0] / 2.0)).abs() < 0.01);
+    let published_edge = Capture::Shots(Box::leak(Box::new(data::Shots {
+        before: None,
+        after: shot("c.png", wide),
+        marks: vec![data::Mark { spot: data::Spot::Changed, rect: [0.0, 80.0, 40.0, 40.0], label: "" }],
+        published: true,
+    })));
+    assert_eq!(evidence::thumb_from(published_edge)[0], 0.0);
+
+    let s = App::new();
+    s.scale.set(2.0);
+    for i in s.thumbs(capture(Some(shot("d.png", tall)), shot("e.png", tall), [0.0, 80.0, 40.0, 40.0])) {
+        let i = i.expect("a picture");
+        i.wait().unwrap();
+        let (w, h) = i.with_mip(0, |w, h, _| (w, h)).unwrap();
+        assert!(w * h <= 410_000, "{w}x{h}");
+    }
+}
+
+#[test]
+fn waiting_keeps_its_own_list_when_nothing_is_to_decide_and_returns_focus_on_close() {
+    let mut rt = start();
+    // Collapse Waiting while keyboard focus is inside waiting-list: focus moves to the open row.
+    press(&mut rt, "w");
+    let wait = rt.state.visible().into_iter().find(|&i| rt.state.group(i) == Some(Group::Waiting)).unwrap();
+    let wait_key = format!("pr-{}", rt.state.prs[wait].key());
+    tab_to(&mut rt, &wait_key);
+    assert_eq!(focused(&rt), wait_key);
+    // Waiting rows have no thumbnail even on a wide window.
+    assert!(rt.presented(&format!("thumb-{}", rt.state.prs[wait].key())).is_none());
+    press(&mut rt, "w");
+    assert!(!rt.state.waiting_open);
+    assert_eq!(focused(&rt), format!("pr-{}", rt.state.pr().key()));
+
+    // When To decide is empty and Waiting is open, Waiting still uses waiting-rows and keeps F6 landmark entry.
+    for i in 0..rt.state.prs.len() {
+        if rt.state.group(i) == Some(Group::Decide) {
+            rt.state.status[i] = Status::Merged;
+        }
+    }
+    rt.state.settle_selection();
+    press(&mut rt, "w");
+    assert!(rt.state.waiting_open && rt.state.listed());
+    assert!(rt.presented("waiting-rows").is_some() && rt.presented("list-rows").is_none());
+    let found = rt.a11y_audit_with(&rune::A11yAuditOptions::default().enable(rune::A11yAuditRule::DanglingControls));
+    assert!(found.is_empty(), "{found:#?}");
+    // Collapsing Waiting when nothing else is listed returns focus to the Waiting toggle.
+    tab_to(&mut rt, &wait_key);
+    press(&mut rt, "w");
+    assert_eq!(focused(&rt), "waiting");
+}
+
+#[test]
+fn short_name_ignores_merged_samples_and_pr_number_never_truncates() {
+    let dir = Dir::new("short-name");
+    cli::add(&strings(&["--repo", "alice/harbor-web", "--pr", "10", "--title", "One", "--metric", "Load,9,3,ms"]), &dir.0).unwrap();
+    let mut rt = start();
+    rt.state.root = dir.0.clone();
+    // Hide the built-in samples (they become Status::Merged, including "harbor-web").
+    rt.state.examples(false);
+    rt.state.receive(inbox::load_all(&dir.0));
+    settle(&mut rt);
+    // Hidden merged sample "harbor-web" must not force "alice/harbor-web" to show its owner.
+    assert_eq!(view::short_name(&rt.state, "alice/harbor-web"), "harbor-web");
+    // When an active colliding repository arrives, short_name includes the owner for both.
+    cli::add(&strings(&["--repo", "bob/harbor-web", "--pr", "11", "--title", "Two", "--metric", "Load,9,3,ms"]), &dir.0).unwrap();
+    rt.state.receive(inbox::load_all(&dir.0));
+    settle(&mut rt);
+    assert_eq!(view::short_name(&rt.state, "alice/harbor-web"), "alice/harbor-web");
+    assert_eq!(view::short_name(&rt.state, "bob/harbor-web"), "bob/harbor-web");
+
+    // In a narrow window with a long repository name, the PR number keeps its full width.
+    let measure = |repo: &'static str| {
+        let mut s = App::new();
+        s.prs[0] = Box::leak(Box::new(data::Pr { id: 99999, repo, ..*s.prs[0] }));
+        let mut rt = Runtime::new(s, view::view, (960.0, 600.0), Env::new(true, 1.0));
+        settle(&mut rt);
+        rect(&rt, &format!("id-{}", rt.state.prs[0].key()))[2]
+    };
+    let short_w = measure("a");
+    let long_w = measure("harbor-company/very-long-harbor-web-storefront-repository");
+    assert!((short_w - long_w).abs() < 0.5 && short_w > 30.0, "{short_w} vs {long_w}");
 }

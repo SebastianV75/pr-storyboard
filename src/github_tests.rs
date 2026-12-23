@@ -412,6 +412,196 @@ fn without_gh_the_samples_stay_and_the_window_says_why() {
     }
 }
 
+/// Presses a button and lets what it started come to rest.
+fn click(rt: &mut Rt, key: &str) {
+    rt.click(key);
+    settled(rt);
+}
+
+#[test]
+fn every_trouble_with_github_has_a_way_out() {
+    for (t, ways) in [
+        (Trouble::Missing, &["get-gh", "try-again"][..]),
+        (Trouble::SignedOut, &["copy-login", "try-again"]),
+        (Trouble::Offline, &["try-again"]),
+        (Trouble::Refused(403, "no".into()), &["try-again"]),
+        // It goes on by itself, and says when.
+        (Trouble::Limited(now() + 600), &[]),
+    ] {
+        for size in [(960.0, 600.0), (1440.0, 900.0)] {
+            let mut s = App::new();
+            s.hear(News::Trouble(t.clone()));
+            let rt = window(s, size);
+            for key in ["get-gh", "copy-login", "try-again"] {
+                assert_eq!(rt.presented(key).is_some(), ways.contains(&key), "{t:?}: {key} at {size:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn asking_again_reads_github_at_once_and_says_how_it_went() {
+    let fake = Fake::new("again");
+    fake.set("mode", "signed-out");
+    let bin = fake.0.join("gh");
+    let line = watch(&fake.0, move || Some(Gh::at(bin.clone())), Arc::new(|| {}));
+    let mut s = fake.app();
+    s.hear(next(&line.news));
+    assert_eq!(s.github.trouble, Some(Trouble::SignedOut));
+    s.github.line = Some(line);
+    let mut rt = window(s, (1440.0, 900.0));
+    let wait = |rt: &mut Rt| {
+        for _ in 0..400 {
+            settled(rt);
+            if !rt.state.github.trying {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("no answer");
+    };
+    click(&mut rt, "try-again");
+    wait(&mut rt);
+    assert!(rt.state.news.as_deref().is_some_and(|n| n.starts_with("Tried again. ")), "the same trouble must not look like nothing happened");
+    // Signed in from a terminal in the meantime.
+    fake.set("mode", "ok");
+    click(&mut rt, "try-again");
+    wait(&mut rt);
+    assert_eq!((rt.state.github.trouble.clone(), rt.state.count(None)), (None, 3));
+    assert!(rt.presented("try-again").is_none());
+}
+
+#[test]
+fn asking_again_about_one_pull_request_answers_too() {
+    let fake = Fake::new("again-one");
+    fake.set("check-runs.json", "not json");
+    let bin = fake.0.join("gh");
+    let mut s = fake.app();
+    s.github.line = Some(watch(&fake.0, move || Some(Gh::at(bin.clone())), Arc::new(|| {})));
+    let mut rt = window(s, (1440.0, 900.0));
+    let wait = |rt: &mut Rt, done: &dyn Fn(&App) -> bool| {
+        for _ in 0..400 {
+            settled(rt);
+            if done(&rt.state) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("no answer");
+    };
+    let failed = |s: &App| s.github.details.get(&s.sel).is_some_and(|d| d.trouble.is_some());
+    wait(&mut rt, &failed);
+    rt.update(|s, _| s.try_again());
+    assert!(rt.state.trying());
+    wait(&mut rt, &|s| !s.trying());
+    assert!(rt.state.news.as_deref().is_some_and(|n| n.starts_with("Tried again. ")), "{:?}", rt.state.news);
+    assert!(failed(&rt.state));
+
+    // The one it was about is gone: there is nothing left to wait for.
+    rt.update(|s, _| {
+        s.try_again();
+        s.hear(News::Inbox(Inbox { login: "me".into(), ..Inbox::default() }));
+    });
+    assert!(!rt.state.trying());
+
+    // GitHub's limit: nothing is read until then, so it says so instead of trying forever.
+    rt.update(|s, _| {
+        s.hear(News::Trouble(Trouble::Limited(now() + 600)));
+        s.news = None;
+        s.try_again();
+    });
+    assert_eq!((rt.state.trying(), rt.state.news.clone()), (false, Some(Trouble::Limited(now() + 600).say())));
+}
+
+#[test]
+fn the_empty_page_fits_whoever_it_is_for() {
+    let fake = Fake::new("long-login");
+    let mut s = fake.app();
+    s.hear(News::Inbox(Inbox { login: "a-very-long-company-name-robot-account".into(), ..Inbox::default() }));
+    let rt = window(s, (960.0, 600.0));
+    let [x, _, w, h] = rt.presented("empty-said").unwrap().0;
+    assert!(x > 260.0 && x + w <= 960.0 - 24.0 && h > 30.0, "{x} {w} {h}");
+}
+
+#[test]
+fn the_examples_give_way_to_evidence_from_an_agent() {
+    let fake = Fake::new("examples-evidence");
+    let mut s = fake.app();
+    s.hear(News::Inbox(Inbox { login: "me".into(), ..Inbox::default() }));
+    s.examples(true);
+    let after = fake.0.join("after.png");
+    fs::write(&after, rune::encode_png_rgba8(2, 2, &[255; 16]).unwrap()).unwrap();
+    crate::cli::add(&["--repo", "acme/shop", "--pr", "9", "--title", "Move it", "--after", &after.to_string_lossy()].map(str::to_owned), &fake.0).unwrap();
+    s.receive(crate::inbox::load_all(&fake.0));
+    assert_eq!((s.samples, s.count(None), s.pr().id), (false, 1, 9));
+}
+
+#[test]
+fn asking_again_waits_for_the_limit_of_github() {
+    let mut p = Pace { tried: 1000, until: Some(1500), ..Pace::default() };
+    p.hear(Look::Again);
+    assert_eq!(p.wait(1000), Some(500));
+    p.until = None;
+    assert_eq!(p.wait(1000), Some(0));
+}
+
+#[test]
+fn an_empty_inbox_offers_the_examples_and_gives_way_to_real_ones() {
+    let fake = Fake::new("nothing");
+    let mut s = fake.app();
+    s.hear(News::Inbox(Inbox { login: "me".into(), ..Inbox::default() }));
+    let mut rt = window(s, (960.0, 600.0));
+    assert!(rt.presented("copy-guide").is_some() && rt.presented("check-now").is_some());
+    click(&mut rt, "examples");
+    assert_eq!((rt.state.samples, rt.state.listed()), (true, true));
+    // Reading GitHub again with nothing new leaves them.
+    rt.update(|s, _| {
+        s.hear(News::Inbox(Inbox { login: "me".into(), ..Inbox::default() }));
+    });
+    assert!(rt.state.samples);
+    click(&mut rt, "hide-examples");
+    assert_eq!((rt.state.samples, rt.state.count(None)), (false, 0));
+    click(&mut rt, "examples");
+    rt.update(|s, _| {
+        s.hear(News::Inbox(fake.inbox()));
+    });
+    settled(&mut rt);
+    assert_eq!((rt.state.samples, rt.state.count(None)), (false, 3));
+
+    // Whoever has used it before is told that it is empty, and no more.
+    let mut s = fake.app();
+    s.known.insert("acme/shop-1".into(), crate::Seen::new(None, 1, now()));
+    s.hear(News::Inbox(Inbox { login: "me".into(), ..Inbox::default() }));
+    let rt = window(s, (960.0, 600.0));
+    assert!(rt.presented("examples").is_none() && rt.presented("check-now").is_some());
+}
+
+#[test]
+fn the_checks_that_fail_are_named_and_say_why() {
+    let fake = Fake::new("why");
+    let i = fake.inbox();
+    let red = i.pulls.iter().find(|p| p.ci == Ci::Fail).unwrap().clone();
+    let check = |name: &str, passed, url: Option<&str>| Check { name: name.into(), passed, url: url.map(str::to_owned) };
+    let mut s = fake.app();
+    s.hear(News::Inbox(i));
+    s.hear(News::Pull {
+        pull: Box::new(red.clone()),
+        detail: Some(Detail {
+            head: red.head_sha.clone(),
+            checked: red.head_sha.clone(),
+            files: Vec::new(),
+            checks: vec![check("build", Some(true), None), check("lint", Some(false), Some("https://github.com/a/b/runs/1")), check("types", Some(false), None), check("e2e", Some(false), None), check("deploy", Some(false), None)],
+            notes: Vec::new(),
+        }),
+        trouble: None,
+    });
+    let at = row(&s, red.number);
+    s.open(at);
+    let mut rt = window(s, (960.0, 600.0));
+    assert!(words(&mut rt).contains("Checks fail: lint, types and 2 more"));
+    assert!(rt.presented("why-lint").is_some() && rt.presented("why-types").is_some() && rt.presented("why-build").is_none());
+}
+
 #[test]
 fn real_prs_replace_the_samples_each_in_its_group() {
     let fake = Fake::new("groups");
@@ -493,7 +683,7 @@ fn a_real_pr_shows_its_code_and_offers_what_can_be_done() {
 }
 
 /// Sends a story the way an agent does.
-fn send(fake: &Fake, repo: &str, pr: &str) {
+pub fn send(fake: &Fake, repo: &str, pr: &str) {
     let args = ["--repo", repo, "--pr", pr, "--title", "From the agent", "--agent", "Ada", "--metric", "Load,900,300,ms"];
     crate::cli::add(&args.map(String::from), &fake.0).unwrap();
 }
@@ -752,7 +942,7 @@ fn a_new_push_brings_a_pr_back_and_says_what_changed() {
         s.hear(News::Inbox(now.clone()));
     });
     assert_eq!((rt.state.sel, rt.state.since(at)), (other, vec!["New commits".to_owned(), "Checks fail now".into()]));
-    assert!(words(&mut rt).contains("New commits. Checks fail. No captures."));
+    assert!(words(&mut rt).contains("New commits. Checks fail."));
     rt.update(move |s, _| s.open(at));
     settled(&mut rt);
     settled(&mut rt);
@@ -778,7 +968,7 @@ fn a_fix_is_asked_for_here_and_a_push_answers_it() {
     let (mut s, mut i) = with(&fake, 4, |p| (p.fits, p.ci) = (Fits::Conflicts, Ci::Fail));
     let at = s.sel;
     s.github.details.entry(at).or_default().checked = i.pulls[0].head_sha.clone();
-    s.github.details.get_mut(&at).unwrap().checks = vec![Check { name: "lint".into(), passed: Some(false) }, Check { name: "test".into(), passed: Some(true) }];
+    s.github.details.get_mut(&at).unwrap().checks = vec![Check { name: "lint".into(), passed: Some(false), url: None }, Check { name: "test".into(), passed: Some(true), url: None }];
     let reply = |repo: &str| crate::cli::reply(&["--repo", repo, "--pr", "4"].map(String::from), &fake.0);
     assert!(reply("twoup").is_err());
     let mut rt = window(s, (1440.0, 900.0));
@@ -1172,5 +1362,38 @@ fn a_request_of_many_short_lines_is_held_too() {
             // The button always has something to show.
             assert!(tab(&rt) > before + 10.0, "{ask}");
         }
+    }
+}
+
+#[test]
+fn what_was_asked_is_forgotten_with_its_pull_request() {
+    let fake = Fake::new("forget-asked");
+    let (dir, mut i) = (fake.0.join("github"), fake.inbox());
+    let files: Vec<PathBuf> = i.pulls.iter().map(|p| p.file(&dir).with_extension("asked")).collect();
+    for p in &i.pulls {
+        crate::request::ask(&dir, &fake.gh(), p, &mut 0);
+    }
+    assert!(files.iter().all(|f| f.exists()));
+    i.pulls.remove(0);
+    forget(&dir, &i);
+    assert!(!files[0].exists() && files[1..].iter().all(|f| f.exists()));
+}
+
+/// Reads from the real GitHub the pull requests in the list of `TWOUP_LIVE`, and keeps them there.
+/// The scenes `github-1` and on can then be drawn with `TWOUP_DIR` set to it.
+#[test]
+#[ignore = "uses the network and the account of gh"]
+fn live() {
+    let dir = PathBuf::from(std::env::var("TWOUP_LIVE").unwrap()).join("github");
+    let list: Inbox = read(&dir.join("inbox.json")).unwrap();
+    for p in &list.pulls {
+        let mut kept = Kept::default();
+        let start = Instant::now();
+        let (_, _, trouble) = kept.refresh(&find().unwrap(), p);
+        println!("#{} in {:?}: trouble {trouble:?}", p.number, start.elapsed());
+        keep(&dir, p.file(&dir).file_name().unwrap().to_str().unwrap(), &kept).unwrap();
+        let start = Instant::now();
+        let told = crate::request::ask(&dir, &find().unwrap(), p, &mut 0);
+        println!("    {:?} linked issues in {:?}, trouble {:?}", told.request.map(|r| r.issues.len()), start.elapsed(), told.trouble);
     }
 }

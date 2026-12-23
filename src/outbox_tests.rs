@@ -271,7 +271,7 @@ fn every_no_from_github_has_its_reason_and_can_be_tried_again() {
                 send_all(&mut rt);
                 assert!(why(&rt, at).contains(said), "{how}: {}", why(&rt, at));
                 assert_eq!((sent(&f).len(), rt.state.group(at)), (1, Some(Group::Decide)), "{how}");
-                assert_eq!(reply(&f, "SebastianV75/twoup", "4"), "SebastianV75/twoup #4 is not in the inbox");
+                assert_eq!(reply(&f, "SebastianV75/twoup", "4"), "SebastianV75/twoup #4 is not in the inbox; send it first with twoup add");
                 // Once that is solved, deciding again works.
                 f.set("write", "");
                 rt.update(move |s, _| s.open(at));
@@ -991,4 +991,18 @@ fn a_refused_second_try_says_nothing_about_the_first() {
     press(&mut rt, "a");
     send_all(&mut rt);
     assert!(why(&rt, at).starts_with("Not confirmed") && why(&rt, at).contains("may have arrived"), "{}", why(&rt, at));
+}
+
+#[test]
+fn the_countdown_waits_while_the_shortcuts_cover_it() {
+    let f = Fake::new("under-keys");
+    let mut rt = open(&f, 4);
+    press(&mut rt, "m");
+    assert_eq!(rt.state.outbox.orders.len(), 1);
+    press(&mut rt, "?");
+    wait(&mut rt);
+    assert_eq!((rt.state.outbox.orders[0].stage.clone(), sent(&f).len()), (Stage::Waiting, 0), "undo can't be reached, so its time must not run");
+    press(&mut rt, "?");
+    send_all(&mut rt);
+    assert_eq!(sent(&f).len(), 1);
 }

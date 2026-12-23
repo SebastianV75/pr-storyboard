@@ -3,7 +3,7 @@
 
 use crate::App;
 use crate::capture;
-use crate::data::{Capture, Mark, Perf, Spot};
+use crate::data::{Capture, Evidence, Mark, Perf, Spot};
 use crate::theme::*;
 use crate::ui::*;
 use rune::tok::motion;
@@ -241,11 +241,74 @@ pub fn interface(s: &App, t: &Theme, c: Capture, w: f32) -> El {
     let figure = || col().key("interface").role("figure").label(if capture::has_before(c) { "Captures before and after" } else { "Capture" });
     let caption = match c {
         Capture::Shots(_) if s.broken(0) => "The capture from before can't be opened: it is missing or damaged.",
+        Capture::Shots(p) if p.published && !s.broken(0) => return figure().w(w).child(compare(s, t, c, w)),
         Capture::Shots(p) if p.before.is_none() => "This page did not exist before.",
         Capture::Shots(p) if p.marks.is_empty() => "Before and after look the same. The captures may not show the change.",
         _ => return figure().description(marked(c)).w(w).child(compare(s, t, c, w)),
     };
     figure().description(marked(c)).w(w).items_center().gap(10.0).child(compare(s, t, c, w)).child(text(caption).font(BODY).color(t.text_2))
+}
+
+/// A row's picture in the list.
+pub const THUMB: [f32; 2] = [56.0, 38.0];
+/// How wide a whole capture is drawn for a row's picture, which shows a part of it: what changed
+/// first, with as much around it. All of the page would be too small to know.
+pub fn thumb_width(c: Capture) -> f32 {
+    let part = capture::marks(c).first().map_or(0.6, |m| m.rect[2] * 2.0 / capture::size(c).0);
+    THUMB[0] / part.clamp(0.35, 0.8)
+}
+
+/// One published capture with no before is drawn whole, without a seam down the middle.
+fn alone(c: Capture) -> bool {
+    matches!(c, Capture::Shots(c) if c.published && c.before.is_none())
+}
+
+/// Which corner of the drawn capture a row's picture starts from. The first thing pointed at goes
+/// where before meets after, even when it sits against the edge of the page: half of it is before
+/// and half is after. With no before it goes in the middle of the only side there is.
+pub fn thumb_from(c: Capture) -> [f32; 2] {
+    let [w, h] = THUMB;
+    let (cw, ch) = capture::size(c);
+    let k = thumb_width(c) / cw;
+    let [mx, my] = capture::marks(c).first().map_or([cw / 2.0, 0.0], |m| [m.rect[0] + m.rect[2] / 2.0, m.rect[1] + m.rect[3] / 2.0]);
+    let x = if capture::has_before(c) {
+        mx * k - w / 2.0
+    } else if alone(c) {
+        (mx * k - w / 2.0).clamp(0.0, (cw * k - w).max(0.0))
+    } else {
+        (mx * k - w * 0.75).clamp(-w / 2.0, (cw * k - w).max(-w / 2.0))
+    };
+    [x, (my * k - h / 2.0).clamp(0.0, (ch * k - h).max(0.0))]
+}
+
+/// The part of a pull request's captures that changed, before on the left and after on the right.
+/// Nothing without captures: a drawing of anything else would only look like one.
+pub fn thumb(s: &App, t: &Theme, i: usize) -> Option<El> {
+    let [w, h] = THUMB;
+    let p = s.prs[i];
+    let mid = (w / 2.0).round();
+    let c = p.evidence.iter().find_map(|e| match e {
+        Evidence::Interface(c) => Some(*c),
+        Evidence::Artifacts(g) => g.cover(),
+        _ => None,
+    })?;
+    let alone = alone(c);
+    let k = thumb_width(c) / capture::size(c).0;
+    let [x, y] = thumb_from(c);
+    let shots = s.thumbs(c);
+    let drawn = |after: bool| match c {
+        // One that is on its way, or can't be opened, leaves its side empty.
+        Capture::Shots(p) => {
+            let [iw, ih] = if after { p.after.1 } else { p.before.as_ref().map_or([0; 2], |b| b.1) };
+            shots[after as usize].as_ref().map(|i| el().size(iw as f32 * k, ih as f32 * k).pixels(i.pixels()))
+        }
+        _ => Some(capture::draw(&shots, &[None, None], c, after, k)),
+    };
+    let side = |after: bool, from: f32, wide: f32| el().absolute(from, 0.0).size(wide, h).clip_soft(0.0).children(drawn(after).map(|d| d.absolute(-x - from, -y)));
+    let both = capture::has_before(c);
+    let frame = el().key(format!("thumb-{}", p.key())).size(w, h).clip_rounded(5.0).fill(t.raised).a11y_hidden();
+    let frame = if alone { frame.child(side(true, 0.0, w)) } else { frame.child(side(true, mid, w - mid)).children(both.then(|| side(false, 0.0, mid))) };
+    Some(frame.children((!alone).then(|| el().absolute(mid - 0.5, 0.0).size(1.0, h).fill(t.seam))).child(el().absolute(0.0, 0.0).size(w, h).radius(5.0).border(1.0, t.line_strong)))
 }
 
 const GAP: f32 = 14.0;
@@ -263,10 +326,10 @@ pub struct Fit {
 }
 
 impl Fit {
-    pub fn new(c: Capture, [room, tall]: [f32; 2], zoom: f32, sides: bool) -> Fit {
+    pub fn new(c: Capture, [room, tall, whole]: [f32; 3], zoom: f32, sides: bool) -> Fit {
         let (cw, ch) = capture::size(c);
         let slot = if sides { (room - GAP) / 2.0 } else { room };
-        let k = (slot / cw).min(most_scale(c)) * zoom;
+        let k = (slot / cw).min(most_scale(c, whole)) * zoom;
         let (w, h) = (cw * k, ch * k);
         Fit { w, h, vw: w.min(slot), vh: if zoom > 1.0 { h.min(tall) } else { h } }
     }
@@ -293,13 +356,13 @@ impl Fit {
 }
 
 /// Fitted images are never blown up past their own pixels.
-fn most_scale(c: Capture) -> f32 {
-    if matches!(c, Capture::Shots(_)) { (capture::tallest(c) / capture::size(c).1).min(1.0) } else { f32::MAX }
+fn most_scale(c: Capture, whole: f32) -> f32 {
+    if matches!(c, Capture::Shots(_)) { (capture::tallest(c, whole) / capture::size(c).1).min(1.0) } else { f32::MAX }
 }
 
 /// How far to zoom in is still worth it: four points for each pixel.
-pub fn most_zoom(c: Capture, room: f32) -> f32 {
-    4.0 / (room / capture::size(c).0).min(most_scale(c))
+pub fn most_zoom(c: Capture, [room, _, whole]: [f32; 3]) -> f32 {
+    4.0 / (room / capture::size(c).0).min(most_scale(c, whole))
 }
 
 fn compare(s: &App, t: &Theme, c: Capture, room: f32) -> El {
@@ -349,7 +412,7 @@ fn compare(s: &App, t: &Theme, c: Capture, room: f32) -> El {
     if both {
         e = e.child(old);
     }
-    if !zoomed && ph > 640.0 {
+    if !zoomed && ph > s.room.get()[2] {
         // Where the window goes back to after looking closer.
         e = e.child(el().key("here").absolute(0.0, fit.h * s.at[1]).size(1.0, 1.0));
     }
@@ -403,7 +466,7 @@ fn compare(s: &App, t: &Theme, c: Capture, room: f32) -> El {
     let grip = pressable(el())
         .key("grip")
         // On a long page, still where the window starts.
-        .absolute(from + x - 15.0, vh.min(640.0) / 2.0 - 15.0)
+        .absolute(from + x - 15.0, vh.min(s.room.get()[2]) / 2.0 - 15.0)
         .size(30.0, 30.0)
         .radius(15.0)
         .center()
@@ -454,7 +517,7 @@ fn compare(s: &App, t: &Theme, c: Capture, room: f32) -> El {
         .child(rider(el().key("seam").absolute(from + x - 1.0, 0.0).size(2.0, vh).fill(t.seam.alpha(if closed { 0.0 } else { 1.0 }))))
         .child(rider(grip));
     // The names ride along with the divider, so each stays on its own side of it.
-    let low = vh.min(640.0) - 34.0;
+    let low = vh.min(s.room.get()[2]) - 34.0;
     if x > 90.0 {
         e = e.child(rider(row().key("tag-b").absolute(from, low).w(x - 10.0).justify_end().child(tag("Before"))));
     }
