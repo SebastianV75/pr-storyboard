@@ -16,15 +16,15 @@ pub fn size(c: Capture) -> (f32, f32) {
     (w.max(1) as f32, h.max(1) as f32)
 }
 
-/// The tallest a capture is drawn. Most are held to a height that shows the whole page at once. A
-/// long page would end up too thin to read, so it keeps a readable width and the window scrolls.
-pub fn tallest(c: Capture) -> f32 {
-    const WHOLE: f32 = 640.0;
+/// The tallest a capture is drawn. Most are held to `whole`, the height that shows all of it at once
+/// in this window. A long page would end up too thin to read, so it keeps a readable width and the
+/// window scrolls.
+pub fn tallest(c: Capture, whole: f32) -> f32 {
     const READABLE: f32 = 480.0;
     /// Twice this is as large as every graphics card takes.
     const MOST: f32 = 4000.0;
     let (w, h) = size(c);
-    (READABLE.min(w) / w * h).clamp(WHOLE, MOST)
+    (READABLE.min(w) / w * h).clamp(whole, MOST)
 }
 
 /// Whether there is a "before" to compare with.
