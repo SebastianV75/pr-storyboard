@@ -156,8 +156,18 @@ Install [GitHub CLI](https://cli.github.com) and sign in once with `gh auth logi
 - **Postpone.** `h` puts a PR off for a day, or until it has new commits. Press it again on that PR, under Waiting, to bring it back.
 - **Evidence.** What an agent sends with `twoup add` joins the PR with the same repository and number. `--repo` takes `owner/name`, or just `name` if only one listed repository is called that: when two are, it joins neither.
 - **Offline.** What was read last is kept in the `github` folder of the inbox, readable only by you, so the window opens with it. It includes code from private repositories. Delete the folder to remove it.
-- **Limits.** It looks at most once a minute while you use the window, less and less often when nothing changes, and not at all while the window is hidden. A PR is only read again when something in it changed. It stops when a tenth of your hourly GitHub allowance is left.
+- **Limits.** It looks at most once a minute while you use the window, less and less often when nothing changes, and at most every five minutes while the window is hidden or another one is in use. With [notifications](#notifications) off, it doesn't look at all while the window is hidden. A PR is only read again when something in it changed. It stops when a tenth of your hourly GitHub allowance is left.
 - **Turning it off.** Set `TWOUP_GH=off` to use only the local inbox. `TWOUP_GH` also takes the path of `gh` if it is somewhere unusual.
+
+## Notifications
+
+While you are not using the window, Twoup tells you when a pull request needs you: an agent sent its evidence, its checks ended, or somebody asked for your review. The app has to be open.
+
+- **Once for each revision.** And again if it had to wait and needs you once more, as when its checks run again or a postponement ends. Those that come together are a single notification. What you already had on screen is never announced, and coming back to the window takes the notification away.
+- **What it says.** The repository, the number and the title. Code, comments and requests stay in the window.
+- **Press it** to open that pull request.
+- **Turning them off.** The bell above the list. Your choice is remembered, and turning them off in one window silences the others.
+- **Where.** On Linux it uses the notifications of your desktop. A desktop that doesn't tell apps when they are hidden, such as Sway, may show the second one late and never announces the pull request that is open in the window. On macOS it needs `Twoup.app` (not `cargo run`), and the system asks you the first time.
 
 ## Shortcuts
 

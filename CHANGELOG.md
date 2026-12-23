@@ -5,6 +5,7 @@ What changed in each version of Twoup. The section of a version is also its rele
 ## Unreleased
 
 - `twoup setup` connects a project in one step: it shows the instructions for your agent, asks, and writes them in `AGENTS.md` or `CLAUDE.md`. Running it again updates only that part, and `--undo` takes it out.
+- Twoup notifies you when a pull request needs you while you are not using the window: once for each revision, with only its repository, number and title. The bell above the list turns it off.
 
 ## 0.1.0
 
