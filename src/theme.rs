@@ -80,7 +80,7 @@ pub fn theme(dark: bool) -> Theme {
             // Darker than on black, so they can be read.
             red: c(0xb92c25),
             red_soft: c(0xb92c25).alpha(0.09),
-            green: c(0x1b7646),
+            green: c(0x186f40),
             seam: c(0xffb020),
             button: c(0x171817),
             button_hover: c(0x33342f),

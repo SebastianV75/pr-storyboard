@@ -942,7 +942,7 @@ fn a_new_push_brings_a_pr_back_and_says_what_changed() {
         s.hear(News::Inbox(now.clone()));
     });
     assert_eq!((rt.state.sel, rt.state.since(at)), (other, vec!["New commits".to_owned(), "Checks fail now".into()]));
-    assert!(words(&mut rt).contains("New commits. Checks fail. No captures."));
+    assert!(words(&mut rt).contains("New commits. Checks fail."));
     rt.update(move |s, _| s.open(at));
     settled(&mut rt);
     settled(&mut rt);

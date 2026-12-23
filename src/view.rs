@@ -749,7 +749,7 @@ fn list_row(s: &App, t: &Theme, i: usize, said: &str, line: bool, small: bool) -
                     .child(text(p.title).font(MEDIUM).color(if waits && !on { t.text_2 } else { t.text }).truncate().w_full())
                     .child(row().w_full().gap(6.0).items_center().child(tone(t, s.tone(i), 14.0)).child(text(said.to_owned()).font(SMALL).color(t.text_2).truncate().min_w(0.0).grow(1.0))),
             )
-            .children(if waits { None } else { evidence::thumb(s, t, i) }),
+            .children(if waits || small { None } else { evidence::thumb(s, t, i) }),
         );
     if on {
         e = e.fill(t.active);
