@@ -149,8 +149,8 @@ pub fn asked(root: &Path, repo: &str, pr: u32) -> Option<Decision> {
 /// name if nothing in the inbox is called that. An error if it could be more than one.
 pub fn whole(root: &Path, repo: &str, pr: u32) -> Result<String, String> {
     // By its name, not its folder: a disk that ignores capitals opens it under any spelling.
-    if Story::load(root, repo, pr).is_some_and(|s| s.repo == repo) {
-        return Ok(repo.to_owned());
+    if let Some(s) = Story::load(root, repo, pr).filter(|s| s.repo.eq_ignore_ascii_case(repo)) {
+        return Ok(s.repo);
     }
     let is = |r: &str| r.eq_ignore_ascii_case(repo) || !repo.contains('/') && r.rsplit('/').next().is_some_and(|r| r.eq_ignore_ascii_case(repo));
     let mut all: Vec<String> = names(root, pr).into_iter().filter(|r| is(r)).collect();
@@ -160,6 +160,20 @@ pub fn whole(root: &Path, repo: &str, pr: u32) -> Result<String, String> {
         1 => Ok(all.remove(0)),
         _ => Err(format!("{repo} #{pr} could be {}; say which with --repo", all.join(" or "))),
     }
+}
+
+/// Names the folder of a story as the story says, when they differ in capitals. A disk that ignores
+/// them opens it anyway, but once copied to one that doesn't, the story would not be found.
+pub fn settle(root: &Path, repo: &str, pr: u32) -> io::Result<()> {
+    let to = folder(root, repo, pr);
+    if to.exists() {
+        return Ok(());
+    }
+    let same = |d: &Path| d.file_name().zip(to.file_name()).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b));
+    let mut dirs = fs::read_dir(root).into_iter().flatten().flatten().map(|e| e.path());
+    let Some(from) = dirs.find(|d| same(d) && read::<Story>(&d.join("story.json")).is_some_and(|s| s.repo == repo)) else { return Ok(()) };
+    // Another command may have done it first.
+    fs::rename(from, &to).or_else(|e| if to.exists() { Ok(()) } else { Err(e) })
 }
 
 /// The repositories with a pull request `pr` in the inbox, in order.
