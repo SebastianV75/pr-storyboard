@@ -128,6 +128,9 @@ pub fn run(args: &[String]) -> Option<i32> {
     Some(done.and_then(|(code, said)| say(&mut io::stdout().lock(), &said).map(|_| code)).unwrap_or_else(failed))
 }
 
+/// Where `--keys` can draw.
+const CORNERS: [&str; 6] = ["bottom-left", "bottom", "bottom-right", "top-left", "top", "top-right"];
+
 /// Refuses what the window would ignore. Its options are Rune's, and a release build has none.
 fn window_takes(args: &[String]) -> Result<(), String> {
     use rune::tooling::{FlagValue, flags};
@@ -136,6 +139,14 @@ fn window_takes(args: &[String]) -> Result<(), String> {
         match flags().iter().find(|f| f.name == arg || f.short == Some(arg)).map(|f| f.value) {
             Some(FlagValue::Required(_)) => {
                 rest.next();
+            }
+            // Rune takes only a corner here, and opens the window over anything else.
+            Some(FlagValue::Optional(_)) if arg == "--keys" => {
+                if let Some(v) = rest.next_if(|v| !v.starts_with("--"))
+                    && !CORNERS.contains(&v.as_str())
+                {
+                    return Err(format!("--keys takes {}, not {v}", CORNERS.join(", ")));
+                }
             }
             Some(FlagValue::Optional(_)) => {
                 rest.next_if(|v| !v.starts_with("--"));
@@ -621,11 +632,11 @@ mod tests {
     #[test]
     fn a_mistyped_option_never_opens_the_window() {
         let run = |line: &str| run(&line.split(' ').map(String::from).collect::<Vec<_>>());
-        for line in ["--hlep", "-x", "--hlep add", "--theme dark --bogus", "--size=960x600"] {
+        for line in ["--hlep", "-x", "--hlep add", "--theme dark --bogus", "--size=960x600", "--keys typo", "--keys -x"] {
             assert_eq!(run(line), Some(1), "{line}");
         }
         // The window's options keep their values, even one that looks like a mistake.
-        for line in ["--scene story-1 --snap -out.png --size 960x600 --theme light", "--list-stories --json", "--list-stories -stories.json"] {
+        for line in ["--scene story-1 --snap -out.png --size 960x600 --theme light", "--list-stories --json", "--list-stories -stories.json", "--keys top-left --snap a.png", "--keys --snap a.png"] {
             assert_eq!(run(line), None, "{line}");
         }
     }
