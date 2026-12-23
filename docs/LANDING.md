@@ -29,12 +29,12 @@ A visitor should be able to say after five seconds: "it is a desktop app that sh
 | 4 | Queue | 38% | "A list of pull requests." Titles only | "What needs you, and why." The same PRs, sorted, each with its reason |
 | 5 | Numbers | 73% | "Numbers get a before too." 840 ms | "And an after." 310 ms |
 | 6 | Expect | none | "What to expect before you install it" | One list of facts |
-| 7 | Install | none | "Build it from source" | The commands |
+| 7 | Install | none | "Install" | The downloads and the commands |
 
 ### 1. Hero
 
 - Under the left heading: "In this sample the diff looks fine and the checks pass. Drag the line to see the page."
-- Under the right heading: "A desktop app for reviewing the pull requests your coding agents open." Then the main button, "View on GitHub", and "Linux and macOS. No downloads yet."
+- Under the right heading: "A desktop app for reviewing the pull requests your coding agents open." Then the main button, "Download v0.1.0", next to "View on GitHub", and "Linux and macOS."
 - The diff is `export.ts` and `Toolbar.tsx` from the sample. It is always on a dark panel, in both themes. The capture is always light.
 - What the visitor finds: 4 invoices on the screen, 1,284 rows in the file, and a PDF button nobody asked for.
 - The stage starts inside the first screen at 1440 × 900 and at 390 × 844.

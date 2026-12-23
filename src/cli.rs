@@ -41,6 +41,7 @@ add
 It needs --after, a --metric, or both. Twoup keeps its own copy of the captures. Sending again makes a
 new revision, which asks the person again: what you leave out of --title, --ask, --agent and --before
 stays as it was (--before \"\" removes it). Sending the same twice before an answer changes nothing.
+While a request for changes is unread, add sends nothing and prints it: read it with reply first.
 ";
 
 const REPLY: &str = "\
@@ -378,6 +379,16 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
         named,
         metrics,
     };
+    // A new revision would drop a request the agent doesn't have yet. Looked at last: the person may have
+    // answered while the captures were taken.
+    if let Some(d) = pending(root, repo, pr, old.as_ref()) {
+        for s in story.before.iter().chain(&story.after) {
+            let _ = fs::remove_file(dir.join(&s.file));
+        }
+        let repo = d.repo.as_deref().unwrap_or(repo);
+        let requests = d.requests.iter().map(|r| format!("\n  {}", r.replace('\n', "\n  "))).collect::<String>();
+        return Err(format!("{repo} #{pr} has a request you haven't read, so nothing was sent:{requests}\nRead it with: twoup reply --repo {repo} --pr {pr}\nThen make the changes and run add again"));
+    }
     // Sent again because the first time seemed to fail, perhaps. The person is not asked twice.
     let again = old.filter(|o| o.decision(root).is_none() && repeats(&dir, o, &story));
     let revision = again.as_ref().map_or(revision, |o| o.revision);
@@ -420,6 +431,16 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
         said += &format!("\n{n}");
     }
     Ok(format!("{said}\nRead the answer with: twoup reply --repo {repo} --pr {pr} --wait 600"))
+}
+
+/// The request for changes that `reply` would give now and the agent doesn't have.
+fn pending(root: &Path, repo: &str, pr: u32, old: Option<&Story>) -> Option<Decision> {
+    let d = match old {
+        Some(s) => s.decision(root),
+        // Asked before anyone sent evidence. A push answers it, which `answer` knows.
+        None => inbox::asked(root, repo, pr).and_then(|_| answer(root, repo, pr).ok().flatten()),
+    };
+    d.filter(|d| d.verdict == Verdict::Changes && !d.merged && !wake::has(&inbox::folder(root, d.repo.as_deref().unwrap_or(repo), pr), d))
 }
 
 /// Whether `new` says and shows the same as `old`.
