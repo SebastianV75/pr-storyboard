@@ -153,7 +153,7 @@ When you request changes, Twoup sends your words to the T3 Code thread that crea
 
 ## Your GitHub pull requests
 
-Install [GitHub CLI](https://cli.github.com) and sign in once with `gh auth login`. Twoup then lists your open PRs and the ones waiting for your review. `gh` keeps the login: Twoup never sees a token. The only things it writes to GitHub are the decisions you take in the window. The samples go away once your PRs are there.
+Install [GitHub CLI](https://cli.github.com) and sign in once with `gh auth login`. Twoup then lists your open PRs and the ones waiting for your review. `gh` keeps the login: Twoup never sees a token. The only things it writes to GitHub are the decisions you take in the window. The samples go away once your PRs are there. If you have none yet, *See examples* brings them back.
 
 - **To decide.** PRs you can act on now. Each one opens with a sentence of facts, such as "Checks fail: lint. Has conflicts. No captures.", and one main button. One without captures or measurements opens on its code, or on its checks if they fail. Security warnings are always in sight.
 - **Waiting.** Drafts, PRs whose checks are running, the ones your agent is working on and the ones you postponed. It is folded; `w` opens it.
@@ -165,6 +165,7 @@ Install [GitHub CLI](https://cli.github.com) and sign in once with `gh auth logi
 - **What changed.** A PR you already looked at says what is new since then. One you are reading stays open while others come and go; it only leaves if it is closed on GitHub.
 - **Postpone.** `h` puts a PR off for a day, or until it has new commits. Press it again on that PR, under Waiting, to bring it back.
 - **Evidence.** What an agent sends with `twoup add` joins the PR with the same repository and number. `--repo` takes `owner/name`, or just `name` if only one listed repository is called that: when two are, it joins neither.
+- **When something is in the way.** Without `gh`, without a session or without network, the list says so and offers what helps: get it, copy the command to sign in, or try again. A check that fails is named in the first line of the PR, and *See why* opens its log.
 - **Offline.** What was read last is kept in the `github` folder of the inbox, readable only by you, so the window opens with it. It includes code from private repositories. Delete the folder to remove it.
 - **Limits.** It looks at most once a minute while you use the window, less and less often when nothing changes, and at most every five minutes while the window is hidden or another one is in use. With [notifications](#notifications) off, it doesn't look at all while the window is hidden. A PR is only read again when something in it changed. It stops when a tenth of your hourly GitHub allowance is left.
 - **Turning it off.** Set `TWOUP_GH=off` to use only the local inbox. `TWOUP_GH` also takes the path of `gh` if it is somewhere unusual.

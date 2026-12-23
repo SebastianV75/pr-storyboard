@@ -40,7 +40,7 @@ request that takes several lines goes on with two spaces in front. It also print
 about a pull request on GitHub that nobody sent evidence for.
 Exit codes: 0 answered, 2 still waiting, 1 error.";
 
-const GUIDE: &str = "\
+pub const GUIDE: &str = "\
 ## Show visual changes in Twoup
 
 When you open or update a pull request that changes what people see, or that changes performance:

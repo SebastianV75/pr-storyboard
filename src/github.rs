@@ -88,6 +88,9 @@ query($owner: String!, $name: String!, $number: Int!, $me: String!) {
 }"
 );
 
+/// Where every address the window opens for a pull request starts.
+pub const SITE: &str = "https://github.com/";
+
 /// Why GitHub could not be read.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Trouble {
@@ -268,6 +271,8 @@ pub struct Check {
     pub name: String,
     /// Nothing while it runs.
     pub passed: Option<bool>,
+    /// The page that says how it went, if it is on GitHub.
+    pub url: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -743,6 +748,9 @@ struct RawRuns {
 struct RawRun {
     name: String,
     conclusion: Option<String>,
+    /// Missing in what an older version kept.
+    #[serde(default)]
+    html_url: Option<String>,
 }
 
 /// Results reported the older way, by services outside GitHub Actions.
@@ -887,9 +895,9 @@ impl Kept {
             .body
             .check_runs
             .iter()
-            .map(|r| Check { name: r.name.clone(), passed: r.conclusion.as_deref().map(|c| matches!(c, "success" | "neutral" | "skipped")) })
+            .map(|r| Check { name: r.name.clone(), url: r.html_url.clone().filter(|u| u.starts_with(SITE)), passed: r.conclusion.as_deref().map(|c| matches!(c, "success" | "neutral" | "skipped")) })
             .collect();
-        checks.extend(self.statuses.body.statuses.iter().map(|s| Check { name: s.context.clone(), passed: (s.state != "pending").then_some(s.state == "success") }));
+        checks.extend(self.statuses.body.statuses.iter().map(|s| Check { name: s.context.clone(), url: None, passed: (s.state != "pending").then_some(s.state == "success") }));
         let mut notes: Vec<Note> = [&self.reviews, &self.lines, &self.comments].iter().flat_map(|p| &p.body).filter_map(note).collect();
         notes.sort_by_key(|n| std::cmp::Reverse(n.at));
         Detail { head: self.head.clone(), checked: self.checked.clone(), files: self.files.body.iter().map(file).collect(), checks, notes }
@@ -1016,6 +1024,8 @@ pub enum Look {
     Aside,
     #[default]
     Here,
+    /// Whoever is looking asked to read it now.
+    Again,
 }
 
 /// The window's side of [`watch`].
@@ -1087,6 +1097,11 @@ struct Pace {
 
 impl Pace {
     fn hear(&mut self, look: Look) {
+        if look == Look::Again {
+            // GitHub's own limit still counts.
+            (self.look, self.quiet, self.tried) = (Look::Here, 0, 0);
+            return;
+        }
         if look == Look::Here {
             self.quiet = 0;
             if self.look != look && self.failed {
@@ -1104,7 +1119,7 @@ impl Pace {
         let gap = match self.look {
             Look::Away => return None,
             Look::Aside => calm.max(ASIDE),
-            Look::Here => calm,
+            Look::Here | Look::Again => calm,
         };
         // Never longer than the gap, in case the clock was set back.
         let next = (self.tried + gap).saturating_sub(now).min(gap);
