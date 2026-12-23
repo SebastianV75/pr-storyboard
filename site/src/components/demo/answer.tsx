@@ -152,7 +152,7 @@ export function Answer() {
         name="what the agent reads, and the file of the second revision"
         labels={["Revision 1", landed ? "Revision 2" : "Waiting for revision 2"]}
         // Next to the line of a narrow screen there is no room for the first label.
-        className="h-128 wide:h-120 [&_[data-line-move]>span:first-child]:hidden wide:[&_[data-line-move]>span:first-child]:flex"
+        className="grid min-h-128 grid-cols-1 wide:min-h-120 [&>div:nth-child(-n+2)]:static [&>div:nth-child(-n+2)]:[grid-area:1/1] [&_[data-line-move]>span:first-child]:hidden wide:[&_[data-line-move]>span:first-child]:flex"
         before={
           <div className="flex h-full flex-col wide:w-(--rest)">
             <div className="min-h-0 flex-1 pt-14 pr-half-gutter pl-page">
@@ -167,7 +167,7 @@ export function Answer() {
               ref={terminal}
               role="group"
               aria-label={`What ${pr.agent} reads`}
-              className="min-h-0 flex-1 overflow-hidden pt-14 pr-page pl-[calc(var(--rest-narrow)+--spacing(8))] type-code break-words wide:pl-[calc(var(--rest)+var(--spacing-half-gutter))]"
+              className="flex-1 pt-14 pr-page pl-[calc(var(--rest-narrow)+--spacing(8))] type-code break-words wide:pl-[calc(var(--rest)+var(--spacing-half-gutter))]"
             >
               <p className="text-soft">
                 <TypedLine key={jumps} text="twoup reply … --wait 600" time={REPLY} play={reply !== "waiting"} />

@@ -384,6 +384,23 @@ describe("answer, queue and numbers", { concurrency: 4 }, () => {
         assert.ok(over <= 0.5, `${over} px are cut`);
       }));
 
+  for (const width of [901, 390, 320])
+    test(`${width}: with large text, nothing of the terminal or its file is cut`, () =>
+      still({ viewport: { width, height: 800 }, reducedMotion: "reduce" }, async (page) => {
+        await page.addStyleTag({ content: "html { font-size: 24px }" });
+        await frames(page);
+        const over = await page.locator("#answer [role=group]").evaluate((terminal) => {
+          const stage = terminal.closest("[data-stage]").getBoundingClientRect();
+          const file = terminal.nextElementSibling;
+          return [
+            terminal.scrollHeight - terminal.clientHeight,
+            file.scrollHeight - file.clientHeight,
+            file.getBoundingClientRect().bottom - stage.bottom,
+          ];
+        });
+        assert.ok(over.every((px) => px <= 0.5), `${over} px are cut`);
+      }));
+
   test("rows that wait don't overlap after the window changes size", () =>
     moving({}, async (page) => {
       await page.setViewportSize({ width: 360, height: 900 });
