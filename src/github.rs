@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::ffi::OsString;
-use std::io::{ErrorKind, Read, Write};
+use std::fs::File;
+use std::io::{self, ErrorKind, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -99,7 +100,7 @@ query($owner: String!, $name: String!, $number: Int!, $me: String!) {
 pub const SITE: &str = "https://github.com/";
 
 /// Why GitHub could not be read.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Trouble {
     Missing,
     SignedOut,
@@ -313,7 +314,7 @@ pub enum News {
 }
 
 /// Whether a pull request still takes an answer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum State {
     Open,
     Closed,
@@ -337,7 +338,7 @@ pub struct Now {
 }
 
 /// Who warned about security, when, and in which words.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Warning {
     pub who: String,
     pub at: u64,
@@ -391,12 +392,35 @@ impl Gh {
     }
 
     fn api(&self, args: &[&str]) -> Result<Answer, Trouble> {
-        self.call(args, None)
+        self.call(args, None, None)
     }
 
     /// Runs `gh api`, the only thing it is ever used for. What is written goes in through a pipe, where
     /// other programs can't read it.
-    fn call(&self, args: &[&str], body: Option<&Value>) -> Result<Answer, Trouble> {
+    ///
+    /// `gh` keeps the locked file `hold` open too, by printing its errors there. If Twoup ends halfway,
+    /// the lock lasts as long as what may still arrive.
+    fn call(&self, args: &[&str], body: Option<&Value>, hold: Option<&File>) -> Result<Answer, Trouble> {
+        let odd = |e: io::Error| Trouble::Other(format!("gh did not start: {e}"));
+        let empty = |mut f: &File| f.set_len(0).and_then(|()| f.rewind());
+        let errors = match hold {
+            Some(f) => empty(f).and_then(|()| f.try_clone()).map_err(odd)?.into(),
+            None => Stdio::piped(),
+        };
+        // What fits is in the pipe before `gh` starts: if Twoup ended in between, it would send an empty one.
+        let mut late = None;
+        let input = match body.map(Value::to_string) {
+            Some(body) => {
+                let (from, mut to) = io::pipe().map_err(odd)?;
+                if body.len() <= 4096 {
+                    to.write_all(body.as_bytes()).map_err(odd)?;
+                } else {
+                    late = Some((to, body));
+                }
+                from.into()
+            }
+            None => Stdio::null(),
+        };
         let mut child = Command::new(&self.bin)
             .args(["api", "--include", "--hostname", "github.com"])
             .args(args)
@@ -404,11 +428,11 @@ impl Gh {
             .env("GH_NO_UPDATE_NOTIFIER", "1")
             .env("NO_COLOR", "1")
             .env_remove("GH_DEBUG")
-            .stdin(if body.is_some() { Stdio::piped() } else { Stdio::null() })
+            .stdin(input)
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stderr(errors)
             .spawn()
-            .map_err(|e| if e.kind() == ErrorKind::NotFound { Trouble::Missing } else { Trouble::Other(format!("gh did not start: {e}")) })?;
+            .map_err(|e| if e.kind() == ErrorKind::NotFound { Trouble::Missing } else { odd(e) })?;
         let start = Instant::now();
         // Read while it runs: a long answer fills the pipe and it would wait forever.
         let drain = |from: Option<Box<dyn Read + Send>>| {
@@ -420,10 +444,9 @@ impl Gh {
         };
         let out = drain(child.stdout.take().map(|o| Box::new(o) as _));
         let err = drain(child.stderr.take().map(|o| Box::new(o) as _));
-        if let (Some(mut to), Some(body)) = (child.stdin.take(), body) {
+        if let Some((mut to, body)) = late {
             // On its own, or a gh that stopped reading would outlast the limit. If it ended without
             // reading this, what it printed says why.
-            let body = body.to_string();
             thread::spawn(move || to.write_all(body.as_bytes()));
         }
         let code = loop {
@@ -437,11 +460,18 @@ impl Gh {
                 }
             }
         };
+        let mut said = err.join().unwrap_or_default();
+        if let Some(mut f) = hold {
+            let mut v = Vec::new();
+            let _ = f.rewind().and_then(|()| f.take(1 << 20).read_to_end(&mut v));
+            said = String::from_utf8_lossy(&v).into_owned();
+            let _ = empty(f);
+        }
         let out = out.join().unwrap_or_default();
         if out.len() as u64 > MOST {
             return Err(Trouble::Other(TOO_LARGE.into()));
         }
-        judge(code, &out, &err.join().unwrap_or_default())
+        judge(code, &out, &said)
     }
 
     /// `None` when it is still what `etag` names, which costs nothing of the allowance.
@@ -480,19 +510,19 @@ impl Gh {
         one(&a.body)
     }
 
-    /// Merges it, only if `p` is still at the commit that was seen.
-    pub fn merge(&self, p: &Pull, method: &str) -> Result<(), Trouble> {
+    /// Merges it, only if `p` is still at the commit that was seen. `hold` stays locked until it is over.
+    pub fn merge(&self, p: &Pull, method: &str, hold: &File) -> Result<(), Trouble> {
         let at = format!("{}/pulls/{}/merge", p.api().ok_or_else(odd_name)?, p.number);
-        let a = self.call(&["--method", "PUT", &at, "--input", "-"], Some(&json!({ "sha": p.head_sha, "merge_method": method })))?;
+        let a = self.call(&["--method", "PUT", &at, "--input", "-"], Some(&json!({ "sha": p.head_sha, "merge_method": method })), Some(hold))?;
         let v: Value = serde_json::from_str(&a.body).unwrap_or_default();
         // Anything else is not a yes, and has to be looked at.
         if v["merged"] == true { Ok(()) } else { Err(Trouble::Other("the answer could not be read".into())) }
     }
 
     /// Reviews the commit that was seen. `event` is `APPROVE`, `REQUEST_CHANGES` or `COMMENT`.
-    pub fn review(&self, p: &Pull, event: &str, body: &str) -> Result<(), Trouble> {
+    pub fn review(&self, p: &Pull, event: &str, body: &str, hold: &File) -> Result<(), Trouble> {
         let at = format!("{}/pulls/{}/reviews", p.api().ok_or_else(odd_name)?, p.number);
-        self.call(&["--method", "POST", &at, "--input", "-"], Some(&json!({ "commit_id": p.head_sha, "event": event, "body": body }))).map(|_| ())
+        self.call(&["--method", "POST", &at, "--input", "-"], Some(&json!({ "commit_id": p.head_sha, "event": event, "body": body })), Some(hold)).map(|_| ())
     }
 }
 
@@ -775,8 +805,8 @@ struct RawNote {
 
 /// Everything read about one PR, as it is kept on disk. The list tells when it is out of date, so
 /// GitHub is only asked about a PR that changed.
-#[derive(Default, Serialize, Deserialize)]
-struct Kept {
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Kept {
     repo: String,
     number: u32,
     /// The commit `files` is about, and the one the checks are.
@@ -876,7 +906,7 @@ impl Kept {
         (changed, until, trouble)
     }
 
-    fn detail(&self) -> Detail {
+    pub fn detail(&self) -> Detail {
         let mut checks: Vec<Check> = self
             .runs
             .body
@@ -1003,7 +1033,7 @@ pub fn private(dir: &Path) -> std::io::Result<()> {
 }
 
 /// How much the window is being looked at.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Look {
     /// Nobody can see it, so GitHub is left alone.
     Away,
@@ -1040,7 +1070,9 @@ pub fn watch(root: &Path, gh: impl Fn() -> Option<Gh> + Clone + Send + 'static, 
         let (dir, gh, tell) = (dir.clone(), gh.clone(), tell.clone());
         move || watch_list(&dir, gh, &looks, tell)
     });
-    thread::spawn(move || watch_open(&dir, gh, &wanted, tell));
+    thread::spawn(move || {
+        watch_open(&dir, gh, |wait| wanted.recv_timeout(wait), |p, kept, trouble| tell(News::Pull { pull: Box::new(p.clone()), detail: kept.map(Kept::detail), trouble }));
+    });
     Line { want, look, news }
 }
 
@@ -1112,7 +1144,8 @@ impl Pace {
     }
 }
 
-fn watch_list(dir: &Path, gh: impl Fn() -> Option<Gh>, looks: &Receiver<Look>, tell: impl Fn(News) -> bool) {
+/// Reads the list while somebody looks.
+pub fn watch_list(dir: &Path, gh: impl Fn() -> Option<Gh>, looks: &Receiver<Look>, tell: impl Fn(News) -> bool) {
     let mut last: Option<Inbox> = read(&dir.join("inbox.json"));
     let mut pace = Pace::default();
     let running = |i: &Inbox| i.pulls.iter().any(|p| p.ci == Ci::Running);
@@ -1201,20 +1234,21 @@ fn forget(dir: &Path, i: &Inbox) {
     }
 }
 
-/// Has no clock of its own: the window asks again after each look at the list.
-fn watch_open(dir: &Path, gh: impl Fn() -> Option<Gh>, wanted: &Receiver<Pull>, tell: impl Fn(News) -> bool) {
+/// Reads the PRs asked for. `tell` gets each one with all that is kept of it if that is new, and what
+/// could not be read. Has no clock of its own: the window asks again after each look at the list.
+pub fn watch_open(dir: &Path, gh: impl Fn() -> Option<Gh>, mut wanted: impl FnMut(Duration) -> Result<Pull, RecvTimeoutError>, tell: impl Fn(&Pull, Option<&Kept>, Option<Trouble>) -> bool) {
     let mut open: Option<(Pull, Kept)> = None;
     let mut wait = NEVER;
     let mut paused = 0;
     loop {
-        match wanted.recv_timeout(wait) {
+        match wanted(wait) {
             Ok(p) => {
                 let kept = match open.take() {
                     Some((was, kept)) if was.same(&p) => kept,
                     _ => {
                         let kept = Kept::load(dir, &p);
                         if let Some(k) = &kept
-                            && !tell(News::Pull { pull: Box::new(p.clone()), detail: Some(k.detail()), trouble: None })
+                            && !tell(&p, Some(k), None)
                         {
                             return;
                         }
@@ -1239,7 +1273,7 @@ fn watch_open(dir: &Path, gh: impl Fn() -> Option<Gh>, wanted: &Receiver<Pull>, 
             let _ = keep(dir, p.file(dir).file_name().and_then(|n| n.to_str()).unwrap_or("pull.json"), kept);
         }
         // Without this, a PR nothing was ever read about would say it is loading forever.
-        if !tell(News::Pull { pull: Box::new(p.clone()), detail: changed.then(|| kept.detail()), trouble }) {
+        if !tell(p, changed.then_some(&*kept), trouble) {
             return;
         }
         paused = until.unwrap_or(0);
