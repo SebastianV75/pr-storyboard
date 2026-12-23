@@ -30,7 +30,7 @@ function observe() {
   });
   // A piece arrives when its top is at 80% of the height of the window.
   observer = arrivals("-20%");
-  // By 45% the line of a narrow stage is at its rest, or nearly: see ENTER in lib/line.ts.
+  // By 45% the line of a narrow stage is at its rest, or nearly: docs/LANDING.md, "By section".
   covered = arrivals("-55%");
 }
 

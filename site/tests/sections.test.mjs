@@ -49,8 +49,8 @@ describe("answer, queue and numbers", { concurrency: 4 }, () => {
     await frames(page);
   };
 
-  /** Whether something inside is on its way. */
-  const running = (page, selector) => page.locator(selector).evaluate((e) => e.getAnimations({ subtree: true }).length > 0);
+  /** Whether something inside is on its way, moving and not only fading. */
+  const running = (page, selector) => page.locator(selector).evaluate((e) => e.getAnimations({ subtree: true }).some((a) => a.transitionProperty === "transform"));
 
   /** The places of the rows in the first order, from top to bottom as they are drawn. */
   const order = (page) =>
@@ -408,6 +408,13 @@ describe("answer, queue and numbers", { concurrency: 4 }, () => {
       assert.equal(await page.locator("#queue [data-sort]").getAttribute("data-motion"), "waiting");
       const boxes = await page.locator("#queue [data-was]").evaluateAll((rows) => rows.map((r) => r.getBoundingClientRect().toJSON()).toSorted((a, b) => a.top - b.top));
       for (let i = 1; i < boxes.length; i++) assert.ok(boxes[i].top >= boxes[i - 1].bottom - 0.5, `rows overlap by ${boxes[i - 1].bottom - boxes[i].top} px`);
+    }));
+
+  // The line is drawn down to the end of the last section with a rest, so it would cross one without.
+  test("no section without a rest stands between two that have one", () =>
+    still({}, async (page) => {
+      const rests = await page.locator("main section[id]").evaluateAll((all) => all.map((e) => ("rest" in e.dataset ? "1" : "0")).join(""));
+      assert.match(rests, /^1+0+$/);
     }));
 
   test("each number says which side it is on", () =>

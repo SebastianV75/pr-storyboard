@@ -129,7 +129,7 @@ They live in `site/src/styles/tokens.css`. `--ease-develop`, `--animate-develop`
 
 ### By section
 
-"Arrival" means the piece's top reaches 80% of the window's height. The rests, travel and drag of the line are in [The line](#the-line).
+"Arrival" means the piece's top reaches 80% of the window's height; 45% for a piece inside a stage of a narrow screen, so the stage's line has crossed it. The rests, travel and drag of the line are in [The line](#the-line).
 
 | Section | What moves | Trigger | Time and curve | Interrupted, or scrolling back |
 | --- | --- | --- | --- | --- |
