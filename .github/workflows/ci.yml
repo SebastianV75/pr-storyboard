@@ -22,8 +22,9 @@ defaults:
   run:
     shell: bash
 
-# About the cache: only main saves it, and pull requests just read it. So nothing compiled by a
-# pull request can reach a release, and their copies don't push main's out of the 10 GB limit.
+# About the cache: only runs on main save it, and runs of other branches just read it. So nothing
+# compiled on another branch can reach a release, and their copies don't push main's out of the
+# 10 GB limit.
 # Its key covers every installed toolchain, so the runner's own is removed: otherwise each runner
 # image update would throw the cache away.
 jobs:
