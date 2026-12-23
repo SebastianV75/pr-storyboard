@@ -4,7 +4,7 @@ Guide for coding agents working on Twoup, a desktop inbox for reviewing pull req
 
 ## Commands
 
-- `cargo test --locked`: all the Rust tests. They drive the window without a display and never reach GitHub.
+- `cargo test --locked`: all the Rust tests. They drive the window without a display and, except for a few ignored ones, never reach GitHub.
 - `scripts/verify.sh doctor`: checks that the tools you need are installed.
 - `scripts/verify.sh cli`: builds Twoup and runs `add`, `reply` and `setup` in throwaway folders.
 - `scripts/verify.sh site`: builds the website and runs its tests. Needs Chrome or Chromium.
@@ -21,20 +21,20 @@ Before running the app yourself, set `TWOUP_DIR` to a throwaway folder, `TWOUP_G
 ## Where a test goes
 
 - Window behavior: `src/tests.rs`.
-- One module: the tests it already has, either `src/<module>_tests.rs` or `mod tests` at the end of the file. `src/update.rs` and `src/update_view.rs` share `src/update_tests.rs`.
+- One module: the tests it already has, either `src/<module>_tests.rs` or `mod tests` at the end of the file. Updates (`src/update.rs`, `src/update_view.rs`) are tested in `src/update_tests.rs`, and speed in `src/perf_tests.rs`.
 - The service as a separate process: `tests/service.rs`.
-- Website: `site/tests/*.test.mjs`. They run on the built `dist/`, so build first.
+- Website: `site/tests/*.test.mjs`. Most run on the built `dist/`, so build first.
 
 Fixing a bug includes a test for it. Use the stand-ins for `gh` and `t3` in `src/fixtures/`, never the real ones.
 
 ## Check a change
 
-Run the tests, then follow the `verify-twoup` guide for each surface you touched: CLI, window or website. Look at the pictures you take. Report what you ran and what you could not check. If you change a command, variable or scene the skill describes, update the skill in the same pull request.
+Run the tests, then follow the `verify-twoup` guide for each surface you touched: CLI, window or website. Look at the pictures you take. Report what you ran and what you could not check. If you change something the skill describes, update the skill in the same pull request.
 
 ## Git and pull requests
 
 - Branch from `dev` and open the pull request to `dev`. `main` is what releases are built from.
-- The Rust tests don't run in GitHub Actions on pull requests; only changes to `site/` get a check. Run `cargo test --locked` and `scripts/verify.sh` yourself and put the results in the description.
+- The Rust tests don't run in GitHub Actions on pull requests; only website changes get a check. Run `cargo test --locked` and `scripts/verify.sh cli` or `site` yourself and put the results in the description.
 - One topic per pull request, with [conventional commits](https://www.conventionalcommits.org) in English. Fill in the [template](.github/pull_request_template.md): what changes, why, how it was tested and what's missing.
 - Visual changes need before and after pictures, in dark and light.
 - Never run the release workflow unless a maintainer asks. It publishes right away, and **a published release can't be corrected**: its files, tag and version number are final, and a mistake needs a new version.
