@@ -21,6 +21,7 @@ mod ui;
 mod update;
 mod update_view;
 mod view;
+mod wake;
 mod wire;
 
 use data::{Capture, Evidence, PRS, Pr, Spot, Status};
@@ -41,6 +42,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, UNIX_EPOCH};
 use update::Stuck;
 use update_view::Phase;
+use wake::State;
 
 const APP_ID: &str = "dev.sebasval.twoup";
 
@@ -117,6 +119,8 @@ pub struct Undo {
     pub said: String,
     /// The answer it replaced.
     was: Option<Decision>,
+    /// The answer that was given.
+    gave: Option<Decision>,
     later: bool,
 }
 
@@ -140,6 +144,11 @@ pub struct App {
     /// The folder shared with agents.
     pub root: PathBuf,
     arrivals: Option<Receiver<Vec<Story>>>,
+    /// What came of telling agents, by the folder of each pull request.
+    told: wake::Told,
+    tellings: Option<Receiver<wake::Told>>,
+    /// What didn't arrive and was said, or was so before the window opened. Nothing until that is known.
+    told_off: Option<HashSet<(PathBuf, (State, u64))>>,
     pub notices: notify::Notices,
     /// The folder has been read once.
     loaded: bool,
@@ -261,6 +270,9 @@ impl App {
             samples: true,
             root: inbox::root(),
             arrivals: None,
+            told: wake::Told::new(),
+            tellings: None,
+            told_off: None,
             notices: notify::Notices::default(),
             loaded: false,
             images: ImageCache::new(Arc::new(|| {})).with_default_limits(image_limits()),
@@ -1245,7 +1257,7 @@ impl App {
     /// The open PR was decided or put away. What comes after it opens.
     fn leave_with(&mut self, to: Status, later: Option<u64>, said: String) {
         self.leave(|s| {
-            s.undo = Some(Undo { at: s.sel, status: s.status[s.sel], said, was: None, later: later.is_some() });
+            s.undo = Some(Undo { at: s.sel, status: s.status[s.sel], said, was: None, gave: s.answer_to(s.sel), later: later.is_some() });
             (s.notice, s.notice_due, s.held) = (true, None, false);
             s.status[s.sel] = to;
             if let Some(until) = later {
@@ -1418,12 +1430,22 @@ impl App {
             self.come_back(i);
             return;
         }
+        let now = self.answer_to(i);
+        if u.gave.is_some() && now.is_some() && now != u.gave {
+            self.news = Some(format!("#{} was answered again somewhere else, so this can't be undone here", self.prs[i].id));
+            return;
+        }
+        let asked = self.home(i).zip(now);
+        let told = asked.as_ref().and_then(|(dir, d)| wake::withdraw(dir, d));
         // An answer given before this one counts again.
         let kept = match (&u.was, self.home(i)) {
             (Some(was), Some(dir)) => self.write(&dir, Some(was.clone())),
             _ => self.record(i, None),
         };
         if !kept {
+            if let Some((dir, d)) = asked.filter(|_| told == Some(State::Waiting)) {
+                let _ = wake::note(&dir, Some(&d), wake::WAIT);
+            }
             self.undo = Some(u);
             return;
         }
@@ -1431,6 +1453,41 @@ impl App {
         self.status[i] = if self.snapshot(i).is_some() { standing(self.story(i).is_some(), u.was.as_ref(), self.on_github(i)) } else { u.status };
         self.asked[i] = u.was.map(|d| d.requests).unwrap_or_default();
         self.come_back(i);
+        if matches!(told, Some(State::Sending | State::Sent | State::Read | State::Unsure)) {
+            self.news = Some(format!("Undone here, but {} may already have the request. Tell it if it should stop", self.worker(i)));
+        }
+    }
+
+    /// Takes in what came of telling agents. By now the PR is under Waiting and another one is open, so
+    /// a request that didn't arrive has to say so by itself.
+    pub fn hear_told(&mut self, new: wake::Told) {
+        self.told = new;
+        let wrong = self.told.iter().filter(|(_, (state, _))| matches!(state, State::Failed(_) | State::Unsure));
+        let wrong: HashSet<_> = wrong.map(|(dir, came)| (dir.clone(), came.clone())).collect();
+        // What went wrong before the window opened is on its page.
+        let old = self.told_off.clone().unwrap_or_else(|| wrong.clone());
+        self.told_off.get_or_insert_default().extend(wrong);
+        self.github.version += 1;
+        let mut lost = Vec::new();
+        for i in 0..self.prs.len() {
+            let Some(now @ (State::Failed(_) | State::Unsure)) = self.told(i) else { continue };
+            if self.home(i).is_some_and(|dir| self.told.get(&dir).is_some_and(|came| old.contains(&(dir, came.clone())))) {
+                continue;
+            }
+            let (who, id) = (self.worker(i), self.prs[i].id);
+            lost.push(if *now == State::Unsure { format!("Not sure your request on #{id} reached {who}. Its page says more") } else { format!("Your request on #{id} was not sent to {who}. Its page says why") });
+        }
+        // There is room for one line.
+        match lost.len() {
+            0 => {}
+            1 => self.news = lost.pop(),
+            n => self.news = Some(format!("{n} requests may not have reached their agents. The page of each one says why")),
+        }
+    }
+
+    /// The same as the background said last. Nothing for an answer nobody had to be told.
+    pub fn told(&self, at: usize) -> Option<&State> {
+        self.told.get(&self.home(at)?).map(|(state, _)| state)
     }
 
     /// Where the answer to a PR is kept. Samples have nowhere.
@@ -1652,6 +1709,7 @@ fn setup(s: &mut App, wake: Waker) {
         s.github.line = Some(github::watch(&s.root, github::find, wake.clone()));
         s.outbox.line = Some(outbox::watch(&s.root, github::find, wake.clone()));
     }
+    s.tellings = Some(wake::watch(&s.root, wake::find, wake.clone()));
     notify::start(s, wake.clone());
     let (tx, rx) = channel();
     s.arrivals = Some(rx);
@@ -1687,8 +1745,16 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     let aged = refresh_ages(s, tx);
     let looked = notice_look(s, clock, tx);
     let updated = update_view::poll(s, tx);
+    let told = take_told(s);
     let noticed = notify::tick(s, clock, tx);
-    late || arrived || sent || closed || aged || looked || updated || noticed
+    late || arrived || sent || closed || aged || looked || updated || told || noticed
+}
+
+/// What came of telling agents since the last frame.
+fn take_told(s: &mut App) -> bool {
+    let Some(v) = s.tellings.as_ref().and_then(|r| r.try_iter().last()) else { return false };
+    s.hear_told(v);
+    true
 }
 
 /// Counts down what waits to be sent, and takes in how the rest went.
@@ -1753,6 +1819,10 @@ fn close_notice(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     }
     if s.held || tx.focus_within("toast") {
         s.notice_due = Some(clock + NOTICE_AGAIN);
+        // Nor does its request leave while it can be taken back here.
+        if let Some(dir) = s.undo.as_ref().and_then(|u| s.home(u.at)) {
+            wake::hold(&dir);
+        }
         tx.wake_at_key(NOTICE_WAKE, clock + NOTICE_AGAIN);
         return false;
     }
