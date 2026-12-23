@@ -439,6 +439,22 @@ fn without_github_the_samples_are_marked_and_go_after_real_ones() {
         assert!(!said.contains("Waiting, 0"));
         assert!(said.contains("Sample, To decide, harbor-web #482") && !said.contains("Sample, To decide, acme/shop"));
         assert!(rt.presented(&format!("sample-{}", rt.state.prs[0].key())).is_some());
+        // With the last real one decided, the samples elsewhere are not said to be pull requests.
+        rt.update(|s, _| {
+            s.repo = Some("acme/shop");
+            s.settle_selection();
+        });
+        settled(&mut rt);
+        press(&mut rt, "a");
+        let said = words(&mut rt);
+        assert!(said.contains("Only samples are left in other repositories.") && !said.contains("waiting in other repositories"));
+        assert!(rt.presented("show-all").is_some());
+        // Nor is the one that waits.
+        rt.click("show-all");
+        rt.update(|s, _| (0..PRS.len()).filter(|&i| s.group(i) == Some(Group::Decide)).collect::<Vec<_>>().into_iter().for_each(|i| s.status[i] = Status::Merged));
+        rt.update(|s, _| s.settle_selection());
+        let said = words(&mut rt);
+        assert!(said.contains("Only samples are waiting.") && !said.contains("1 pull request is waiting"));
     }
 }
 

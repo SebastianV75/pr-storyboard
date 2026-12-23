@@ -797,9 +797,12 @@ fn empty(s: &App, t: &Theme) -> El {
     if s.github.connecting {
         return page("Reading GitHub", "Your open pull requests are on their way.".into());
     }
-    let (elsewhere, waiting, any_elsewhere) = (s.shown(Some(Group::Decide), None), s.count(Some(Group::Waiting)), s.count_in(None, None));
-    if let Some(r) = s.repo.filter(|_| elsewhere > 0 || (waiting == 0 && any_elsewhere > 0)) {
-        let said = if elsewhere == 1 {
+    let (elsewhere, waiting, any_elsewhere) = (s.shown(Some(Group::Decide), None), s.count(Some(Group::Waiting)), s.shown(None, None));
+    // Samples are not counted among real PRs, but the way to them stays.
+    if let Some(r) = s.repo.filter(|_| elsewhere > 0 || (waiting == 0 && s.count_in(None, None) > 0)) {
+        let said = if any_elsewhere == 0 {
+            "Only samples are left in other repositories.".to_owned()
+        } else if elsewhere == 1 {
             "1 pull request is waiting for you in other repositories.".to_owned()
         } else if elsewhere > 1 {
             format!("{elsewhere} pull requests are waiting for you in other repositories.")
@@ -814,7 +817,11 @@ fn empty(s: &App, t: &Theme) -> El {
         }));
     }
     if waiting > 0 {
-        let said = if waiting == 1 { "1 pull request is waiting for something else.".to_owned() } else { format!("{waiting} pull requests are waiting for something else.") };
+        let said = match s.shown(Some(Group::Waiting), s.repo) {
+            0 => "Only samples are waiting.".to_owned(),
+            1 => "1 pull request is waiting for something else.".to_owned(),
+            n => format!("{n} pull requests are waiting for something else."),
+        };
         return page("Nothing to decide", said).child(button(t, "show-waiting", "Show waiting", Some("W"), false).on_press(|s: &mut App, tx: &mut Tx| {
             toggle_waiting(s, tx);
             hand_focus(tx, open_row(s));
