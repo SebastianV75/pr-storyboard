@@ -4,6 +4,7 @@ What changed in each version of Twoup. The section of a version is also its rele
 
 ## Unreleased
 
+- The captures published on a pull request in GitHub, as with `gh pr-artifact publish`, show up in Twoup on their own. They are compared only when the page says which one is from before, and each document says who published it and for which commit.
 - When you request changes, the T3 Code thread that created the pull request gets your words by itself, once. The pull request says whether they arrived. Without T3 Code nothing changes: `twoup reply` still has the answer.
 - Twoup notifies you when a pull request needs you while you are not using the window: once for each revision, with only its repository, number and title. The bell above the list turns it off.
 

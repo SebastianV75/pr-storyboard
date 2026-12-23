@@ -721,7 +721,7 @@ fn a_revision_keeps_the_evidence_being_read_and_says_it_changed() {
 
 #[test]
 fn a_long_page_keeps_a_readable_width() {
-    let shots = |w, h| Capture::Shots(Box::leak(Box::new(data::Shots { before: None, after: (PathBuf::new(), [w, h]), marks: Vec::new() })));
+    let shots = |w, h| Capture::Shots(Box::leak(Box::new(data::Shots { before: None, after: (PathBuf::new(), [w, h]), marks: Vec::new(), published: false })));
     for (w, h, width) in [(1280, 800, 1024.0), (1280, 5000, 480.0), (390, 1600, 390.0)] {
         let c = shots(w, h);
         assert!((capture::tallest(c, 640.0) / h as f32 * w as f32 - width).abs() < 1.0, "{w}x{h}");
@@ -1449,7 +1449,7 @@ fn a_row_picture_compares_a_change_at_the_edge_and_stays_small() {
     };
     let capture = |before: Option<(std::path::PathBuf, [u32; 2])>, after, rect| {
         let marks = vec![data::Mark { spot: data::Spot::Changed, rect, label: "" }];
-        Capture::Shots(Box::leak(Box::new(data::Shots { before, after, marks })))
+        Capture::Shots(Box::leak(Box::new(data::Shots { before, after, marks, published: false })))
     };
     let (wide, tall) = ([320, 200], [390, 8000]);
     for left in [0.0, 280.0] {

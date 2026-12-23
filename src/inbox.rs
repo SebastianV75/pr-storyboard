@@ -279,7 +279,7 @@ impl Story {
                 .iter()
                 .map(|r| Mark { spot: Spot::Changed, rect: r.rect, label: r.label.clone().leak() })
                 .collect();
-            evidence.push(Evidence::Interface(Capture::Shots(Box::leak(Box::new(Shots { before: self.before.as_ref().map(at), after: at(after), marks })))));
+            evidence.push(Evidence::Interface(Capture::Shots(Box::leak(Box::new(Shots { before: self.before.as_ref().map(at), after: at(after), marks, published: false })))));
         }
         if !self.metrics.is_empty() {
             let metrics: Vec<Metric> = self

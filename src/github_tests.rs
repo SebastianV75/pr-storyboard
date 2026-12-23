@@ -683,7 +683,7 @@ fn a_real_pr_shows_its_code_and_offers_what_can_be_done() {
 }
 
 /// Sends a story the way an agent does.
-fn send(fake: &Fake, repo: &str, pr: &str) {
+pub fn send(fake: &Fake, repo: &str, pr: &str) {
     let args = ["--repo", repo, "--pr", pr, "--title", "From the agent", "--agent", "Ada", "--metric", "Load,900,300,ms"];
     crate::cli::add(&args.map(String::from), &fake.0).unwrap();
 }

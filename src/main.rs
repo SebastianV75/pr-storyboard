@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+mod artifacts;
 mod capture;
 mod cli;
 mod data;
@@ -14,6 +15,7 @@ mod keys;
 mod link;
 mod notify;
 mod outbox;
+mod published;
 mod service;
 mod shoot;
 mod theme;
@@ -24,6 +26,7 @@ mod view;
 mod wake;
 mod wire;
 
+use artifacts::{Gallery, Told, Want};
 use data::{Capture, Evidence, PRS, Pr, Spot, Status};
 use flow::{Group, Seen, Step, Tone};
 use github::{Ci, Line, Look, News, Pull, Trouble};
@@ -82,6 +85,8 @@ pub struct ListCache {
 #[derive(Default)]
 pub struct Github {
     line: Option<Line>,
+    /// The same, for what is published on them.
+    published: Option<artifacts::Line>,
     /// Another window is being used.
     aside: bool,
     /// How the window was looked at when the background was last told.
@@ -115,6 +120,10 @@ pub struct Details {
     pub checked: String,
     pub notes: Vec<github::Note>,
     pub trouble: Option<Trouble>,
+    /// What is published on it. Nothing until it is read.
+    pub published: Option<&'static Gallery>,
+    /// Why that could not be read.
+    pub unread: Option<Trouble>,
 }
 
 /// What the last answer or postponement was, to take it back.
@@ -165,6 +174,8 @@ pub struct App {
     pub shots: [Option<Image>; 2],
     /// The same captures with all their pixels, once they are looked at up close.
     pub sharp: [Option<Image>; 2],
+    /// Which captures those are.
+    drawn: Option<&'static data::Shots>,
     /// The captures wait for the first frame, which tells the scale to decode them at.
     shots_wait: bool,
     /// Which of `view::SIZES` they were read for.
@@ -196,6 +207,8 @@ pub struct App {
     pub repo: Option<&'static str>,
     pub sel: usize,
     pub tab: usize,
+    /// Which of the published captures is open.
+    pub picture: usize,
     /// The evidence was closed.
     pub shut: bool,
     /// The kind that is open was chosen, not opened by the app.
@@ -296,6 +309,7 @@ impl App {
             images: ImageCache::new(Arc::new(|| {})).with_default_limits(image_limits()),
             shots: [None, None],
             sharp: [None, None],
+            drawn: None,
             shots_wait: false,
             shots_size: 0,
             larger: None,
@@ -314,6 +328,7 @@ impl App {
             repo: None,
             sel: 0,
             tab: 0,
+            picture: 0,
             shut: false,
             picked: false,
             focus: 0,
@@ -366,8 +381,39 @@ impl App {
         self.prs[self.sel]
     }
 
+    /// The evidence that is open. A published capture is looked at like any other.
     pub fn evidence(&self) -> Evidence {
-        self.pr().evidence[self.tab]
+        let e = self.pr().evidence[self.tab];
+        self.gallery().and_then(|(g, at)| g.capture(at)).map_or(e, Evidence::Interface)
+    }
+
+    /// What is published, if that is what is open, and which of its captures.
+    pub fn gallery(&self) -> Option<(&'static Gallery, usize)> {
+        if let Evidence::Artifacts(g) = self.pr().evidence[self.tab] { Some((g, self.picture)) } else { None }
+    }
+
+    /// Goes to another of the published captures. Returns whether there was one.
+    pub fn step_picture(&mut self, by: i32) -> bool {
+        let Some((g, at)) = self.gallery().filter(|_| self.listed() && !self.shut) else { return false };
+        let Some(to) = at.checked_add_signed(by as isize).filter(|&i| i < g.all.len()) else { return false };
+        self.picture = to;
+        self.show(self.tab);
+        true
+    }
+
+    /// Whether what is published on GitHub is read at all.
+    pub fn reads_published(&self) -> bool {
+        self.github.published.is_some()
+    }
+
+    /// Adds what is published on a pull request to its evidence, after what an agent sent here.
+    fn with_published(&self, at: usize, mut p: Pr) -> Pr {
+        if let Some(g) = self.github.details.get(&at).and_then(|d| d.published).filter(|g| p.github.is_some() && !g.documents.is_empty()) {
+            let mut e = p.evidence.to_vec();
+            e.insert(e.iter().position(|e| matches!(e, Evidence::Code)).unwrap_or(e.len()), Evidence::Artifacts(g));
+            p.evidence = e.leak();
+        }
+        p
     }
 
     /// Fast fingerprint of the list's inputs so cached entries stay exact even if tests mutate `status`.
@@ -553,7 +599,8 @@ impl App {
             let row = known.map(|i| self.places[i]).or_else(|| self.row_named(&n.repo, n.pr));
             let on_github = row.and_then(|at| self.on_github(at));
             let pr = n.to_pr(&self.root);
-            let pr: &'static Pr = Box::leak(Box::new(if let Some(g) = on_github { g.dress(pr) } else { pr }));
+            let pr = if let Some(g) = on_github { g.dress(pr) } else { pr };
+            let pr: &'static Pr = Box::leak(Box::new(if let Some(at) = row { self.with_published(at, pr) } else { pr }));
             let decision = n.decision(&self.root).filter(|d| !stale(d, on_github));
             let status = standing(true, decision.as_ref(), on_github);
             let asked = decision.map(|d| d.requests).unwrap_or_default();
@@ -789,12 +836,14 @@ impl App {
             self.drafts.remove(&at);
         }
         let open = self.open_tab();
-        let had: Vec<_> = self.prs[at].evidence.iter().map(Evidence::name).collect();
+        let named = self.prs[at].evidence.get(self.tab).map(Evidence::name);
+        let kinds = |p: &Pr| p.evidence.iter().map(|e| (e.name(), e.on_demand())).collect::<Vec<_>>();
+        let had = kinds(self.prs[at]);
         self.status[at] = standing(told, decision.as_ref(), g);
         self.asked[at] = decision.map(|d| d.requests).unwrap_or_default();
         let was = (self.prs[at].repo, self.on_github(at).map(|g| &g.head_sha));
         let moved = self.on_github(at).zip(g).filter(|(old, new)| old.same(new) && !old.base.is_empty() && old.base != new.base).map(|(old, _)| old.base.clone());
-        self.prs[at] = Box::leak(Box::new(pr));
+        self.prs[at] = Box::leak(Box::new(self.with_published(at, pr)));
         self.github.closed.remove(&at);
         self.put_off(at);
         if was.1 != g.map(|g| &g.head_sha) {
@@ -820,8 +869,10 @@ impl App {
         }
         if self.sel == at {
             // The same kind may be in another place now.
-            let kinds = |p: &Pr| p.evidence.iter().map(Evidence::name).collect::<Vec<_>>();
-            if kinds(self.pr()) != had && (open.is_none() || self.pr().evidence.get(self.tab).map(Evidence::name) != open) {
+            if self.shut && kinds(self.pr()) != had {
+                // It stays closed, and still points at something there is.
+                self.tab = self.pr().evidence.iter().position(|e| Some(e.name()) == named).unwrap_or_else(|| self.start());
+            } else if kinds(self.pr()) != had && (open.is_none() || self.pr().evidence.get(self.tab).map(Evidence::name) != open) {
                 self.show_again(open);
             }
             if was.1.is_some() && g.is_some() && g.map(|g| &g.head_sha) != was.1 {
@@ -843,7 +894,7 @@ impl App {
     /// The kind of evidence being read. Code or checks that opened by themselves, because there was
     /// nothing better, give way to what comes later.
     fn open_tab(&self) -> Option<&'static str> {
-        let e = self.evidence();
+        let e = self.pr().evidence[self.tab];
         (!self.shut && (self.picked || !e.on_demand())).then(|| e.name())
     }
 
@@ -859,7 +910,10 @@ impl App {
     fn start(&self) -> usize {
         let p = self.pr();
         let failing = p.github.is_some_and(|g| g.ci == Ci::Fail) && p.evidence.first().is_some_and(|e| e.on_demand());
-        p.evidence.iter().position(|e| failing && matches!(e, Evidence::Checks)).unwrap_or(0)
+        let find = |want: fn(&Evidence) -> bool| p.evidence.iter().position(want);
+        let best = if failing { find(|e| matches!(e, Evidence::Checks)) } else { None };
+        // Without a capture, what is published is only more to read.
+        best.or_else(|| find(|e| !matches!(e, Evidence::Artifacts(g) if g.all.is_empty()))).unwrap_or(0)
     }
 
     /// The kinds of evidence there is something of, as places in the PR's own list.
@@ -878,6 +932,9 @@ impl App {
     fn want(&self) {
         if let (Some(g), Some(line)) = (self.on_github(self.sel), &self.github.line) {
             let _ = line.want.send(g.clone());
+        }
+        if let (Some(g), Some(line)) = (self.on_github(self.sel), &self.github.published) {
+            let _ = line.want.send(Want::Open(g.clone()));
         }
     }
 
@@ -913,6 +970,9 @@ impl App {
         }
         let Some(line) = &self.github.line else { return };
         self.github.trying = line.look.send(Look::Again).is_ok();
+        if let Some(line) = &self.github.published {
+            let _ = line.want.send(Want::Again);
+        }
         self.github.trying_pull = self.github.details.get(&self.sel).is_some_and(|d| d.trouble.is_some()).then_some(self.sel);
         self.github.version += 1;
     }
@@ -988,6 +1048,45 @@ impl App {
         true
     }
 
+    /// Takes in what is published on a pull request. Returns whether anything on screen changed.
+    fn take_published(&mut self, t: Told) -> bool {
+        let Some(at) = (0..self.prs.len()).find(|&at| self.on_github(at).is_some_and(|g| g.same(&t.pull))) else { return false };
+        self.github.version += 1;
+        let d = self.github.details.entry(at).or_default();
+        let mut changed = std::mem::replace(&mut d.unread, t.trouble.clone()) != t.trouble;
+        if let Some(new) = t.found
+            && d.published.is_none_or(|was| !was.same(&new))
+        {
+            let first = d.published.is_none();
+            let nothing = first && new.documents.is_empty();
+            // The one being looked at can be in another place now.
+            let seen = d.published.and_then(|g| g.all.get(self.picture)).filter(|_| self.sel == at).and_then(|p| new.find(p.2));
+            d.published = Some(Box::leak(Box::new(new)));
+            changed = true;
+            if !nothing {
+                let g = self.prs[at].github;
+                if self.sel == at {
+                    self.picture = seen.unwrap_or(0);
+                }
+                let looking = self.sel == at && !self.shut && self.gallery().is_some() && seen.is_some();
+                let was = (self.zoom, self.at, self.split, self.side_by_side);
+                self.place(at, g);
+                if self.sel == at && !self.shut && self.gallery().is_some() {
+                    // The same kind is still open, with other captures. If this one is still there,
+                    // it is seen as it was.
+                    self.show(self.tab);
+                    if looking {
+                        (self.zoom, self.at, self.split, self.side_by_side) = was;
+                        if self.zoom > 1.0 {
+                            self.load_sharp();
+                        }
+                    }
+                }
+            }
+        }
+        changed
+    }
+
     fn take_inbox(&mut self, mut now: github::Inbox) {
         let first = self.github.inbox.is_none();
         self.github.connecting = false;
@@ -1025,6 +1124,12 @@ impl App {
             let pr = Box::leak(Box::new(p.dress(p.blank())));
             let d = self.answered(None, Some(p));
             self.add(pr, standing(false, d.as_ref(), Some(p)), d.map(|d| d.requests).unwrap_or_default());
+        }
+        if let Some(line) = &self.github.published {
+            // The rows have a picture of what was published, if it was read before.
+            for p in pulls.iter().filter(|_| first) {
+                let _ = line.want.send(Want::Kept(p.clone()));
+            }
         }
         self.github.inbox = Some(now);
         self.age_due = 0;
@@ -1072,6 +1177,7 @@ impl App {
     pub fn open(&mut self, i: usize) {
         self.put_away();
         self.sel = i;
+        (self.tab, self.picture) = (0, 0);
         self.whole = false;
         self.arrived.remove(&i);
         (self.problem, self.news) = (None, None);
@@ -1137,7 +1243,8 @@ impl App {
         // Drop the previous PR's handles first so their buffers are free before decoding the next.
         (self.shots, self.sharp, self.larger) = ([None, None], [None, None], None);
         // Guessing it would decode a big capture at up to four times the pixels it shows.
-        self.shots_wait = self.captures().is_some() && self.scale.get() == 0.0;
+        self.drawn = self.captures();
+        self.shots_wait = self.drawn.is_some() && self.scale.get() == 0.0;
         if !self.shots_wait {
             self.shots_size = self.size_shown();
             self.shots = self.fitted();
@@ -1227,8 +1334,11 @@ impl App {
     }
 
     fn captures(&self) -> Option<&'static data::Shots> {
-        self.pr().evidence.iter().find_map(|e| match e {
+        // What is open, or what opening it would show, so it is ready by then.
+        let all = self.pr().evidence;
+        all.get(self.tab).into_iter().chain(all).find_map(|e| match e {
             Evidence::Interface(Capture::Shots(s)) => Some(*s),
+            Evidence::Artifacts(g) => g.all.get(self.picture).map(|p| p.2),
             _ => None,
         })
     }
@@ -1316,6 +1426,9 @@ impl App {
     pub fn show(&mut self, tab: usize) {
         self.tab = tab;
         self.shut = false;
+        if self.captures().map(std::ptr::from_ref) != self.drawn.map(std::ptr::from_ref) {
+            self.load_shots();
+        }
         self.hover = None;
         self.spot = None;
         self.lit = None;
@@ -1814,6 +1927,8 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     match &ev.key {
         Key::Down => view::walk(s, 1, tx),
         Key::Up => view::walk(s, -1, tx),
+        Key::Left if s.gallery().is_some() => published::walk(s, -1, tx),
+        Key::Right if s.gallery().is_some() => published::walk(s, 1, tx),
         Key::Text(k) => match k.to_lowercase().as_str() {
             "j" => view::walk(s, 1, tx),
             "k" => view::walk(s, -1, tx),
@@ -1869,6 +1984,7 @@ fn setup(s: &mut App, wake: Waker) {
         s.github.connecting = github::find().is_some();
         s.show_samples(!s.github.connecting);
         s.github.line = Some(github::watch(&s.root, github::find, wake.clone()));
+        s.github.published = Some(artifacts::watch(&s.root, github::find, wake.clone()));
         s.outbox.line = Some(outbox::watch(&s.root, github::find, wake.clone()));
     }
     s.tellings = Some(wake::watch(&s.root, wake::find, wake.clone()));
@@ -2024,6 +2140,8 @@ fn take_news(s: &mut App, tx: &mut Tx) -> bool {
     let first = s.github.inbox.is_none();
     let rows = s.list_fingerprint();
     let changed = news.into_iter().fold(false, |c, n| s.hear(n) | c);
+    let told: Vec<Told> = s.github.published.iter().flat_map(|l| l.told.try_iter()).collect();
+    let changed = told.into_iter().fold(changed, |c, t| s.take_published(t) | c);
     if changed && first {
         tx.instant();
     } else if changed && rows != s.list_fingerprint() {
@@ -2082,8 +2200,21 @@ fn on_github(s: &mut App, n: usize) {
     for news in github::kept(&s.root.clone(), n) {
         s.hear(news);
     }
+    let pulls: Vec<Pull> = (0..s.prs.len()).filter_map(|at| s.on_github(at).cloned()).collect();
+    for p in pulls {
+        let found = artifacts::kept(&s.root, &p);
+        s.take_published(Told { pull: Box::new(p), found, trouble: None });
+    }
     if PRS.len() + n < s.prs.len() {
         s.open(PRS.len() + n);
+    }
+    // The picture is of what is there, not of it on its way.
+    if s.shots_wait {
+        s.scale.set(2.0);
+        s.load_shots();
+    }
+    for i in s.shots.iter().flatten() {
+        let _ = i.wait();
     }
 }
 

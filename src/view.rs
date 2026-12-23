@@ -7,7 +7,7 @@ use crate::github::{self, Trouble};
 use crate::outbox::{Failure, Stage};
 use crate::theme::*;
 use crate::ui::*;
-use crate::{App, ListEntry, evidence};
+use crate::{App, ListEntry, evidence, published};
 use rune::tok::motion;
 use rune::{Align, Anim, Curve, Cx, Edge, Effect, El, FocusGroupAxis, FocusGroupMove, GrowthSpec, Key, KeyEvent, LiveRegion, ScrollSpec, Span, Spring, Transition, Tx, col, el, memo, rich, row, text};
 use rune_kit::diff::{Annotation, DiffView, LineRef, Side};
@@ -172,7 +172,7 @@ pub fn open_there(s: &mut App, tx: &mut Tx) {
     open_page(s, url, tx);
 }
 
-fn open_page(s: &mut App, url: &str, tx: &mut Tx) {
+pub fn open_page(s: &mut App, url: &str, tx: &mut Tx) {
     let to = url.to_owned();
     let failed = move |s: &mut App, e: String| s.problem = Some(format!("Can't open {to}: {e}"));
     let later = failed.clone();
@@ -327,7 +327,7 @@ fn travel(s: &mut App, tx: &mut Tx) {
             }
             "code".into()
         }
-        Evidence::Checks | Evidence::Comments | Evidence::Results => return,
+        Evidence::Checks | Evidence::Comments | Evidence::Results | Evidence::Artifacts(_) => return,
     };
     tx.scroll_center_unless_visible_in(page, spot);
 }
@@ -1233,11 +1233,12 @@ fn evidence_panel(s: &App, t: &Theme, k: &Kit, w: f32) -> El {
                 })),
         ));
     }
-    let tabs = row().w_full().flex_wrap().gap(8.0).justify_between().items_center().child(tabs).child(tools);
+    let tabs = row().w_full().flex_wrap().gap(8.0).justify_between().items_center().child(tabs).children(published::note(s, t)).child(tools);
     if s.shut {
         return tabs;
     }
-    let body = match s.evidence() {
+    let body = match p.evidence[s.tab] {
+        Evidence::Artifacts(g) => published::panel(s, t, g, w),
         Evidence::Interface(c) => evidence::interface(s, t, c, w),
         Evidence::NoCapture(f) => evidence::no_capture(t, f),
         Evidence::Performance(d) => evidence::performance(s, t, d, w),
@@ -1249,7 +1250,7 @@ fn evidence_panel(s: &App, t: &Theme, k: &Kit, w: f32) -> El {
     };
     col().w_full().gap(12.0).child(tabs).child(
         col().key("evidence-body").role("tabpanel").labelled_by(format!("tab-{}", s.tab)).w_full().child(swaps(col().key(format!("evidence-{}", s.tab)).w_full().child(body))),
-    )
+    ).children(published::sent(s, t))
 }
 
 fn zoom_control(s: &App, t: &Theme) -> El {
