@@ -190,12 +190,12 @@ Measured on the production build, in Chromium with a 4× slower CPU, at 1440 × 
 
 ## Components
 
-Names describe the job. "Starts from" is what `feat/landing-foundation` (PR #22) already has in `site/src/components/`: extend it, do not write a second one. Everything interactive stays in Preact with `preact/compat`.
+Names describe the job. "Starts from" is what `feat/landing-foundation` (PR #22) had in `site/src/components/`, or the file that has since taken its place: extend it, do not write a second one. Everything interactive stays in Preact with `preact/compat`.
 
 | Component | Needed by | Starts from | Contract |
 | --- | --- | --- | --- |
-| Line controller | 1 to 5 | `demo/use-seam.ts`, `twoup/seam.tsx` | Finds the sections with a rest, owns `x`, sets `--split`, draws the shared line and handle. Owns the page's only scroll listener and frame loop. Built first |
-| Stage | 1 to 5 | `demo/stage.tsx`, `demo/side-tag.tsx` | Two layers of the same size, `before` and `after`, two labels, a fixed height. Has its own line when there is no shared one |
+| Line controller | 1 to 5 | `line/line.astro`, `lib/line.ts` (in `src/`), `twoup/seam.tsx` | Finds the sections with a rest, owns `x`, sets `--split`, draws the shared line and handle. Owns the page's only scroll listener and frame loop. Built first |
+| Stage | 1 to 5 | `line/stage.tsx` | Two layers of the same size, `before` and `after`, two labels, a fixed height. Has its own line when there is no shared one |
 | Paired heading | 1 to 5 | `twoup/headline.astro` | Two texts and a level. Its columns follow the section's rest. Comes out of the line on arrival, except in the hero |
 | Capture | 1, 2, 3 | `demo/capture.tsx`, `demo/changed-part.tsx` | Sample (`invoices`, `file`, `charts`, `picker`), revision and width. Draws a narrow version under 600px |
 | Diff | 1 | New | Lines with their kind. Never wraps; it is cut by the stage |
