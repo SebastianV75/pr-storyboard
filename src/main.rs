@@ -9,7 +9,10 @@ mod evidence;
 mod flow;
 mod github;
 mod inbox;
+mod journal;
+mod link;
 mod outbox;
+mod service;
 mod shoot;
 mod theme;
 mod ui;
@@ -17,6 +20,7 @@ mod update;
 mod update_view;
 mod view;
 mod wake;
+mod wire;
 
 use data::{Capture, Evidence, PRS, Pr, Spot, Status};
 use flow::{Group, Seen, Step, Tone};

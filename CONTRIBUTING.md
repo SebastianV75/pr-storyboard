@@ -45,6 +45,10 @@ cargo run -- --list-scenes
 | `src/inbox.rs` | The folder shared with agents: stories, answers and watching for new ones |
 | `src/github.rs` | Reading PRs and sending decisions through `gh`, and what is kept on disk |
 | `src/outbox.rs` | Decisions on their way to GitHub: the wait, the last look before sending, and what went wrong. Its `Rules` hold what could work another way |
+| `src/service.rs` | The service that owns the inbox and sends to GitHub, for the windows connected to it. See [docs/SERVICE.md](docs/SERVICE.md) |
+| `src/wire.rs` | What a window and the service say to each other, and its limits |
+| `src/journal.rs` | What the service remembers about each decision, so none is sent twice |
+| `src/link.rs` | Finding the service, starting it or replacing an older one |
 | `src/update.rs` | Finding a newer version, downloading it, checking it and putting it in place |
 | `src/update_view.rs` | When the app looks for updates, the panel about them and the restart |
 | `src/wake.rs` | Telling the agent's T3 Code thread what was asked, once |

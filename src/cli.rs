@@ -2,7 +2,7 @@
 
 use crate::github;
 use crate::inbox::{self, Decision, Number, Region, Shot, Story, Verdict};
-use crate::{shoot, wake};
+use crate::{link, service, shoot, wake};
 use std::{env, fs};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -66,6 +66,9 @@ pub fn run(args: &[String]) -> Option<i32> {
         "add" => add(&args[1..], &inbox::root()).map(|s| (0, s)),
         "reply" => return Some(hand_over(&args[1..], &inbox::root(), &mut io::stdout().lock()).unwrap_or_else(failed)),
         "guide" => Ok((0, GUIDE.into())),
+        // What windows run, not people. They print nothing of their own.
+        "serve" => return Some(quiet(service::run(&inbox::root()).map_err(|e| format!("can't serve the inbox: {e}")))),
+        "connect" => return Some(quiet(link::connect(&inbox::root()))),
         "help" | "--help" | "-h" => Ok((0, HELP.into())),
         "version" | "--version" | "-V" => Ok((0, format!("twoup {}", env!("CARGO_PKG_VERSION")))),
         // A mistyped command must not open a window and leave an agent waiting on it.
@@ -78,6 +81,10 @@ pub fn run(args: &[String]) -> Option<i32> {
 fn failed(e: String) -> i32 {
     eprintln!("twoup: {e}");
     1
+}
+
+fn quiet(done: Result<(), String>) -> i32 {
+    done.map_or_else(failed, |()| 0)
 }
 
 /// Prints the answer. Only once it is out has the agent got it, and needn't be told.

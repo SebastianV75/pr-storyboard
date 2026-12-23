@@ -819,7 +819,7 @@ fn came_back(t: &Theme, f: &Failure) -> El {
         .gap(10.0)
         .radius(8.0)
         .fill(t.red_soft)
-        .child(text(f.what).font(MEDIUM).color(t.red).single_line())
+        .child(text(f.what.clone()).font(MEDIUM).color(t.red).single_line())
         .child(text(f.why.clone()).font(BODY).color(t.text).wrap().grow(1.0).min_w(0.0))
 }
 
