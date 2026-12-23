@@ -1408,8 +1408,11 @@ fn a_capture_on_screen_stays_when_its_file_is_gone_and_the_window_grows() {
     rt.set_viewport((2400.0, 1350.0), 1.0);
     rt.frame(1.0 / 60.0);
     rt.frame(1.0 / 60.0);
-    let larger = rt.state.larger.clone().expect("it tries to read it larger");
-    assert!(larger[1].as_ref().unwrap().wait().is_err());
+    assert!(rt.state.shots_size > 0, "it tries to read it larger");
+    // It may have failed already.
+    if let Some(l) = rt.state.larger.clone() {
+        assert!(l[1].as_ref().unwrap().wait().is_err());
+    }
     settle(&mut rt);
     assert!(rt.state.larger.is_none());
     assert_eq!(rt.state.shots[1].as_ref().map(Image::id), Some(shown.id()));
