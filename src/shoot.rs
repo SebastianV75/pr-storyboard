@@ -34,7 +34,9 @@ pub fn capture(from: &str, to: &Path, size: [u32; 2]) -> Result<f32, String> {
     let web = from.starts_with("http://") || from.starts_with("https://");
     let html = [".html", ".htm"].iter().any(|e| from.to_lowercase().ends_with(e));
     if !web && !html {
-        fs::copy(from, to).map_err(|e| format!("can't read {from}: {e}"))?;
+        // localhost:3000 looks like a file without its beginning.
+        let hint = if from.contains(':') { ". If it is a page address, start it with http://" } else { "" };
+        fs::copy(from, to).map_err(|e| format!("can't read {from}: {e}{hint}"))?;
         return Ok(1.0);
     }
     let url = if web {
@@ -80,7 +82,7 @@ pub fn capture(from: &str, to: &Path, size: [u32; 2]) -> Result<f32, String> {
         }
     };
     let _ = fs::remove_dir_all(&profile);
-    if done && to.exists() { Ok(SCALE) } else { Err(format!("the browser could not capture {from}")) }
+    if done && to.exists() { Ok(SCALE) } else { Err(format!("the browser could not capture {from}. Check that it opens and that its server is running")) }
 }
 
 pub fn open(path: &Path) -> Result<Pixels, String> {

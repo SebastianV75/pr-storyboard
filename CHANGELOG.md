@@ -4,6 +4,7 @@ What changed in each version of Twoup. The section of a version is also its rele
 
 ## Unreleased
 
+- Agents write less: on the branch of a pull request, `twoup add` and `twoup reply` find the repository, the number and the title by themselves, and a new revision keeps what isn't sent again. Sending the same twice asks you once. `--json` prints both for scripts, `twoup add --help` works, and every error says what to change.
 - A pull request linked to an issue shows what was asked, in the words of whoever wrote it, with a link to the issue. Issues in Linear show only their link.
 - The captures published on a pull request in GitHub, as with `gh pr-artifact publish`, show up in Twoup on their own. They are compared only when the page says which one is from before, and each document says who published it and for which commit.
 - When you request changes, the T3 Code thread that created the pull request gets your words by itself, once. The pull request says whether they arrived. Without T3 Code nothing changes: `twoup reply` still has the answer.

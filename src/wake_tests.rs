@@ -28,7 +28,7 @@ impl Box5 {
     }
 
     fn add(&self) {
-        let args = ["--repo", "Ana/shop", "--pr", "5", "--title", "Pay button", "--metric", "Load,8,3,ms"];
+        let args = ["--repo", "Ana/shop", "--pr", "5", "--title", "Pay button", "--agent", "An agent", "--metric", "Load,8,3,ms"];
         cli::add(&args.map(String::from), self.root()).unwrap();
     }
 
@@ -356,7 +356,7 @@ fn the_window_says_what_came_of_it() {
     }
     // Several at once are said together, and a row that isn't open changes too.
     let other = inbox::folder(b.root(), "Ana/shop", 9);
-    cli::add(&["--repo", "Ana/shop", "--pr", "9", "--title", "Other", "--metric", "Load,8,3,ms"].map(String::from), b.root()).unwrap();
+    cli::add(&["--repo", "Ana/shop", "--pr", "9", "--title", "Other", "--agent", "An agent", "--metric", "Load,8,3,ms"].map(String::from), b.root()).unwrap();
     inbox::answer(&other, Some(&Decision { revision: 1, ..d.clone() })).unwrap();
     for (dir, due) in [(b.dir(), 3), (other, 4)] {
         edit(&dir, |v| (v[0].state, v[0].due) = (State::Failed("no".into()), due)).unwrap();

@@ -363,7 +363,7 @@ struct Answer {
 }
 
 pub struct Gh {
-    bin: PathBuf,
+    pub bin: PathBuf,
 }
 
 /// `TWOUP_GH` names the command to use, or turns GitHub off with `off`.

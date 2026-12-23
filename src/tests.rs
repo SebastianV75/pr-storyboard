@@ -387,6 +387,8 @@ fn wrong_input_is_refused_with_a_reason() {
         (&["--after", "/no/such.png"], "can't read"),
         (&["--after", "x.html", "--size", "9x9"], "--size takes"),
         (&["--nope", "1"], "unknown option"),
+        (&["--after", "localhost:3000"], "start it with http://"),
+        (&["--after", "Cargo.toml"], "Cargo.toml is not an image; pass a PNG"),
     ] {
         let e = dir.add(args).unwrap_err();
         assert!(e.contains(says), "{e}");
@@ -720,7 +722,7 @@ fn a_revision_keeps_the_evidence_being_read_and_says_it_changed() {
     dir.add(&args).unwrap();
     let mut rt = start_with(&dir);
     click(&mut rt, "tab-1");
-    dir.add(&args).unwrap();
+    dir.add(&[&args[..3], &["Load,900,200,ms"]].concat()).unwrap();
     let now = inbox::load_all(&dir.0);
     rt.update(move |s, _| {
         s.receive(now);
@@ -760,6 +762,131 @@ fn a_mistyped_command_is_refused_and_a_long_wait_is_fine() {
     inbox::answer(&inbox::folder(&dir.0, &s.repo, s.pr), Some(&d)).unwrap();
     let said = cli::reply(&strings(&["--repo", "acme/shop", "--pr", "7", "--wait", &u64::MAX.to_string()]), &dir.0).unwrap();
     assert_eq!(said.1, "changes\nOne\n  two\nThree");
+}
+
+#[test]
+fn a_new_revision_keeps_what_was_not_said_again() {
+    let dir = Dir::new("keeps");
+    let file = |name: &str, side: u32| {
+        let p = dir.0.join(name);
+        std::fs::write(&p, white_png(side, side)).unwrap();
+        p.to_str().unwrap().to_owned()
+    };
+    let (old, new) = (file("old.png", 100), file("new.png", 120));
+    let add = |more: &[&str]| cli::add(&strings(&[&["--repo", "acme/shop", "--pr=7"], more].concat()), &dir.0).unwrap();
+    let said = add(&["--title", "Bigger", "--ask", "Make it bigger", "--agent", "G", "--before", &old, "--after", &old]);
+    assert!(said.contains("revision 1.") && said.contains("look the same") && said.ends_with("twoup reply --repo acme/shop --pr 7 --wait 600"), "{said}");
+    let story = || inbox::load_all(&dir.0).remove(0);
+    for revision in 2..5 {
+        // Something new each time.
+        let said = add(&["--after", if revision % 2 == 0 { &new } else { &old }]);
+        assert!(said.contains(&format!("revision {revision}.")) && said.contains("Before is still the page from the first time you sent it."), "{said}");
+        let s = story();
+        assert_eq!((s.title.as_str(), s.ask.as_str(), s.agent.as_str(), s.revision), ("Bigger", "Make it bigger", "G", revision));
+        let before = s.before.unwrap();
+        assert!(before.size == [100, 100] && inbox::folder(&dir.0, "acme/shop", 7).join(before.file).is_file());
+    }
+    // A page that turned out to be new.
+    add(&["--after", &new, "--before", ""]);
+    assert_eq!(story().before, None);
+    // Numbers alone don't bring old captures back.
+    add(&["--metric", "Load,2,1,ms"]);
+    assert_eq!((story().before, story().after), (None, None));
+}
+
+#[test]
+fn sending_the_same_twice_asks_once_until_it_is_answered() {
+    let dir = Dir::new("twice");
+    let png = dir.0.join("x.png");
+    std::fs::write(&png, white_png(100, 100)).unwrap();
+    let args = ["--before", png.to_str().unwrap(), "--after", png.to_str().unwrap(), "--mark", "1,1,9,9,Here"];
+    dir.add(&args).unwrap();
+    let files = || std::fs::read_dir(inbox::folder(&dir.0, "acme/shop", 7)).unwrap().count();
+    let had = files();
+    let said = dir.add(&args).unwrap();
+    assert!(said.contains("already has this, as revision 1"), "{said}");
+    assert_eq!((inbox::load_all(&dir.0)[0].revision, files()), (1, had));
+    // After an answer it is a new question: the fix may be somewhere the captures don't show.
+    let d = Decision { revision: 1, verdict: Verdict::Changes, requests: vec!["Fix it".into()], head: None, repo: None, merged: false };
+    inbox::answer(&inbox::folder(&dir.0, "acme/shop", 7), Some(&d)).unwrap();
+    assert!(dir.add(&args).unwrap().contains("revision 2."));
+    assert_eq!(dir.reply().0, 2);
+}
+
+#[test]
+fn a_mark_where_nothing_changed_is_pointed_out() {
+    let dir = Dir::new("mark");
+    let save = |name: &str, boxes: &[[u32; 4]]| {
+        let p = dir.0.join(name);
+        std::fs::write(&p, rune::encode_png_rgba8(400, 400, &page(400, 400, boxes).rgba).unwrap()).unwrap();
+        p.to_str().unwrap().to_owned()
+    };
+    let (old, new) = (save("a.png", &[]), save("b.png", &[[200, 200, 80, 80]]));
+    let said = dir.add(&["--before", &old, "--after", &new, "--mark", "210,210,20,20,Button"]).unwrap();
+    assert!(said.contains("1 part changed.") && !said.contains("Warning"), "{said}");
+    let said = dir.add(&["--before", &old, "--after", &new, "--mark", "10,10,50,50,Button"]).unwrap();
+    assert!(said.contains("nothing changed at the mark \"Button\". What changed is at 200,200,80,80 (X,Y,W,H)"), "{said}");
+    let json = |after: &str| serde_json::from_str::<serde_json::Value>(&dir.add(&["--json", "--before", &old, "--after", after]).unwrap()).unwrap();
+    assert_eq!(json(&new), serde_json::json!({ "repo": "acme/shop", "pr": 7, "revision": 3, "new": true, "changed": [[200, 200, 80, 80]], "notes": [] }));
+    let same = json(&old);
+    assert!(same["changed"] == serde_json::json!([]) && same["notes"][0].as_str().unwrap().contains("look the same"), "{same}");
+}
+
+#[test]
+fn an_answer_is_found_by_the_short_name_only_if_it_is_clear() {
+    let dir = Dir::new("short");
+    let send = |repo: &str| cli::add(&strings(&["--repo", repo, "--pr", "7", "--title", "T", "--metric", "Load,2,1,ms"]), &dir.0).unwrap();
+    let reply = |args: &[&str]| cli::reply(&strings(args), &dir.0);
+    send("acme/shop");
+    for args in [&["--repo", "shop", "--pr", "7"][..], &["--repo=ACME/Shop", "--pr=#7"], &["--pr", "https://github.com/acme/shop/pull/7"]] {
+        assert_eq!(reply(args), Ok((2, "waiting".into())), "{args:?}");
+    }
+    // Never the answer about somebody else's.
+    let e = reply(&["--repo", "other/shop", "--pr", "7"]).unwrap_err();
+    assert!(e.contains("not in the inbox") && e.contains("acme/shop #7"), "{e}");
+    assert!(reply(&["--repo", "other/shop", "--pr", "https://github.com/acme/shop/pull/7"]).is_err());
+    send("other/shop");
+    let e = reply(&["--repo", "shop", "--pr", "7"]).unwrap_err();
+    assert!(e.contains("acme/shop or other/shop"), "{e}");
+    let d = Decision { revision: 1, verdict: Verdict::Changes, requests: vec!["One\ntwo".into()], head: None, repo: None, merged: false };
+    inbox::answer(&inbox::folder(&dir.0, "acme/shop", 7), Some(&d)).unwrap();
+    let (code, said) = reply(&["--json", "--repo", "acme/shop", "--pr", "7"]).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&said).unwrap();
+    assert_eq!((code, v), (0, serde_json::json!({ "repo": "acme/shop", "pr": 7, "answer": "changes", "requests": ["One\ntwo"], "revision": 1 })));
+    let (code, said) = reply(&["--repo", "other/shop", "--pr", "7", "--json"]).unwrap();
+    assert!(code == 2 && said.contains(r#""answer":"waiting""#));
+}
+
+#[test]
+fn an_option_without_its_value_does_not_take_the_next_one() {
+    let dir = Dir::new("value");
+    let e = cli::add(&strings(&["--repo", "acme/shop", "--pr", "7", "--title", "--ask", "Bigger", "--metric", "Load,2,1,ms"]), &dir.0).unwrap_err();
+    assert_eq!(e, "--title needs a value");
+    let e = cli::add(&strings(&["--repo", "acme/shop", "--pr", "7", "--title", "--ask=Bigger", "--metric", "Load,2,1,ms"]), &dir.0).unwrap_err();
+    assert_eq!(e, "--title needs a value");
+    let e = cli::add(&strings(&["--repo", "acme/shop", "--pr", "7", "--title", "T", "--metric", "Load,2,1,ms", "--json=false"]), &dir.0).unwrap_err();
+    assert_eq!(e, "--json takes no value");
+    assert!(cli::add(&strings(&["--repo", "acme/shop", "--pr", "0", "--title", "T", "--metric", "Load,2,1,ms"]), &dir.0).is_err());
+    assert!(cli::add(&strings(&["--repo", "acme/shop", "--pr", "##7", "--title", "T", "--metric", "Load,2,1,ms"]), &dir.0).is_err());
+    dir.add(&["--metric=Load,2,1,ms", "--ask=a=b"]).unwrap();
+    assert_eq!(inbox::load_all(&dir.0)[0].ask, "a=b");
+    // `-h` / `--help` as an option value is not treated as asking for help.
+    assert_eq!(cli::run(&strings(&["add", "--title", "-h", "--repo", "acme/shop", "--pr", "0"])), Some(1));
+    assert_eq!(cli::run(&strings(&["add", "--title", "--help", "--repo", "acme/shop", "--pr", "0"])), Some(1));
+    for args in [&["add", "--help"][..], &["reply", "-h"], &["help", "add"], &["add", "--json", "--help"]] {
+        assert_eq!(cli::run(&strings(args)), Some(0), "{args:?}");
+    }
+    // Case-insensitive owner/name on rev 2 updates the existing folder instead of making a second one.
+    let said = cli::add(&strings(&["--repo", "ACME/Shop", "--pr", "7", "--metric", "Load,2,1,ms"]), &dir.0).unwrap();
+    assert!(said.contains("acme/shop #7") && inbox::load_all(&dir.0).len() == 1, "{said}");
+    // Wait resolves canonical repo when a decision arrives mid-wait.
+    let dir2 = Dir::new("wait-case");
+    let d_dir = inbox::folder(&dir2.0, "Acme/Shop", 9);
+    let d = Decision { revision: 0, verdict: Verdict::Approved, requests: vec![], head: None, repo: Some("Acme/Shop".into()), merged: false };
+    inbox::answer(&d_dir, Some(&d)).unwrap();
+    let (code, said) = cli::reply(&strings(&["--repo", "shop", "--pr", "9", "--json"]), &dir2.0).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&said).unwrap();
+    assert_eq!((code, v["repo"].as_str(), v["answer"].as_str()), (0, Some("Acme/Shop"), Some("approved")));
 }
 
 #[test]
