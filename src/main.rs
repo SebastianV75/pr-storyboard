@@ -452,6 +452,7 @@ impl App {
             mix(if self.outbox.of(o.at).is_some() { o.at as u64 + 1 } else { 0 });
         }
         mix(self.prs.len() as u64);
+        mix(self.mixed() as u64);
         for (&st, &p) in self.status.iter().zip(&self.prs) {
             mix(status_tag(st));
             mix(p.uid() as u64);
@@ -469,9 +470,14 @@ impl App {
             for st in [Status::New, Status::Decision, Status::Ready] {
                 cache.entries.extend((0..groups.len()).filter(|&i| groups[i] == Some(Group::Decide) && self.status[i] == st));
             }
+            // Among PRs from agents, the samples go last, in each of the two parts.
+            let last = self.mixed();
+            cache.entries.sort_by_key(|&i| last && self.sample(i));
             cache.decide = cache.entries.len();
             let kept = self.kept();
             cache.entries.extend((0..groups.len()).filter(|&i| groups[i] == Some(Group::Waiting) && (self.waiting_open || kept && i == self.sel)));
+            let decide = cache.decide;
+            cache.entries[decide..].sort_by_key(|&i| last && self.sample(i));
             cache.fingerprint = fp;
             cache.valid = true;
         }
@@ -542,6 +548,25 @@ impl App {
 
     pub fn count_in(&self, g: Option<Group>, repo: Option<&str>) -> usize {
         (0..self.prs.len()).filter(|&i| repo.is_none_or(|r| self.prs[i].repo == r) && self.group(i).is_some_and(|is| g.is_none_or(|g| g == is))).count()
+    }
+
+    /// The samples share the list with PRs from agents, as when GitHub is off or signed out.
+    pub fn mixed(&self) -> bool {
+        self.samples && self.stories.iter().any(|s| s.revision > 0)
+    }
+
+    /// A row of the samples, not of anyone's work.
+    pub fn sample(&self, at: usize) -> bool {
+        at < PRS.len()
+    }
+
+    /// The count the window says. Over every repository, samples don't add to real PRs.
+    pub fn shown(&self, g: Option<Group>, repo: Option<&str>) -> usize {
+        let all = self.count_in(g, repo);
+        if repo.is_some() || !self.mixed() {
+            return all;
+        }
+        all - (0..PRS.len()).filter(|&i| self.group(i).is_some_and(|is| g.is_none_or(|g| g == is))).count()
     }
 
     /// Repositories with something open, and the one picked even if it has nothing left.
