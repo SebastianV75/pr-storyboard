@@ -1,6 +1,7 @@
 //! What the window shows, and sample pull requests. The samples are invented; real ones arrive
 //! through the inbox folder and from GitHub.
 
+use crate::artifacts::Gallery;
 use crate::github::Pull;
 use std::path::PathBuf;
 
@@ -46,6 +47,8 @@ pub struct Shots {
     pub before: Option<(PathBuf, [u32; 2])>,
     pub after: (PathBuf, [u32; 2]),
     pub marks: Vec<Mark>,
+    /// They were published on GitHub, in a page that says what they are.
+    pub published: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -63,6 +66,8 @@ pub enum Evidence {
     NoCapture(&'static str),
     Performance(&'static Perf),
     Behavior,
+    /// What was published on the pull request in GitHub.
+    Artifacts(&'static Gallery),
     Code,
     Checks,
     /// What people and bots wrote on GitHub.
@@ -74,7 +79,11 @@ pub enum Evidence {
 impl Evidence {
     /// It is there for whoever wants it. The rest is what the decision is made on, so it starts open.
     pub fn on_demand(&self) -> bool {
-        matches!(self, Evidence::Code | Evidence::Checks | Evidence::Comments | Evidence::Results)
+        match self {
+            // Without captures it is only more to read.
+            Evidence::Artifacts(g) => g.all.is_empty(),
+            e => matches!(e, Evidence::Code | Evidence::Checks | Evidence::Comments | Evidence::Results),
+        }
     }
 
     pub fn name(&self) -> &'static str {
@@ -82,6 +91,7 @@ impl Evidence {
             Evidence::Interface(_) | Evidence::NoCapture(_) => "Interface",
             Evidence::Performance(_) => "Performance",
             Evidence::Behavior => "Behavior",
+            Evidence::Artifacts(_) => "Artifacts",
             Evidence::Code => "Code",
             Evidence::Checks => "Checks",
             Evidence::Comments => "Comments",

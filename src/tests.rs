@@ -721,12 +721,12 @@ fn a_revision_keeps_the_evidence_being_read_and_says_it_changed() {
 
 #[test]
 fn a_long_page_keeps_a_readable_width() {
-    let shots = |w, h| Capture::Shots(Box::leak(Box::new(data::Shots { before: None, after: (PathBuf::new(), [w, h]), marks: Vec::new() })));
+    let shots = |w, h| Capture::Shots(Box::leak(Box::new(data::Shots { before: None, after: (PathBuf::new(), [w, h]), marks: Vec::new(), published: false })));
     for (w, h, width) in [(1280, 800, 1024.0), (1280, 5000, 480.0), (390, 1600, 390.0)] {
         let c = shots(w, h);
-        assert!((capture::tallest(c) / h as f32 * w as f32 - width).abs() < 1.0, "{w}x{h}");
+        assert!((capture::tallest(c, 640.0) / h as f32 * w as f32 - width).abs() < 1.0, "{w}x{h}");
     }
-    assert!(capture::tallest(shots(1280, 90_000)) <= 4000.0);
+    assert!(capture::tallest(shots(1280, 90_000), 640.0) <= 4000.0);
 }
 
 #[test]
@@ -1233,5 +1233,240 @@ fn captures_waiting_at_launch_are_decoded_at_the_size_of_the_window() {
     for i in rt.state.shots.iter().map(|i| i.as_ref().expect("a capture")) {
         i.wait().unwrap();
         assert_eq!(i.with_mip(0, |w, h, _| (w, h)), Some((1024, 640)));
+    }
+}
+
+#[test]
+fn every_row_shows_its_before_and_after_and_lets_go_of_what_left() {
+    let dir = Dir::new("thumbs");
+    let png = |name: &str, x: u32| {
+        let at = dir.0.join(name);
+        std::fs::write(&at, rune::encode_png_rgba8(320, 200, &page(320, 200, &[[x, 40, 60, 40]]).rgba).unwrap()).unwrap();
+        at.to_string_lossy().into_owned()
+    };
+    let (a, b) = (png("a.png", 20), png("b.png", 200));
+    for n in 0..60 {
+        cli::add(&strings(&["--repo", "acme/shop", "--pr", &format!("{}", 100 + n), "--title", "Move the button", "--before", &a, "--after", &b]), &dir.0).unwrap();
+    }
+    let mut s = App::new();
+    s.root = dir.0.clone();
+    s.scale.set(1.0);
+    s.receive(inbox::load_all(&dir.0));
+    s.open(s.visible()[0]);
+    let mut rt = Runtime::new(s, view::view, (1440.0, 900.0), Env::new(true, 1.0));
+    rt.on_key = Some(on_key);
+    settle(&mut rt);
+    let first = format!("thumb-{}", rt.state.pr().key());
+    let [x, _, w, h] = rect(&rt, &first);
+    assert_eq!(([w, h], x < 340.0), (evidence::THUMB, true));
+    for _ in 0..59 {
+        rt.key(KeyEvent::from(Key::Text("j".into())));
+        rt.frame(1.0 / 60.0);
+    }
+    // Going through the whole list keeps only what a window shows.
+    assert!((1..=32).contains(&rt.state.thumbs.borrow().len()), "{}", rt.state.thumbs.borrow().len());
+
+    // The smallest window needs the room for the words.
+    let rt = start_at((960.0, 600.0));
+    assert!(rt.presented(&format!("thumb-{}", rt.state.pr().key())).is_none());
+}
+
+#[test]
+fn the_shortcuts_are_all_on_their_panel_and_none_acts_under_it() {
+    let mut rt = start_at((960.0, 600.0));
+    press(&mut rt, "?");
+    rt.repeat_key(KeyEvent::from(Key::Text("?".into())));
+    let found = rt.a11y_audit_with(&rune::A11yAuditOptions::default().enable(rune::A11yAuditRule::DanglingControls));
+    assert!(found.is_empty(), "{found:#?}");
+    let [x, y, w, h] = rect(&rt, "keys-panel");
+    assert!(x >= 0.0 && y >= 0.0 && x + w <= 960.0 && y + h <= 600.0, "it fits in the smallest window: {:?}", [x, y, w, h]);
+    let (open, count) = (id(&rt), rt.state.count(None));
+    for k in ["j", "m", "a", "r", "h", "w", "s", "[", "u"] {
+        press(&mut rt, k);
+    }
+    assert_eq!((id(&rt), rt.state.count(None), rt.state.composing, rt.state.confirming, rt.state.updates.open, rt.state.keys), (open, count, false, false, false, true));
+    press(&mut rt, "?");
+    assert!(!rt.state.keys);
+    click(&mut rt, "keys");
+    rt.key(KeyEvent::from(Key::Escape));
+    settle(&mut rt);
+    assert!(!rt.state.keys);
+
+    // The README and the panel name the same keys.
+    let read = include_str!("../README.md").split("## Shortcuts").nth(1).unwrap().split("## ").next().unwrap();
+    let there: std::collections::BTreeSet<String> = read.lines().filter(|l| l.starts_with("| `")).flat_map(|l| l.split('|').nth(1).unwrap().split('`').skip(1).step_by(2).map(str::to_lowercase).collect::<Vec<_>>()).filter(|k| k != "⌘").collect();
+    let here: std::collections::BTreeSet<String> = keys::KEYS.iter().flat_map(|g| g.1).flat_map(|k| k.0).filter(|k| **k != "arrows").map(|k| if *k == "⌘" { "ctrl".into() } else { k.to_lowercase() }).collect();
+    assert_eq!(there, here);
+}
+
+#[test]
+fn a_large_window_shows_larger_captures_read_at_that_size() {
+    let dir = Dir::new("large");
+    let png = |name: &str, there: &[[u32; 4]]| {
+        let at = dir.0.join(name);
+        std::fs::write(&at, rune::encode_png_rgba8(2560, 1600, &page(2560, 1600, there).rgba).unwrap()).unwrap();
+        at.to_string_lossy().into_owned()
+    };
+    let (a, b) = (png("a.png", &[]), png("b.png", &[[1500, 40, 600, 400]]));
+    cli::add(&strings(&["--repo", "acme/shop", "--pr", "1", "--title", "Move the button", "--before", &a, "--after", &b]), &dir.0).unwrap();
+    let start = |size: (f32, f32)| {
+        let mut s = App::new();
+        s.root = dir.0.clone();
+        s.scale.set(1.0);
+        s.receive(inbox::load_all(&dir.0));
+        s.open(PRS.len());
+        let mut rt = Runtime::new(s, view::view, size, Env::new(true, 1.0));
+        rt.poll = Some(poll);
+        settle(&mut rt);
+        rt
+    };
+    let read = |rt: &mut Rt| {
+        while let Some(l) = rt.state.larger.clone() {
+            assert!(rt.state.shots[1].is_some(), "what was there stays until the larger one is ready");
+            for i in l.iter().flatten() {
+                i.wait().unwrap();
+            }
+            settle(rt);
+        }
+        let shot = rt.state.shots[1].clone().unwrap();
+        shot.wait().unwrap();
+        (rect(rt, "frame-after")[2], shot.with_mip(0, |w, _, _| w as f32).unwrap())
+    };
+    let seen = |size: (f32, f32)| {
+        let mut rt = start(size);
+        let [_, y, _, h] = rect(&rt, "frame-after");
+        assert!(y + h <= size.1, "all of it is in sight: {y} + {h} in {size:?}");
+        read(&mut rt)
+    };
+    let (usual, large) = (seen((1440.0, 900.0)), seen((2400.0, 1350.0)));
+    assert!(large.0 > usual.0 * 1.3, "{usual:?} {large:?}");
+    assert!(usual.1 >= usual.0 && large.1 >= large.0 && usual.1 <= 1100.0, "no blurry capture, and no more pixels than needed: {usual:?} {large:?}");
+    let between = seen((1920.0, 1080.0));
+    assert!(between.1 >= between.0 && between.1 < large.1, "a window a little larger doesn't pay for the largest: {between:?}");
+
+    // Growing while looking closer keeps every pixel, and reads the fitted ones once.
+    let mut rt = start((1440.0, 900.0));
+    read(&mut rt);
+    // Near the top edge, where the change is.
+    rt.update(|s, _| {
+        s.zoom(1);
+    });
+    let (at, sharp) = (rt.state.at, rt.state.sharp[1].as_ref().map(Image::id));
+    rt.set_viewport((2400.0, 1350.0), 1.0);
+    settle(&mut rt);
+    assert_eq!(read(&mut rt).1, large.1);
+    assert!(sharp.is_some() && rt.state.sharp[1].as_ref().map(Image::id) == sharp);
+    let mut wide = start((2400.0, 1350.0));
+    wide.update(|s, _| {
+        s.zoom(1);
+    });
+    assert!(at != [0.5, 0.5] && wide.state.at == at, "looking closer starts at the change in any window");
+
+    // Maximized in one step, the frame that learns the new size asks for the one that reads it.
+    let mut rt = start((1440.0, 900.0));
+    read(&mut rt);
+    let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = asked.clone();
+    rt.state.wake = Some(std::sync::Arc::new(move || {
+        count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }));
+    rt.set_viewport((2400.0, 1350.0), 1.0);
+    rt.frame(1.0 / 60.0);
+    assert!(asked.load(std::sync::atomic::Ordering::Relaxed) > 0);
+    settle(&mut rt);
+    asked.store(0, std::sync::atomic::Ordering::Relaxed);
+    settle(&mut rt);
+    assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), 0, "and only once");
+}
+
+#[test]
+fn a_capture_on_screen_stays_when_its_file_is_gone_and_the_window_grows() {
+    let dir = Dir::new("large-gone");
+    let at = dir.0.join("after.png");
+    std::fs::write(&at, rune::encode_png_rgba8(2560, 1600, &page(2560, 1600, &[]).rgba).unwrap()).unwrap();
+    cli::add(&strings(&["--repo", "acme/shop", "--pr", "1", "--title", "Move the button", "--after", &at.to_string_lossy()]), &dir.0).unwrap();
+    let mut s = App::new();
+    s.root = dir.0.clone();
+    s.scale.set(1.0);
+    s.receive(inbox::load_all(&dir.0));
+    s.open(PRS.len());
+    let mut rt = Runtime::new(s, view::view, (1440.0, 900.0), Env::new(true, 1.0));
+    rt.poll = Some(poll);
+    settle(&mut rt);
+    let shown = rt.state.shots[1].clone().unwrap();
+    shown.wait().unwrap();
+    // Also the copy kept with the story.
+    let files = |d: &std::path::Path| std::fs::read_dir(d).unwrap().map(|e| e.unwrap().path()).collect::<Vec<_>>();
+    let mut there = files(&dir.0);
+    while let Some(p) = there.pop() {
+        if p.is_dir() {
+            there.extend(files(&p));
+        } else if p.extension().is_some_and(|e| e == "png") {
+            std::fs::remove_file(p).unwrap();
+        }
+    }
+    rt.set_viewport((2400.0, 1350.0), 1.0);
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.shots_size > 0, "it tries to read it larger");
+    // It may have failed already.
+    if let Some(l) = rt.state.larger.clone() {
+        assert!(l[1].as_ref().unwrap().wait().is_err());
+    }
+    settle(&mut rt);
+    assert!(rt.state.larger.is_none());
+    assert_eq!(rt.state.shots[1].as_ref().map(Image::id), Some(shown.id()));
+}
+
+#[test]
+fn the_repository_over_the_list_never_goes_under_the_buttons() {
+    for (size, long) in [(960.0, false), (1100.0, false), (1440.0, false), (960.0, true), (1100.0, true), (1440.0, true)] {
+        let mut s = App::new();
+        // A repository in another account with the same name shows both with the owner.
+        let repo = "harbor-company/harbor-web-storefront";
+        if long {
+            for (at, repo) in [(0, repo), (1, "harbor/harbor-web-storefront")] {
+                s.prs[at] = Box::leak(Box::new(data::Pr { repo, ..*s.prs[at] }));
+            }
+        }
+        s.repo = Some(if long { repo } else { "harbor-web" });
+        let mut rt = Runtime::new(s, view::view, (size, 600.0), Env::new(true, 1.0));
+        settle(&mut rt);
+        let ([x, _, w, _], [next, ..]) = (rect(&rt, "clear-repo"), rect(&rt, "keys"));
+        assert!(w > 60.0 && x + w <= next, "{size} {long}: {x} + {w} and {next}");
+        click(&mut rt, "clear-repo");
+        assert_eq!((rt.state.repo, rt.state.updates.open), (None, false));
+    }
+}
+
+#[test]
+fn a_row_picture_compares_a_change_at_the_edge_and_stays_small() {
+    let dir = Dir::new("thumb-edge");
+    let shot = |name: &str, [w, h]: [u32; 2]| {
+        let at = dir.0.join(name);
+        std::fs::write(&at, rune::encode_png_rgba8(w, h, &page(w, h, &[]).rgba).unwrap()).unwrap();
+        (at, [w, h])
+    };
+    let capture = |before: Option<(std::path::PathBuf, [u32; 2])>, after, rect| {
+        let marks = vec![data::Mark { spot: data::Spot::Changed, rect, label: "" }];
+        Capture::Shots(Box::leak(Box::new(data::Shots { before, after, marks, published: false })))
+    };
+    let (wide, tall) = ([320, 200], [390, 8000]);
+    for left in [0.0, 280.0] {
+        let c = capture(Some(shot("a.png", wide)), shot("b.png", wide), [left, 80.0, 40.0, 40.0]);
+        let k = evidence::thumb_width(c) / 320.0;
+        assert!(((left + 20.0) * k - evidence::thumb_from(c)[0] - evidence::THUMB[0] / 2.0).abs() < 0.01, "the change is where before meets after");
+    }
+    // Without a before only the right half is there, so what is new has to be in it.
+    let c = capture(None, shot("c.png", wide), [0.0, 80.0, 40.0, 40.0]);
+    assert!(-evidence::thumb_from(c)[0] >= evidence::THUMB[0] / 2.0);
+
+    let s = App::new();
+    s.scale.set(2.0);
+    for i in s.thumbs(capture(Some(shot("d.png", tall)), shot("e.png", tall), [0.0, 80.0, 40.0, 40.0])) {
+        let i = i.expect("a picture");
+        i.wait().unwrap();
+        let (w, h) = i.with_mip(0, |w, h, _| (w, h)).unwrap();
+        assert!(w * h <= 410_000, "{w}x{h}");
     }
 }

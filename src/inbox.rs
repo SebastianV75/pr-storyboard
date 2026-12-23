@@ -4,6 +4,7 @@
 
 use crate::data::{Capture, Evidence, Mark, Metric, Perf, Pr, Shots, Spot};
 use crate::flow::Seen;
+use crate::wake;
 use crate::wire::Inbox;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -88,6 +89,29 @@ pub struct Decision {
 
 /// Records an answer in a pull request's folder, or takes it back.
 pub fn answer(dir: &Path, d: Option<&Decision>) -> io::Result<()> {
+    write_answer(dir, d, wake::WAIT)
+}
+
+fn write_answer(dir: &Path, d: Option<&Decision>, wait: u64) -> io::Result<()> {
+    let new = d.filter(|d| d.verdict == Verdict::Changes && wake::state(dir, d).is_none());
+    if let Some(d) = new {
+        if d.repo.is_some() {
+            fs::create_dir_all(dir)?;
+        }
+        // Before the answer, so an agent that reads it right away is known to have it. What waited stays
+        // until this one is saved.
+        let _ = wake::expect(dir, d, wait);
+    }
+    if let Err(e) = put_answer(dir, d) {
+        new.map(|d| wake::withdraw(dir, d));
+        return Err(e);
+    }
+    // The answer is saved, which is what counts: `twoup reply` gives it even if telling can't be noted.
+    let _ = wake::note(dir, d, wait);
+    Ok(())
+}
+
+fn put_answer(dir: &Path, d: Option<&Decision>) -> io::Result<()> {
     match d {
         Some(d) => {
             if d.repo.is_some() {
@@ -104,7 +128,7 @@ pub fn answer(dir: &Path, d: Option<&Decision>) -> io::Result<()> {
 
 /// The same for one that comes back from GitHub: it may be late, and then a newer answer stays.
 pub fn answer_late(dir: &Path, d: &Decision) -> io::Result<()> {
-    if read::<Decision>(&dir.join("decision.json")).is_some_and(|now| now.revision > d.revision) { Ok(()) } else { answer(dir, Some(d)) }
+    if read::<Decision>(&dir.join("decision.json")).is_some_and(|now| now.revision > d.revision) { Ok(()) } else { write_answer(dir, Some(d), 2) }
 }
 
 /// The request made about a pull request nobody sent evidence for. An agent may leave the owner out,
@@ -255,7 +279,7 @@ impl Story {
                 .iter()
                 .map(|r| Mark { spot: Spot::Changed, rect: r.rect, label: r.label.clone().leak() })
                 .collect();
-            evidence.push(Evidence::Interface(Capture::Shots(Box::leak(Box::new(Shots { before: self.before.as_ref().map(at), after: at(after), marks })))));
+            evidence.push(Evidence::Interface(Capture::Shots(Box::leak(Box::new(Shots { before: self.before.as_ref().map(at), after: at(after), marks, published: false })))));
         }
         if !self.metrics.is_empty() {
             let metrics: Vec<Metric> = self
