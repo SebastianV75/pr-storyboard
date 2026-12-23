@@ -14,9 +14,13 @@ export const pr = {
 export type Revision = 1 | 2;
 
 export const size = { w: 880, h: 420 };
+/** The same pages on a narrow screen, where the capture draws them again. */
+export const narrow = { w: 390, h: 420 };
+
+export type Rect = readonly [x: number, y: number, w: number, h: number];
 
 /** The parts that changed in each revision, as `[x, y, w, h]` and in the order of `changed` in src/shoot.rs. */
-export const parts: Record<Revision, readonly (readonly [number, number, number, number])[]> = {
+export const parts: Record<Revision, readonly Rect[]> = {
   1: [
     [536, 360, 312, 48],
     [640, 24, 208, 32],
@@ -39,6 +43,11 @@ export const paint = {
   unpaid: "#9a5b13",
   file: "#f3f5f7",
   fileEdge: "#dde2e6",
+  series: ["#275d8c", "#79b8d1"],
+  newSeries: ["#d9722e", "#7a4fc0"],
+  backdrop: "#dfe4e8",
+  phone: "#23282d",
+  field: "#c3cbd1",
 } as const;
 
 export const invoices = [
@@ -56,3 +65,31 @@ export function replyText(request: string | null) {
 /** What `twoup add` prints: see `add` in src/cli.rs. */
 export const added = (revision: Revision) =>
   `Added ${pr.repo} #${pr.id}, revision ${revision}. ${parts[revision].length} parts changed.`;
+
+/** The diff of revision 1, from the sample in src/data.rs, with little context. */
+export const diff: readonly (readonly ["file" | "gap" | "same" | "added" | "removed", string])[] = [
+  ["file", "api/invoices/export.ts"],
+  ["added", "import { toCsv } from '../csv'"],
+  ["same", ""],
+  ["same", "export async function listInvoices(req: Request) {"],
+  ["same", "  const filters = parseFilters(req.url)"],
+  ["same", "  return db.invoices.findMany({ where: filters })"],
+  ["same", "}"],
+  ["added", "export async function exportInvoices(req: Request) {"],
+  ["added", "  await requireRole(req, 'billing')"],
+  ["added", "  const rows = await db.invoices.findMany()"],
+  ["added", "  return new Response(toCsv(rows), {"],
+  ["added", "    headers: { 'content-type': 'text/csv' },"],
+  ["added", "  })"],
+  ["added", "}"],
+  ["file", "invoices/Toolbar.tsx"],
+  ["removed", "export function Toolbar({ filters }: Props) {"],
+  ["added", "export function Toolbar({ filters, can }: Props) {"],
+  ["gap", "  …"],
+  ["added", "      {can('billing') && ("],
+  ["added", "        <>"],
+  ["added", "          <ExportCsv />"],
+  ["added", "          <ExportPdf />"],
+  ["added", "        </>"],
+  ["added", "      )}"],
+];

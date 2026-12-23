@@ -40,12 +40,20 @@ describe("the line", { concurrency: 4 }, () => {
   const near = (value, expected, room = 0.6) =>
     assert.ok(Math.abs(value - expected) <= room, `${value} should be about ${expected}`);
   const opened = (page) => page.waitForTimeout(1500);
+  /** Sets how fast CSS moves, so a busy machine still finds the opening under way. */
+  const pace = async (page) => {
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Animation.enable");
+    return (playbackRate) => cdp.send("Animation.setPlaybackRate", { playbackRate });
+  };
   const sliders = (page) =>
     page.locator("[data-line-slider]").evaluateAll((all) => all.filter((e) => e.checkVisibility({ visibilityProperty: true })).length);
   const rests = { "#hero": 50, "#look": 62, "#answer": 44, "#queue": 38, "#numbers": 73 };
 
   test("opens once, from the right to its first rest, and the line goes with it", () =>
     visit({}, async (page) => {
+      const rate = await pace(page);
+      await rate(0.1);
       await page.reload({ waitUntil: "commit" });
       await page.locator("#expect").waitFor();
       const [stage, line] = await page.evaluate(() =>
@@ -53,12 +61,14 @@ describe("the line", { concurrency: 4 }, () => {
       );
       assert.ok(stage > 60, `it comes from the right: ${stage}`);
       near(line, stage, 0.01);
+      await rate(1);
       await opened(page);
       near(await at(page, "#hero"), 50);
     }));
 
   test("a scroll takes the opening from where it is", () =>
     visit({}, async (page) => {
+      await (await pace(page))(0.1);
       await page.reload({ waitUntil: "load" });
       const before = await at(page, "#hero");
       await page.mouse.wheel(0, 40);
@@ -85,6 +95,9 @@ describe("the line", { concurrency: 4 }, () => {
 
   test("leaves before the sections without a rest", () =>
     visit({}, async (page) => {
+      // Halfway from 92% to 60% of the window.
+      await scrollTo(page, "#expect", 0.76);
+      near(await page.locator("[data-line-root]").evaluate((e) => Number(getComputedStyle(e).opacity)), 0.5, 0.05);
       await scrollTo(page, "#expect", 0.1);
       assert.ok(await page.locator("[data-line-root]").evaluate((e) => getComputedStyle(e).visibility === "hidden"));
       assert.equal(await sliders(page), 0);
@@ -216,8 +229,13 @@ describe("the line", { concurrency: 4 }, () => {
   test("a wipe that is left behind changes at once and doesn't cross the next section", () =>
     visit({}, async (page) => {
       await ready(page);
-      await page.getByRole("button", { name: "Request changes" }).click();
-      await scrollTo(page, "#queue");
+      // Asked for and left in one go: on a busy machine the line would be across before a second call.
+      await page.getByRole("button", { name: "Request changes" }).evaluate((button) => {
+        button.click();
+        const next = document.querySelector("#queue");
+        scrollTo(0, scrollY + next.getBoundingClientRect().top - innerHeight * 0.2);
+      });
+      await frames(page);
       await page.evaluate(() => (window.path = []));
       await page.getByRole("button", { name: "Start over" }).waitFor({ state: "attached" });
       await page.waitForTimeout(900);

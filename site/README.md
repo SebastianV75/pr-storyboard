@@ -1,12 +1,12 @@
 # Twoup website
 
-One static page, built with Astro, Tailwind and shadcn/ui components on Preact. Only the demo and the copy buttons load JavaScript files, and the theme switch is a short script in the page; the rest is plain HTML.
+One static page, built with Astro, Tailwind and shadcn/ui components on Preact. Only the line and the copy buttons load JavaScript files, and the theme switch is a short script in the page; the rest is plain HTML.
 
 ```sh
 npm ci
 npm run dev      # http://localhost:4321, and every component at /components
 npm run build    # checks types and writes dist/
-npm test         # demo and accessibility, on dist/; needs Chrome or Chromium
+npm test         # behavior and accessibility, on dist/; needs Chrome or Chromium
 ```
 
 `CHROME=/path/to/browser` tells the tests which browser to use.
@@ -53,7 +53,7 @@ In `src/config.ts`, change `release` from `null` to `{ version: "0.1.0" }`. The 
 | Part of the page | File |
 | --- | --- |
 | Header and navigation | `src/components/sections/header.astro` |
-| Headline, main buttons and demo | `src/components/sections/hero.astro` |
+| Headline, main buttons, and the diff next to its page | `src/components/sections/hero.astro` |
 | Works with any agent (`#agents`) | `src/components/sections/agents.astro` |
 | Your GitHub pull requests (`#github`) | `src/components/sections/github.astro` |
 | What to expect (`#expect`) | `src/components/sections/expect.astro` |
@@ -67,7 +67,7 @@ What the page says it does should match [What works today](../README.md#what-wor
 - `src/components/interior/`: from [interior.dev](https://www.interior.dev), MIT. Add more with `npx shadcn@latest add @interior/<name>`, then read the code and move it to the tokens. Leave Interior Pro out, it is paid.
 - `src/components/twoup/`: what is Twoup's own, such as the seam, the headline, a block of commands or a section.
 - `src/components/line/`: the shared pieces of the new landing page. See [The line](#the-line).
-- `src/components/demo/`: the demo. `demo.tsx` holds what happens and `use-seam.ts` moves the seam. It only shows what the app does today: the outlines are the ones `twoup add` finds in those captures, and the commands and their output are the real ones. The agent is scripted, and the page says so. The words and coordinates are in `src/lib/sample.ts`, and `capture.tsx` draws the captures.
+- `src/components/demo/`: the sample pull request. `capture.tsx` draws its pages, wide and narrow, and `diff.tsx` its diff. The rest is the demo that the hero used to have, kept for the section that answers: `demo.tsx` holds what happens and `use-seam.ts` moves the seam. It only shows what the app does today: the outlines are the ones `twoup add` finds in those captures, and the commands and their output are the real ones. The agent is scripted, and the page says so. The words and coordinates are in `src/lib/sample.ts`.
 - `src/reference/`: the page with every token and every component in all its states, at `/components` in `npm run dev`, and the line at work at `/components/line`. It is never built. A new component goes there too. Tailwind doesn't read this folder, so its pages have their own styles.
 - `src/layouts/page.astro`: the metadata, and the theme before anything is painted.
 - `src/assets/fonts/`: the app's Inter, cut down to the characters the page uses, and IBM's own Latin file of Plex Mono, whose license reserves the name for unmodified files. Other characters fall back to a system font.
@@ -76,7 +76,7 @@ What the page says it does should match [What works today](../README.md#what-wor
 
 ## The line
 
-The pieces of [docs/LANDING.md](../docs/LANDING.md), ready for the sections. The published page doesn't use them yet. `npm run dev` shows them still at `/components#line` and at work at `/components/line`.
+The pieces of [docs/LANDING.md](../docs/LANDING.md). The hero is the first section that uses them. `npm run dev` shows them still at `/components#line` and at work at `/components/line`.
 
 ```astro
 <Line />  <!-- once, right before the first section with a rest -->
@@ -91,6 +91,7 @@ The pieces of [docs/LANDING.md](../docs/LANDING.md), ready for the sections. The
 
 | Piece | How to use it |
 | --- | --- |
+| `capture.tsx` (in `demo/`) | `sample` (`invoices`, `file`, `charts`, `picker`), `after` for a revision, `outline` (or `"uncover"`), and `alt`. The file takes `rows` and `kb` for numbers that roll |
 | `line.astro` | Nothing to pass. `lib/line.ts` finds the sections and moves the line. To ask for a wipe from an island: `wipe(element, swap, signal)`; aborting the signal cancels it. The first section has to rest at 50, where the opening ends |
 | `comparison.astro` | `rest`, and `narrow` when it rests elsewhere up to 900 px. It takes the whole width, so put it outside of any container |
 | `stage.tsx` | `before` and `after`, as slots or props, `labels`, a `name` for screen readers and a height. It needs no `client:*` |

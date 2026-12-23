@@ -1,6 +1,7 @@
 ---
 import Agents from "@/components/sections/agents.astro";
 import Expect from "@/components/sections/expect.astro";
+import Line from "@/components/line/line.astro";
 import Footer from "@/components/sections/footer.astro";
 import Github from "@/components/sections/github.astro";
 import Header from "@/components/sections/header.astro";
@@ -14,6 +15,7 @@ import Page from "@/layouts/page.astro";
   <a href="#main" class="sr-only z-skip rounded-control bg-foreground px-3 py-2 text-background focus:not-sr-only focus:absolute focus:top-3 focus:left-3">Skip to content</a>
   <Header />
   <main id="main">
+    <Line />
     <Hero />
     <Agents />
     <Github />
