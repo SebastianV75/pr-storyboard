@@ -1272,6 +1272,55 @@ fn every_row_shows_its_before_and_after_and_lets_go_of_what_left() {
 }
 
 #[test]
+fn the_shortcuts_are_all_on_their_panel_and_none_acts_under_it() {
+    let mut rt = start_at((960.0, 600.0));
+    press(&mut rt, "?");
+    rt.repeat_key(KeyEvent::from(Key::Text("?".into())));
+    let found = rt.a11y_audit_with(&rune::A11yAuditOptions::default().enable(rune::A11yAuditRule::DanglingControls));
+    assert!(found.is_empty(), "{found:#?}");
+    let [x, y, w, h] = rect(&rt, "keys-panel");
+    assert!(x >= 0.0 && y >= 0.0 && x + w <= 960.0 && y + h <= 600.0, "it fits in the smallest window: {:?}", [x, y, w, h]);
+    let (open, count) = (id(&rt), rt.state.count(None));
+    for k in ["j", "m", "a", "r", "h", "w", "s", "[", "u"] {
+        press(&mut rt, k);
+    }
+    assert_eq!((id(&rt), rt.state.count(None), rt.state.composing, rt.state.confirming, rt.state.updates.open, rt.state.keys), (open, count, false, false, false, true));
+    press(&mut rt, "?");
+    assert!(!rt.state.keys);
+    click(&mut rt, "keys");
+    rt.key(KeyEvent::from(Key::Escape));
+    settle(&mut rt);
+    assert!(!rt.state.keys);
+
+    // The README and the panel name the same keys.
+    let read = include_str!("../README.md").split("## Shortcuts").nth(1).unwrap().split("## ").next().unwrap();
+    let there: std::collections::BTreeSet<String> = read.lines().filter(|l| l.starts_with("| `")).flat_map(|l| l.split('|').nth(1).unwrap().split('`').skip(1).step_by(2).map(str::to_lowercase).collect::<Vec<_>>()).filter(|k| k != "⌘").collect();
+    let here: std::collections::BTreeSet<String> = keys::KEYS.iter().flat_map(|g| g.1).flat_map(|k| k.0).filter(|k| **k != "arrows").map(|k| if *k == "⌘" { "ctrl".into() } else { k.to_lowercase() }).collect();
+    assert_eq!(there, here);
+}
+
+#[test]
+fn the_repository_over_the_list_never_goes_under_the_buttons() {
+    for (size, long) in [(960.0, false), (1100.0, false), (1440.0, false), (960.0, true), (1100.0, true), (1440.0, true)] {
+        let mut s = App::new();
+        // A repository in another account with the same name shows both with the owner.
+        let repo = "harbor-company/harbor-web-storefront";
+        if long {
+            for (at, repo) in [(0, repo), (1, "harbor/harbor-web-storefront")] {
+                s.prs[at] = Box::leak(Box::new(data::Pr { repo, ..*s.prs[at] }));
+            }
+        }
+        s.repo = Some(if long { repo } else { "harbor-web" });
+        let mut rt = Runtime::new(s, view::view, (size, 600.0), Env::new(true, 1.0));
+        settle(&mut rt);
+        let ([x, _, w, _], [next, ..]) = (rect(&rt, "clear-repo"), rect(&rt, "keys"));
+        assert!(w > 60.0 && x + w <= next, "{size} {long}: {x} + {w} and {next}");
+        click(&mut rt, "clear-repo");
+        assert_eq!((rt.state.repo, rt.state.updates.open), (None, false));
+    }
+}
+
+#[test]
 fn a_row_picture_compares_a_change_at_the_edge_and_stays_small() {
     let dir = Dir::new("thumb-edge");
     let shot = |name: &str, [w, h]: [u32; 2]| {

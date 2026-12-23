@@ -10,6 +10,7 @@ mod flow;
 mod github;
 mod inbox;
 mod journal;
+mod keys;
 mod link;
 mod notify;
 mod outbox;
@@ -250,6 +251,8 @@ pub struct App {
     prefs: Option<PathBuf>,
     /// The repositories are at the left of the list.
     pub sidebar: bool,
+    /// The shortcuts are up, over everything else.
+    pub keys: bool,
     /// A long description or request is open in full.
     pub whole: bool,
     /// Whether the last frame drew the sidebar, so a toggle always changes what is on screen.
@@ -335,6 +338,7 @@ impl App {
             dark: None,
             prefs: None,
             sidebar: false,
+            keys: false,
             whole: false,
             sidebar_shown: Cell::new(false),
             wide: Cell::new(true),
@@ -1686,6 +1690,15 @@ fn diff_of(p: &Pr) -> DiffState {
 }
 
 fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.keys {
+        // It covers what they are about, so none of them may act.
+        let done = ev.key == Key::Escape || matches!(&ev.key, Key::Text(k) if k == "?");
+        // Held down it would open and close, over and over.
+        if done && !tx.key_repeat() {
+            keys::close(s, tx);
+        }
+        return done;
+    }
     // It covers what the shortcuts are about.
     if s.updates.open {
         // Except a decision that is about to leave: there are only seconds to take it back.
@@ -1769,6 +1782,7 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             "z" => view::undo(s, tx),
             "u" => update_view::show(s, tx),
             "[" => view::toggle_sidebar(s, tx),
+            "?" => keys::show(s, tx),
             "n" => {
                 let n = s.pr().findings.len();
                 if n > 0 && s.listed() {
@@ -1859,7 +1873,7 @@ fn send_orders(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     }
     let (rows, cards) = (s.list_fingerprint(), s.outbox.orders.len());
     let done = s.take_sent();
-    let (ticked, next) = s.outbox.tick(clock, inbox::now(), s.outbox.held || tx.focus_visible() && tx.focus_within("outbox"));
+    let (ticked, next) = s.outbox.tick(clock, inbox::now(), s.outbox.held || s.keys || tx.focus_visible() && tx.focus_within("outbox"));
     match next {
         Some(due) => tx.wake_at_key(OUTBOX_WAKE, due),
         None => tx.cancel_wake(OUTBOX_WAKE),
@@ -1912,7 +1926,7 @@ fn close_notice(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
         tx.wake_at_key(NOTICE_WAKE, due);
         return false;
     }
-    if s.held || tx.focus_within("toast") {
+    if s.held || s.keys || tx.focus_within("toast") {
         s.notice_due = Some(clock + NOTICE_AGAIN);
         // Nor does its request leave while it can be taken back here.
         if let Some(dir) = s.undo.as_ref().and_then(|u| s.home(u.at)) {
@@ -2117,6 +2131,7 @@ fn main() {
                 s.composing = true;
                 s.include = vec![true, false];
             }),
+            ("keys", |s| s.keys = true),
             ("confirm", |s| s.merge()),
             ("merged", |s| {
                 s.open(4);

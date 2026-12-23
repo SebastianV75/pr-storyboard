@@ -201,6 +201,7 @@ While you are not using the window, Twoup tells you when a pull request needs yo
 | `z` | Undo the last answer or postponement, also after its notice is gone. What goes to GitHub, only until it is sent |
 | `u` | Check for updates |
 | `[` | Show or hide the repositories |
+| `?` | Show these shortcuts in the window |
 
 ## Roadmap
 
