@@ -13,8 +13,8 @@ use rune_kit::diff::{Annotation, DiffView, LineRef, Side};
 use rune_kit::{Kit, TextArea};
 
 const SIDEBAR: f32 = 216.0;
-const LIST: f32 = 316.0;
-/// The list in a small window, where the evidence needs the room more.
+/// How wide the list is: with pictures, and in a small window, where the evidence needs the room more.
+const LIST: f32 = 340.0;
 const LIST_NARROW: f32 = 272.0;
 const PAD: f32 = 32.0;
 /// From here on, what was asked and what came back fit next to each other.
@@ -330,7 +330,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let shown = s.sidebar;
     s.sidebar_shown.set(shown);
     let side = shown && wide;
-    let list_w = if w < 1080.0 { LIST_NARROW } else { LIST };
+    let list_w = if w < 1080.0 { LIST_NARROW } else if w < 1280.0 { 316.0 } else { LIST };
     let detail_w = w - if side { SIDEBAR } else { 8.0 } - 8.0 - list_w;
     let inner = (detail_w - PAD * 2.0).min(((h - 360.0) * 2.0).clamp(1040.0, 1320.0));
 
@@ -507,6 +507,8 @@ fn list(s: &App, t: &Theme, w: f32) -> El {
     let dark = t.dark;
     let positions = s.list_positions();
     let total = positions.iter().flatten().count();
+    let pictures = w > LIST_NARROW;
+    let scale = s.scale.get();
     let many = s.repo.is_none() && s.repos().len() > 1;
     let rows = if count == 0 {
         col().w_full().px(8.0).pb(12.0).gap(1.0).child(text("Nothing to decide").font(BODY).color(t.text_3).pl(10.0).mt(8.0))
@@ -543,12 +545,12 @@ fn list(s: &App, t: &Theme, w: f32) -> El {
                             let on = s.sel == i;
                             let (age, said) = (p.age(), summary(s, i));
                             let key = format!("pr-{}", p.key());
-                            memo(&key, (dark, on, many, s.status[i] as u8, (age.as_str(), said.as_str()), p.uid(), s.arrived.contains(&i)), || list_row(s, &t, i, &said, many))
+                            memo(&key, (dark, on, many, s.status[i] as u8, (age.as_str(), said.as_str()), p.uid(), s.arrived.contains(&i), (pictures, scale.to_bits())), || list_row(s, &t, i, &said, many, pictures))
                         }
                     }
                 },
             )
-            .virtual_rows_version(list_fp)
+            .virtual_rows_version(list_fp ^ (u64::from(scale.to_bits()) << 1 | u64::from(pictures)))
             .virtual_row_set_pos(move |i| positions.get(i).copied().flatten().map(|at| (at, Some(total))))
     };
     col()
@@ -665,7 +667,7 @@ fn summary(s: &App, i: usize) -> String {
     flow::sentence(&v)
 }
 
-fn list_row(s: &App, t: &Theme, i: usize, said: &str, many: bool) -> El {
+fn list_row(s: &App, t: &Theme, i: usize, said: &str, many: bool, pictures: bool) -> El {
     let p = s.prs[i];
     let on = s.sel == i;
     let mut e = row()
@@ -697,7 +699,7 @@ fn list_row(s: &App, t: &Theme, i: usize, said: &str, many: bool) -> El {
                 s.open(i);
             }
         })
-        .child(el().pt(1.500).child(tone(t, s.tone(i), 15.0)))
+        .child(if pictures { evidence::thumb(s, t, i) } else { el().pt(1.500).child(tone(t, s.tone(i), 15.0)) })
         .child(
             col()
                 .grow(1.0)
@@ -714,6 +716,7 @@ fn list_row(s: &App, t: &Theme, i: usize, said: &str, many: bool) -> El {
                     row()
                         .w_full()
                         .gap(7.0)
+                        .children(pictures.then(|| el().pt(2.0).child(tone(t, s.tone(i), 13.0))))
                         .children(many.then(|| text(short_name(s, p.repo)).font(MONO.lh(17.0)).color(t.text_3).truncate().max_w(110.0).a11y_hidden()))
                         .child(text(said.to_owned()).font(SMALL.lh(17.0)).color(t.text_2).truncate().min_w(0.0).grow(1.0)),
                 ),
@@ -1015,7 +1018,6 @@ fn step(t: &Theme, what: Step, first: bool) -> El {
 fn meta(s: &App, t: &Theme) -> El {
     let p = s.pr();
     let d = s.diffs[s.sel].files();
-    let (a, r) = d.iter().fold((0, 0), |(a, r), f| (a + f.additions(), r + f.deletions()));
     let small = |x: String| text(x).font(SMALL).color(t.text_2).single_line();
     let mut e = row().flex_wrap().gap(16.0).max_w_full().min_w(0.0).items_center().child(small(format!("{}, {}", p.agent, ago(&p.age()))));
     if let Some(g) = p.github.filter(|g| !g.base.is_empty()) {
@@ -1024,8 +1026,7 @@ fn meta(s: &App, t: &Theme) -> El {
     if let Some(r) = s.story(s.sel).map(|p| p.revision).filter(|r| *r > 1) {
         e = e.child(small(format!("Revision {r}")));
     }
-    // The code may still be on its way, or not be all of it.
-    let (a, r) = p.github.map_or((a, r), |g| (g.additions as usize, g.deletions as usize));
+    let (a, r) = s.lines(s.sel);
     if !d.is_empty() || p.github.is_some() {
         e = e.child(row().gap(6.0).child(small(format!("+{a}"))).child(small(format!("−{r}"))));
     }

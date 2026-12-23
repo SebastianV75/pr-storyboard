@@ -1235,3 +1235,70 @@ fn captures_waiting_at_launch_are_decoded_at_the_size_of_the_window() {
         assert_eq!(i.with_mip(0, |w, h, _| (w, h)), Some((1024, 640)));
     }
 }
+
+#[test]
+fn every_row_shows_its_before_and_after_and_lets_go_of_what_left() {
+    let dir = Dir::new("thumbs");
+    let png = |name: &str, x: u32| {
+        let at = dir.0.join(name);
+        std::fs::write(&at, rune::encode_png_rgba8(320, 200, &page(320, 200, &[[x, 40, 60, 40]]).rgba).unwrap()).unwrap();
+        at.to_string_lossy().into_owned()
+    };
+    let (a, b) = (png("a.png", 20), png("b.png", 200));
+    for n in 0..60 {
+        cli::add(&strings(&["--repo", "acme/shop", "--pr", &format!("{}", 100 + n), "--title", "Move the button", "--before", &a, "--after", &b]), &dir.0).unwrap();
+    }
+    let mut s = App::new();
+    s.root = dir.0.clone();
+    s.scale.set(1.0);
+    s.receive(inbox::load_all(&dir.0));
+    s.open(s.visible()[0]);
+    let mut rt = Runtime::new(s, view::view, (1440.0, 900.0), Env::new(true, 1.0));
+    rt.on_key = Some(on_key);
+    settle(&mut rt);
+    let first = format!("thumb-{}", rt.state.pr().key());
+    let [x, _, w, h] = rect(&rt, &first);
+    assert_eq!(([w, h], x < 340.0), (evidence::THUMB, true));
+    for _ in 0..59 {
+        rt.key(KeyEvent::from(Key::Text("j".into())));
+        rt.frame(1.0 / 60.0);
+    }
+    // Going through the whole list keeps only what a window shows.
+    assert!((1..=32).contains(&rt.state.thumbs.borrow().len()), "{}", rt.state.thumbs.borrow().len());
+
+    // The smallest window needs the room for the words.
+    let rt = start_at((960.0, 600.0));
+    assert!(rt.presented(&format!("thumb-{}", rt.state.pr().key())).is_none());
+}
+
+#[test]
+fn a_row_picture_compares_a_change_at_the_edge_and_stays_small() {
+    let dir = Dir::new("thumb-edge");
+    let shot = |name: &str, [w, h]: [u32; 2]| {
+        let at = dir.0.join(name);
+        std::fs::write(&at, rune::encode_png_rgba8(w, h, &page(w, h, &[]).rgba).unwrap()).unwrap();
+        (at, [w, h])
+    };
+    let capture = |before: Option<(std::path::PathBuf, [u32; 2])>, after, rect| {
+        let marks = vec![data::Mark { spot: data::Spot::Changed, rect, label: "" }];
+        Capture::Shots(Box::leak(Box::new(data::Shots { before, after, marks })))
+    };
+    let (wide, tall) = ([320, 200], [390, 8000]);
+    for left in [0.0, 280.0] {
+        let c = capture(Some(shot("a.png", wide)), shot("b.png", wide), [left, 80.0, 40.0, 40.0]);
+        let k = evidence::thumb_width(c) / 320.0;
+        assert!(((left + 20.0) * k - evidence::thumb_from(c)[0] - evidence::THUMB[0] / 2.0).abs() < 0.01, "the change is where before meets after");
+    }
+    // Without a before only the right half is there, so what is new has to be in it.
+    let c = capture(None, shot("c.png", wide), [0.0, 80.0, 40.0, 40.0]);
+    assert!(-evidence::thumb_from(c)[0] >= evidence::THUMB[0] / 2.0);
+
+    let s = App::new();
+    s.scale.set(2.0);
+    for i in s.thumbs(capture(Some(shot("d.png", tall)), shot("e.png", tall), [0.0, 80.0, 40.0, 40.0])) {
+        let i = i.expect("a picture");
+        i.wait().unwrap();
+        let (w, h) = i.with_mip(0, |w, h, _| (w, h)).unwrap();
+        assert!(w * h <= 410_000, "{w}x{h}");
+    }
+}
