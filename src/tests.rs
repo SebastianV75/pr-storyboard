@@ -1445,7 +1445,7 @@ fn a_capture_on_screen_stays_when_its_file_is_gone_and_the_window_grows() {
 }
 
 #[test]
-fn the_repository_over_the_list_never_goes_under_the_buttons() {
+fn the_repository_over_the_list_fits_in_the_sidebar() {
     for (size, long) in [(960.0, false), (1100.0, false), (1440.0, false), (960.0, true), (1100.0, true), (1440.0, true)] {
         let mut s = App::new();
         // A repository in another account with the same name shows both with the owner.
@@ -1458,9 +1458,10 @@ fn the_repository_over_the_list_never_goes_under_the_buttons() {
         s.repo = Some(if long { repo } else { "harbor-web" });
         let mut rt = Runtime::new(s, view::view, (size, 600.0), Env::new(true, 1.0));
         settle(&mut rt);
-        let ([x, _, w, _], [next, ..]) = (rect(&rt, "clear-repo"), rect(&rt, "keys"));
-        assert!(w > 60.0 && x + w <= next, "{size} {long}: {x} + {w} and {next}");
-        click(&mut rt, "clear-repo");
+        let ([sx, _, sw, _], [x, _, w, _]) = (rect(&rt, "sidebar"), rect(&rt, "repos"));
+        assert!(w > 60.0 && x >= sx && x + w <= sx + sw, "{size} {long}: {x} + {w} in {sx} + {sw}");
+        click(&mut rt, "repos");
+        click(&mut rt, "nav-all");
         assert_eq!((rt.state.repo, rt.state.updates.open), (None, false));
     }
 }
