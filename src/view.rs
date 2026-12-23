@@ -178,8 +178,9 @@ pub fn ask_captures(s: &mut App, tx: &mut Tx) {
 
 /// Opens the PR on GitHub, in the browser.
 pub fn open_there(s: &mut App, tx: &mut Tx) {
-    let Some(url) = s.pr().github.map(|g| g.url.as_str()).filter(|u| u.starts_with(github::SITE)) else { return };
-    open_page(s, url, tx);
+    let ended = || s.ended(s.sel).map(|t| format!("{}{}/pull/{}", github::SITE, t.repo, s.pr().id));
+    let Some(url) = s.pr().github.map(|g| g.url.clone()).or_else(ended).filter(|u| u.starts_with(github::SITE)) else { return };
+    open_page(s, &url, tx);
 }
 
 pub fn open_page(s: &mut App, url: &str, tx: &mut Tx) {
@@ -647,7 +648,7 @@ fn waiting_part(s: &App, t: &Theme, n: usize, small: bool, h: f32) -> El {
     let after = row().gap(8.0).items_center().child(text(n.to_string()).font(SMALL).color(t.text_3).single_line().a11y_hidden()).child(keycap(t, "W", false).a11y_hidden());
     let head = nav(t, "waiting", if open { DOWN } else { RIGHT }, "Waiting", after)
         .label(format!("Waiting, {n}"))
-        .help("Checks running, drafts, requests on their way and what you postponed")
+        .help("Checks running, drafts, requests on their way, what you postponed, and what was merged or closed on GitHub in the last day")
         .expanded(open)
         .shortcut_hint("W")
         .on_press(toggle_waiting);
@@ -672,6 +673,9 @@ pub fn ago(age: &str) -> String {
 
 /// Why a PR waits, or nothing if it doesn't.
 fn waits(s: &App, i: usize) -> Option<String> {
+    if let Some(t) = s.ended(i).filter(|_| s.outbox.of(i).is_none()) {
+        return Some(if t.state == github::State::Merged { "Merged on GitHub" } else { "Closed on GitHub" }.into());
+    }
     if let Some(until) = s.later.get(&i) {
         return Some(format!("Postponed, {}", flow::back_in(until.saturating_sub(crate::inbox::now()))));
     }

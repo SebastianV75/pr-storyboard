@@ -3,7 +3,7 @@
 What an agent runs. `twoup help` lists every option; *Connect your agent* in the README shows how it is used.
 
 - `add` puts a pull request in the inbox with before and after captures, marks and metrics.
-- `reply` prints `waiting`, `approved`, `merged`, or `changes` and the requests. Exit codes: `0`
+- `reply` prints `waiting`, `approved`, `merged`, `closed`, or `changes` and the requests. Exit codes: `0`
   done or answered, `2` still waiting, `1` error.
 - `setup` writes the steps in the `AGENTS.md` or `CLAUDE.md` of a project, after asking, and `--undo` takes
   them out. Try it on a throwaway repository, never on this one. Exit code `2` means nothing was written.
@@ -31,5 +31,5 @@ $E/bin/twoup reply --repo acme/shop --pr 12 --wait 2; echo "exit $?"   # waiting
 - HTML files and addresses are captured with a Chromium-based browser (`TWOUP_BROWSER` names
   another). PNGs need none.
 - Give `--repo`, `--pr` and `--title`, or `add` asks `gh` about the branch you are on.
-- Only the window writes an answer. `approved`, `merged` and `changes` are covered by `cargo test`.
+- Only the window writes an answer. `approved`, `merged`, `closed` and `changes` are covered by `cargo test`.
 - `reply --wait` blocks until the time is up: keep it short.

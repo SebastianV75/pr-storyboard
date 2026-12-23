@@ -33,7 +33,7 @@ use artifacts::{Gallery, Told, Want};
 use data::{Capture, Evidence, PRS, Pr, Spot, Status};
 use flow::{Group, Seen, Step, Tone};
 use github::{Ci, Line, Look, News, Pull, Trouble};
-use inbox::{Decision, Story, Verdict};
+use inbox::{Decision, Story, There, Verdict};
 use outbox::{Act, Doubt, Outbox, Yes};
 use request::Request;
 use rune::tok::motion;
@@ -207,6 +207,8 @@ pub struct App {
     /// Which version of the open PR has been looked at, and which one is being looked at since when.
     looked: usize,
     looking: Option<(usize, f64)>,
+    /// Rows with an agent's evidence whose PR was merged or closed on GitHub.
+    ended: HashMap<usize, There>,
     /// Rows put away, and until when, in seconds since 1970.
     pub later: HashMap<usize, u64>,
     pub repo: Option<&'static str>,
@@ -327,6 +329,7 @@ impl App {
             base: None,
             looked: 0,
             looking: None,
+            ended: HashMap::new(),
             later: HashMap::new(),
             repo: None,
             sel: 0,
@@ -434,6 +437,7 @@ impl App {
         };
         mix(self.waiting_open as u64);
         mix(self.later.keys().fold(self.later.len() as u64, |h, &at| h ^ (at as u64 + 1).wrapping_mul(0x9e3779b97f4a7c15)));
+        mix((0..if self.ended.is_empty() { 0 } else { self.prs.len() }).filter(|&at| self.group(at).is_some() && self.ended.contains_key(&at)).fold(0, |h, at| h ^ (at as u64 + 1).wrapping_mul(0x9e3779b97f4a7c15)));
         // Only a row that is there because it is open: any other one would draw the list again at each step.
         mix(if self.kept() { self.sel as u64 + 1 } else { 0 });
         if let Some(r) = self.repo {
@@ -495,6 +499,7 @@ impl App {
         match self.status[at] {
             Status::Merged => None,
             _ if self.outbox.of(at).is_some() => Some(Group::Waiting),
+            _ if let Some(t) = self.ended.get(&at) => (t.since + flow::ENDED > inbox::now()).then_some(Group::Waiting),
             Status::Agent => Some(Group::Waiting),
             _ if self.later.contains_key(&at) => Some(Group::Waiting),
             st => Some(match self.on_github(at) {
@@ -564,6 +569,7 @@ impl App {
                     None => {
                         self.status[at] = Status::Merged;
                         self.later.remove(&at);
+                        self.ended.remove(&at);
                     }
                 }
                 self.undo.take_if(|u| u.at == at);
@@ -614,11 +620,13 @@ impl App {
                     self.show_again(open);
                     self.news = (status == Status::New).then(|| if known.is_some() { format!("Updated just now to revision {revision}") } else { format!("{} sent its evidence", pr.agent) });
                 }
+                self.end(at);
             } else {
                 self.arrived.insert(self.prs.len());
                 self.stories.push(n);
                 self.places.push(self.prs.len());
                 self.add(pr, status, asked);
+                self.end(self.prs.len() - 1);
             }
         }
         if self.github.examples && self.stories.iter().any(|s| s.revision > 0) {
@@ -651,12 +659,41 @@ impl App {
         self.prs[at].github.filter(|_| !self.github.closed.contains(&at))
     }
 
+    /// What became of a PR with evidence on GitHub, if it isn't open there.
+    pub fn ended(&self, at: usize) -> Option<&There> {
+        self.ended.get(&at)
+    }
+
+    /// The same, as the folder says it now. An answer that took it out of the list goes first.
+    fn ended_now(&self, at: usize) -> Option<There> {
+        let s = self.story(at).filter(|_| self.on_github(at).is_none() && self.status[at] != Status::Merged)?;
+        inbox::ended(&inbox::folder(&self.root, &s.repo, s.pr))
+    }
+
+    /// Leaves nothing to decide about a PR that was merged or closed on GitHub.
+    fn end(&mut self, at: usize) {
+        let was = self.ended.remove(&at);
+        let Some(now) = self.ended_now(at) else { return };
+        (self.status[at], self.asked[at]) = (Status::New, Vec::new());
+        self.later.remove(&at);
+        self.undo.take_if(|u| u.at == at);
+        if self.sel == at && was.as_ref() != Some(&now) {
+            self.put_away();
+            self.confirming = false;
+            self.news = Some(format!("#{} was {} on GitHub", self.prs[at].id, if now.state == github::State::Merged { "merged" } else { "closed" }));
+        }
+        self.ended.insert(at, now);
+    }
+
     /// What the open PR asks for first, and the other way to go if there is one.
     pub fn steps(&self) -> (Step, Option<Step>) {
         let (at, st) = (self.sel, self.status[self.sel]);
         let g = self.on_github(at);
         if let Some(o) = self.outbox.of(at) {
             return (if o.stage == outbox::Stage::Waiting { Step::Undo } else { Step::Open }, None);
+        }
+        if self.ended.contains_key(&at) {
+            return (Step::Open, None);
         }
         if self.later.contains_key(&at) {
             return (Step::Resume, None);
@@ -805,6 +842,7 @@ impl App {
                 self.status[at] = Status::Merged;
                 self.github.closed.insert(at);
                 self.later.remove(&at);
+                self.ended.remove(&at);
                 self.undo.take_if(|u| u.at == at);
                 self.outbox.returned.remove(&at);
                 return;
@@ -859,6 +897,7 @@ impl App {
                 self.news = Some(format!("New commits on #{}", self.prs[at].id));
             }
         }
+        self.end(at);
     }
 
     /// The answer that still counts for a PR: to its story, or to what GitHub has if nobody sent one.
@@ -1136,6 +1175,12 @@ impl App {
             // The rows have a picture of what was published, if it was read before.
             for p in pulls.iter().filter(|_| first) {
                 let _ = line.want.send(Want::Kept(p.clone()));
+            }
+        }
+        for at in self.places.clone() {
+            // Found out later than when it left the list, or open again without coming back to it.
+            if self.on_github(at).is_none() && self.ended_now(at).as_ref() != self.ended(at) {
+                self.place(at, None);
             }
         }
         self.github.inbox = Some(now);
@@ -1562,7 +1607,7 @@ impl App {
 
     /// The open PR can be decided: it is in the list and nothing about it is on its way.
     pub fn decidable(&self) -> bool {
-        self.listed() && self.outbox.of(self.sel).is_none() && matches!(self.status[self.sel], Status::New | Status::Decision | Status::Ready)
+        self.listed() && self.outbox.of(self.sel).is_none() && !self.ended.contains_key(&self.sel) && matches!(self.status[self.sel], Status::New | Status::Decision | Status::Ready)
     }
 
     /// Says yes to the open PR, whatever that is for it. Asks first if there is a reason to.

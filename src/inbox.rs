@@ -4,6 +4,7 @@
 
 use crate::data::{Capture, Evidence, Mark, Metric, Perf, Pr, Shots, Spot};
 use crate::flow::Seen;
+use crate::github::State;
 use crate::wake;
 use crate::wire::Inbox;
 use serde::{Deserialize, Serialize};
@@ -85,6 +86,31 @@ pub struct Decision {
     /// It was merged on GitHub from here. The list there may take a while to say so.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub merged: bool,
+}
+
+/// What GitHub says about a pull request that isn't in the list there, kept in its folder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct There {
+    /// `owner/name`: the agent may have left the owner out.
+    pub repo: String,
+    pub state: State,
+    /// When Twoup found out, in seconds since 1970.
+    pub since: u64,
+}
+
+const THERE: &str = "there.json";
+
+pub fn there(dir: &Path) -> Option<There> {
+    read(&dir.join(THERE))
+}
+
+pub fn keep_there(dir: &Path, t: &There) -> io::Result<()> {
+    keep(dir, THERE, t)
+}
+
+/// The same, if it was merged or closed there.
+pub fn ended(dir: &Path) -> Option<There> {
+    there(dir).filter(|t| t.state != State::Open)
 }
 
 /// Records an answer in a pull request's folder, or takes it back.
