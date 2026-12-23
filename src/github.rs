@@ -5,7 +5,7 @@
 //! What was read is kept next to the inbox, so the window opens with it and works without network.
 
 use crate::data::{Evidence, Pr};
-use crate::inbox::{keep, now, read};
+use crate::inbox::{self, There, Verdict, keep, now, read};
 use rune::Waker;
 use rune_kit::diff::{FileDiff, FileStatus, parse};
 use serde::de::DeserializeOwned;
@@ -498,6 +498,20 @@ impl Gh {
         Ok((listed(&a.body)?, a.until))
     }
 
+    /// What each of these is now, by repository and number, and until when to leave GitHub alone. Nothing
+    /// for one it doesn't tell about.
+    fn states(&self, of: &[(String, u32)]) -> Result<(Vec<Option<State>>, Option<u64>), Trouble> {
+        let mut query = "query states {".to_owned();
+        for (i, (repo, number)) in of.iter().enumerate() {
+            // The names go into the query, so nothing else may.
+            let (owner, name) = repo.split_once('/').filter(|_| own_name(repo)).ok_or_else(odd_name)?;
+            query += &format!(" p{i}: repository(owner: \"{owner}\", name: \"{name}\") {{ pullRequest(number: {number}) {{ state }} }}");
+        }
+        let a = self.api(&["graphql", "--raw-field", &format!("query={query} }}")])?;
+        let v: Value = serde_json::from_str(&a.body).map_err(|_| Trouble::Other("the answer could not be read".into()))?;
+        Ok(((0..of.len()).map(|i| state(&v["data"][format!("p{i}")]["pullRequest"])).collect(), a.until))
+    }
+
     /// Asks `query` about a pull request, and until when to leave GitHub alone.
     pub fn about(&self, query: &str, p: &Pull) -> Result<(String, Option<u64>), Trouble> {
         p.api().ok_or_else(odd_name)?;
@@ -645,12 +659,7 @@ fn one(body: &str) -> Result<Now, Trouble> {
     let p = &repo["pullRequest"];
     let login = v["data"]["viewer"]["login"].as_str().unwrap_or_default();
     let Some(pull) = pull(p, login).filter(|_| !login.is_empty()) else { return Err(left_out(error, "the pull request was not in the answer")) };
-    let state = match p["state"].as_str() {
-        Some("OPEN") => State::Open,
-        Some("MERGED") => State::Merged,
-        Some("CLOSED") => State::Closed,
-        _ => return Err(Trouble::Other("the answer could not be read".into())),
-    };
+    let state = state(p).ok_or_else(|| Trouble::Other("the answer could not be read".into()))?;
     let ways = [("SQUASH", "squashMergeAllowed", "squash"), ("MERGE", "mergeCommitAllowed", "merge"), ("REBASE", "rebaseMergeAllowed", "rebase")];
     let allowed = || ways.iter().filter(|w| repo[w.1] == true);
     let method = allowed().find(|w| repo["viewerDefaultMergeMethod"] == w.0).or(allowed().next()).map_or("merge", |w| w.2);
@@ -666,6 +675,15 @@ fn one(body: &str) -> Result<Now, Trouble> {
         method,
         review: last.map(|r| (text(&r["state"]), text(&r["body"]), text(&r["commit"]["oid"]))),
     })
+}
+
+fn state(p: &Value) -> Option<State> {
+    match p["state"].as_str()? {
+        "OPEN" => Some(State::Open),
+        "MERGED" => Some(State::Merged),
+        "CLOSED" => Some(State::Closed),
+        _ => None,
+    }
 }
 
 fn warnings(p: &Value) -> Option<Vec<Warning>> {
@@ -1206,6 +1224,9 @@ pub fn watch_list(dir: &Path, gh: impl Fn() -> Option<Gh>, looks: &Receiver<Look
                     let _ = keep(dir, "inbox.json", &i);
                 }
                 forget(dir, &i);
+                if let (None, Some(gh), Some(root)) = (until, gh(), dir.parent()) {
+                    pace.until = follow(root, &gh, &i, last.as_ref());
+                }
                 last = Some(i.clone());
                 News::Inbox(i)
             }
@@ -1224,6 +1245,59 @@ pub fn watch_list(dir: &Path, gh: impl Fn() -> Option<Gh>, looks: &Receiver<Look
             return;
         }
     }
+}
+
+/// Finds out what became of the PRs in the inbox that still wait and aren't in the list. Not being
+/// there says little: it may only be that nobody asks for your review anymore. Returns until when to
+/// leave GitHub alone. What can't be read now is asked for again with the next list.
+fn follow(root: &Path, gh: &Gh, i: &Inbox, last: Option<&Inbox>) -> Option<u64> {
+    const AT_ONCE: usize = 50;
+    let all = inbox::everything(root);
+    let stories = all.stories.iter().filter(|(_, d)| d.as_ref().is_none_or(|d| d.verdict == Verdict::Changes)).map(|(s, _)| (s.repo.as_str(), s.pr));
+    let asked = all.asked.iter().filter(|(_, d)| d.verdict == Verdict::Changes).filter_map(|(pr, d)| Some((d.repo.as_deref()?, *pr)));
+    let mut todo = Vec::new();
+    for (repo, pr) in stories.chain(asked) {
+        let dir = inbox::folder(root, repo, pr);
+        let was = inbox::there(&dir);
+        if i.pulls.iter().any(|p| p.named(repo, pr)) {
+            if let Some(t) = was.filter(|t| t.state != State::Open) {
+                // Opened again.
+                let _ = inbox::keep_there(&dir, &There { state: State::Open, since: now(), ..t });
+            }
+            continue;
+        }
+        if was.as_ref().is_some_and(|t| t.state == State::Merged) {
+            continue;
+        }
+        let known = || {
+            let mut found = last?.pulls.iter().filter(|p| p.named(repo, pr));
+            let p = found.next().filter(|_| found.next().is_none())?;
+            // The next list won't know its whole name anymore.
+            let _ = inbox::keep_there(&dir, &There { repo: p.repo.clone(), state: State::Open, since: now() });
+            Some(p.repo.clone())
+        };
+        let whole = was.as_ref().map(|t| t.repo.clone()).or_else(|| own_name(repo).then(|| repo.to_owned())).or_else(known);
+        if let Some(whole) = whole.filter(|r| own_name(r)) {
+            todo.push((dir, was.map(|t| t.state), (whole, pr)));
+        }
+    }
+    for some in todo.chunks(AT_ONCE) {
+        let of: Vec<_> = some.iter().map(|t| t.2.clone()).collect();
+        let (states, until) = match gh.states(&of) {
+            Ok(v) => v,
+            Err(Trouble::Limited(u)) => return Some(u),
+            Err(_) => return None,
+        };
+        for ((dir, was, (repo, _)), state) in some.iter().zip(states) {
+            if let Some(state) = state.filter(|s| *s != was.unwrap_or(State::Open)) {
+                let _ = inbox::keep_there(dir, &There { repo: repo.clone(), state, since: now() });
+            }
+        }
+        if until.is_some() {
+            return until;
+        }
+    }
+    None
 }
 
 /// After each push GitHub takes a while to say whether it can be merged, and it asks itself again

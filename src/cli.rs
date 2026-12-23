@@ -1,6 +1,6 @@
 //! What agents run: `add` puts a PR in the inbox with its captures, `reply` reads the answer.
 
-use crate::github;
+use crate::github::{self, State};
 use crate::here::{self, Found};
 use crate::inbox::{self, Decision, Number, Region, Shot, Story, Verdict};
 use crate::{link, service, setup, shoot, wake};
@@ -48,10 +48,11 @@ reply
   --wait SECONDS              Wait for an answer up to this long
   --repo OWNER/NAME --pr NUMBER   Which PR. Left out, they come from the branch you are on, with gh.
   --json                      Print {\"repo\", \"pr\", \"answer\", \"requests\", \"revision\"} as JSON; an answer
-                              names its revision, \"waiting\" does not
+                              names its revision, \"waiting\" and \"closed\" do not
 
-reply prints \"waiting\", \"approved\", \"merged\", or \"changes\" followed by one request per line. A
-request that takes several lines goes on with two spaces in front. The answer is about the last
+reply prints \"waiting\", \"approved\", \"merged\", \"closed\", or \"changes\" followed by one request per
+line. A request that takes several lines goes on with two spaces in front. \"merged\" and \"closed\" mean
+the pull request is no longer open on GitHub. The answer is about the last
 revision you sent. It also prints what was decided about a pull request on GitHub that nobody
 sent evidence for.
 ";
@@ -86,6 +87,7 @@ branch of the pull request, after opening it:
    If your tool stops commands sooner, wait less and run it again while it says \"waiting\".
    \"changes\": make them, push, and run add with --after; it remembers the rest.
    \"approved\": it is still open; merging is up to the person. \"merged\": they merged it.
+   \"closed\": it was closed without merging; stop there.
 
 Without gh, add --repo OWNER/NAME --pr NUMBER --title TITLE. reply also works for a pull request
 you sent nothing for; there, a request stays until Twoup reads your push, about a minute: do it once.";
@@ -385,6 +387,10 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
         }
     } else {
         story.save(root).map_err(|e| format!("can't save the story: {e}"))?;
+        // It may have been opened again since. If not, the next look at GitHub says so.
+        if let Some(t) = inbox::ended(&dir).filter(|t| t.state == State::Closed) {
+            let _ = inbox::keep_there(&dir, &inbox::There { state: State::Open, ..t });
+        }
         // The window may still be showing the last revision, but not the one before it.
         for side in ["before", "after"] {
             let _ = fs::remove_file(dir.join(format!("{side}-{}.png", revision.saturating_sub(2))));
@@ -459,7 +465,8 @@ pub fn answer(root: &Path, repo: &str, pr: u32) -> Result<Option<Decision>, Stri
         return Err(format!("{repo} #{pr} is not in the inbox{}", inbox::near(root, repo, pr)));
     }
     // A push answers a request, and one that is closed asks for nothing.
-    Ok(asked.filter(|d| d.merged || now.as_ref().map_or(true, |head| *head == d.head)))
+    let ended = inbox::ended(&inbox::folder(root, whole, pr)).is_some();
+    Ok(asked.filter(|d| d.merged || !ended && now.as_ref().map_or(true, |head| *head == d.head)))
 }
 
 #[cfg(test)]
@@ -495,6 +502,10 @@ fn read_reply(args: &[String], root: &Path) -> Result<Reply, String> {
             };
             let dir = inbox::folder(root, canonical, pr);
             return Ok((0, said, Some((dir, d))));
+        }
+        // Nobody will answer it anymore.
+        if let Some(t) = inbox::ended(&inbox::folder(root, &repo, pr)) {
+            return Ok((0, word(&repo, if t.state == State::Merged { "merged" } else { "closed" }, None), None));
         }
         if Instant::now() >= end {
             return Ok((2, word(&repo, "waiting", None), None));

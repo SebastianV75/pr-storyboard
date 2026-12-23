@@ -720,11 +720,18 @@ fn evidence_joins_the_pr_it_is_about_whichever_comes_first() {
         s.undo();
         assert_eq!(s.status[at], Status::New);
 
-        // Merged there: the story goes on by itself.
+        // It left the list, which alone doesn't say why: the story goes on by itself.
         let mut i = fake.inbox();
         i.pulls.remove(0);
-        s.hear(News::Inbox(i));
+        s.hear(News::Inbox(i.clone()));
         assert!(s.on_github(at).is_none() && s.status[at] == Status::New && s.pr().evidence.len() == 1);
+        assert_eq!(s.group(at), Some(Group::Decide));
+
+        // Merged there: there is nothing left to decide, and its evidence can still be read.
+        let dir = inbox::folder(&fake.0, "twoup", 4);
+        inbox::keep_there(&dir, &There { repo: "SebastianV75/twoup".into(), state: State::Merged, since: now() }).unwrap();
+        s.hear(News::Inbox(i));
+        assert!(s.group(at) == Some(Group::Waiting) && !s.decidable() && s.pr().evidence.len() == 1);
     }
 }
 
@@ -1396,4 +1403,125 @@ fn live() {
         let told = crate::request::ask(&dir, &find().unwrap(), p, &mut 0);
         println!("    {:?} linked issues in {:?}, trouble {:?}", told.request.map(|r| r.issues.len()), start.elapsed(), told.trouble);
     }
+}
+
+/// Reads the list once more as the window does, with PR 4 no longer in it and `state` as its own.
+fn gone(fake: &Fake, s: &mut App, state: &str) {
+    let mut v: Value = serde_json::from_str(include_str!("fixtures/github/inbox.json")).unwrap();
+    v["data"]["mine"]["nodes"].as_array_mut().unwrap().retain(|p| state == "listed" || p["number"] != 4);
+    fake.set("inbox.json", &v.to_string());
+    fake.set("states.json", &json!({ "data": { "p0": { "pullRequest": { "state": state } } } }).to_string());
+    look(fake, s);
+}
+
+/// Opens the line to GitHub and takes in what was kept, if anything, and what is read now.
+fn look(fake: &Fake, s: &mut App) {
+    let kept = fake.0.join("github/inbox.json").exists();
+    if kept {
+        age(fake);
+    }
+    let bin = fake.0.join("gh");
+    let line = watch(&fake.0, move || Some(Gh::at(bin.clone())), Arc::new(|| {}));
+    for _ in 0..1 + usize::from(kept) {
+        s.hear(next(&line.news));
+    }
+}
+
+/// An app that opens now, with what is in the folder.
+fn opened(fake: &Fake) -> App {
+    let mut s = fake.app();
+    s.receive(inbox::load_all(&fake.0));
+    s
+}
+
+fn numbered(s: &App, n: u32) -> usize {
+    (PRS.len()..s.prs.len()).find(|&at| s.prs[at].id == n).unwrap()
+}
+
+#[test]
+fn evidence_of_a_pr_merged_or_closed_on_github_says_so() {
+    for (state, said, word) in [("MERGED", "Merged on GitHub", "merged"), ("CLOSED", "Closed on GitHub", "closed")] {
+        for repo in ["twoup", "SebastianV75/twoup"] {
+            let fake = Fake::new(&format!("over-{word}-{}", repo.len()));
+            let reply = || crate::cli::reply(&["--repo", repo, "--pr", "4"].map(String::from), &fake.0).unwrap();
+            send(&fake, repo, "4");
+            let mut s = opened(&fake);
+            look(&fake, &mut s);
+            let at = row(&s, 4);
+            s.open(at);
+            assert_eq!((s.group(at), reply()), (Some(Group::Decide), (2, "waiting".into())));
+
+            // It ends while it is being read, and stays there to be read.
+            s.start_request();
+            gone(&fake, &mut s, state);
+            assert_eq!((s.sel, s.group(at), s.composing, s.decidable()), (at, Some(Group::Waiting), false, false));
+            assert_eq!((s.steps(), reply()), ((Step::Open, None), (0, word.into())));
+            let mut rt = window(s, (1440.0, 900.0));
+            let all = words(&mut rt);
+            assert!(all.contains(said) && all.contains("Open on GitHub") && !all.contains("Request changes"), "{all}");
+            for k in ["a", "m", "r", "h"] {
+                press(&mut rt, k);
+            }
+            assert_eq!((rt.state.group(at), reply()), (Some(Group::Waiting), (0, word.into())), "nothing decides it anymore");
+
+            // The same after opening the window again, and with GitHub out of reach.
+            fake.set("mode", "offline");
+            let mut s = opened(&fake);
+            look(&fake, &mut s);
+            let at = numbered(&s, 4);
+            assert_eq!(s.group(at), Some(Group::Waiting));
+            s.open(at);
+            s.waiting_open = true;
+            assert!(words(&mut window(s, (960.0, 600.0))).contains(said));
+            fake.set("mode", "");
+
+            // It is not kept in sight forever.
+            inbox::LATER.set(flow::LATER + 60);
+            assert_eq!(opened(&fake).group(at), None);
+            assert_eq!(reply(), (0, word.into()));
+            inbox::LATER.set(0);
+
+            if state == "CLOSED" {
+                // Opened again there: it is to be decided again.
+                let mut s = opened(&fake);
+                gone(&fake, &mut s, "listed");
+                assert_eq!((s.group(row(&s, 4)), reply()), (Some(Group::Decide), (2, "waiting".into())));
+            }
+        }
+    }
+}
+
+#[test]
+fn leaving_the_list_is_not_taken_for_being_closed() {
+    let fake = Fake::new("still-open");
+    let reply = || crate::cli::reply(&["--repo", "twoup", "--pr", "4"].map(String::from), &fake.0).unwrap();
+    send(&fake, "twoup", "4");
+    let mut s = opened(&fake);
+    look(&fake, &mut s);
+    let at = row(&s, 4);
+    // Open there, or GitHub doesn't say.
+    for state in ["OPEN", ""] {
+        gone(&fake, &mut s, state);
+        assert_eq!((s.group(at), s.status[at], reply()), (Some(Group::Decide), Status::New, (2, "waiting".into())), "{state}");
+    }
+    // The agent left the owner out, and the list that knew it is long gone. It is found out all the same.
+    let mut s = opened(&fake);
+    gone(&fake, &mut s, "MERGED");
+    assert_eq!((s.group(numbered(&s, 4)), reply().1), (Some(Group::Waiting), "merged".into()));
+}
+
+#[test]
+fn a_request_nobody_can_answer_anymore_says_the_pr_ended() {
+    let fake = Fake::new("asked-ended");
+    let reply = || crate::cli::reply(&["--repo", "twoup", "--pr", "4"].map(String::from), &fake.0).unwrap();
+    let mut s = fake.app();
+    look(&fake, &mut s);
+    let at = row(&s, 4);
+    s.open(at);
+    s.start_request();
+    s.note = rune::TextEdit::new("My words".to_owned());
+    s.send();
+    assert_eq!(reply(), (0, "changes\nMy words".into()));
+    gone(&fake, &mut s, "CLOSED");
+    assert_eq!((s.group(at), reply()), (None, (0, "closed".into())));
 }

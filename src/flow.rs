@@ -5,6 +5,9 @@ use crate::data::{Evidence, Pr};
 use crate::github::{Ci, Fits, Pull, Review};
 use serde::{Deserialize, Serialize};
 
+/// How long one that was merged or closed on GitHub stays in sight, in seconds.
+pub const ENDED: u64 = 86_400;
+
 /// How long "Later" puts a pull request away for, in seconds.
 pub const LATER: u64 = 86_400;
 
