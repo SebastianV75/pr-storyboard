@@ -465,7 +465,7 @@ fn toggle_auto(s: &mut App) {
     }
 }
 
-/// The button over the list.
+/// The button under the list.
 pub fn button_for(t: &Theme) -> El {
     icon_button(t, "updates", "Check for updates", "M8 2.500v7M5 6.800 8 9.800l3-3M3 13h10").shortcut_hint("U").on_press(show)
 }

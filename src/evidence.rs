@@ -258,6 +258,11 @@ pub fn thumb_width(c: Capture) -> f32 {
     THUMB[0] / part.clamp(0.35, 0.8)
 }
 
+/// One published capture with no before is drawn whole, without a seam down the middle.
+fn alone(c: Capture) -> bool {
+    matches!(c, Capture::Shots(c) if c.published && c.before.is_none())
+}
+
 /// Which corner of the drawn capture a row's picture starts from. The first thing pointed at goes
 /// where before meets after, even when it sits against the edge of the page: half of it is before
 /// and half is after. With no before it goes in the middle of the only side there is.
@@ -266,7 +271,13 @@ pub fn thumb_from(c: Capture) -> [f32; 2] {
     let (cw, ch) = capture::size(c);
     let k = thumb_width(c) / cw;
     let [mx, my] = capture::marks(c).first().map_or([cw / 2.0, 0.0], |m| [m.rect[0] + m.rect[2] / 2.0, m.rect[1] + m.rect[3] / 2.0]);
-    let x = if capture::has_before(c) { mx * k - w / 2.0 } else { (mx * k - w * 0.75).clamp(-w / 2.0, (cw * k - w).max(-w / 2.0)) };
+    let x = if capture::has_before(c) {
+        mx * k - w / 2.0
+    } else if alone(c) {
+        (mx * k - w / 2.0).clamp(0.0, (cw * k - w).max(0.0))
+    } else {
+        (mx * k - w * 0.75).clamp(-w / 2.0, (cw * k - w).max(-w / 2.0))
+    };
     [x, (my * k - h / 2.0).clamp(0.0, (ch * k - h).max(0.0))]
 }
 
@@ -281,8 +292,7 @@ pub fn thumb(s: &App, t: &Theme, i: usize) -> Option<El> {
         Evidence::Artifacts(g) => g.cover(),
         _ => None,
     })?;
-    // One nobody said is from before or after is whole, without the line between the two.
-    let alone = matches!(c, Capture::Shots(c) if c.published && c.before.is_none());
+    let alone = alone(c);
     let k = thumb_width(c) / capture::size(c).0;
     let [x, y] = thumb_from(c);
     let shots = s.thumbs(c);

@@ -257,9 +257,12 @@ pub fn toggle_waiting(s: &mut App, tx: &mut Tx) {
         return;
     }
     swap(tx);
+    let in_waiting = tx.focus_within("waiting-list");
     s.toggle_waiting();
     if s.waiting_open {
         tx.scroll_into_view_in("waiting-list", open_row(s));
+    } else if in_waiting {
+        hand_focus(tx, if s.listed() { open_row(s) } else { "waiting".into() });
     }
 }
 
@@ -473,7 +476,7 @@ fn sidebar(s: &App, t: &Theme, w: f32, h: f32) -> El {
     let rows = if decide == 0 {
         col().w_full().px(18.0).pt(4.0).child(text(if s.github.connecting { "Reading GitHub" } else { "Nothing here" }).font(BODY).color(t.text_3))
     } else {
-        rows(s, t, "To decide", 0, decide, small)
+        rows(s, t, "To decide", 0, decide, small, false)
     };
     col()
         .key("sidebar")
@@ -528,12 +531,12 @@ fn foot(s: &App, t: &Theme) -> El {
 }
 
 /// Rows `from..from + count` of the list, drawn only where they are seen.
-fn rows(s: &App, t: &Theme, title: &'static str, from: usize, count: usize, small: bool) -> El {
+fn rows(s: &App, t: &Theme, title: &'static str, from: usize, count: usize, small: bool, waiting: bool) -> El {
     let (list_fp, _) = s.ensure_list_cache();
     let dark = t.dark;
     let scale = s.scale.get();
-    let mut e = letters_are_shortcuts(col()).key(if from == 0 { "list-rows" } else { "waiting-rows" }).role("listbox").label(title);
-    if holder(s) == if from == 0 { "list" } else { "waiting-list" } {
+    let mut e = letters_are_shortcuts(col()).key(if waiting { "waiting-rows" } else { "list-rows" }).role("listbox").label(title);
+    if holder(s) == if waiting { "waiting-list" } else { "list" } {
         // F6 lands on the open PR, not on the buttons over the list.
         e = e.landmark_entry();
     }
@@ -562,9 +565,11 @@ fn rows(s: &App, t: &Theme, title: &'static str, from: usize, count: usize, smal
                 let on = s.sel == i;
                 // The line over a row gives way to the fill of the open one, on both sides of it.
                 let line = idx > 0 && !on && s.list_entry(from + idx - 1) != s.sel;
-                let (age, said) = (p.age(), summary(s, i));
+                let (age, said, repo) = (p.age(), summary(s, i), short_name(s, p.repo));
                 let key = format!("pr-{}", p.key());
-                memo(&key, (dark, (on, line, small), s.status[i] as u8, (age.as_str(), said.as_str()), p.uid(), s.arrived.contains(&i), scale.to_bits()), || list_row(s, &t, i, &said, line, small))
+                memo(&key, (dark, (on, line, small), s.status[i] as u8, (age.as_str(), said.as_str(), repo), p.uid(), s.arrived.contains(&i), scale.to_bits()), || {
+                    list_row(s, &t, i, repo, &said, line, small)
+                })
             },
         )
         .virtual_rows_version(list_fp ^ (u64::from(scale.to_bits()) << 1 | u64::from(small)))
@@ -650,15 +655,15 @@ fn waiting_part(s: &App, t: &Theme, n: usize, small: bool, h: f32) -> El {
     // Also folded, the one being read stays in sight.
     let rows = (count > 0).then(|| {
         let all = 11.0 + count as f32 * (if small { ROW_NARROW } else { ROW } + 1.0);
-        col().key("waiting-list").w_full().h(all.min(WAITING).min(h * 0.32)).scroll(ScrollSpec::default()).child(rows(s, t, "Waiting", from, count, small))
+        col().key("waiting-list").w_full().h(all.min(WAITING).min(h * 0.32)).scroll(ScrollSpec::default()).child(rows(s, t, "Waiting", from, count, small, true))
     });
     col().w_full().child(under(t).child(row().w_full().py(4.0).child(head))).children(rows)
 }
 
-/// Without the owner, unless another repository in the list has the same name.
-fn short_name(s: &App, repo: &'static str) -> &'static str {
+/// Without the owner, unless another open repository in the list has the same name.
+pub(crate) fn short_name(s: &App, repo: &'static str) -> &'static str {
     let name = |r: &'static str| r.rsplit('/').next().unwrap_or(r);
-    if s.prs.iter().any(|p| p.repo != repo && name(p.repo) == name(repo)) { repo } else { name(repo) }
+    if s.prs.iter().zip(&s.status).any(|(p, &st)| st != Status::Merged && p.repo != repo && name(p.repo) == name(repo)) { repo } else { name(repo) }
 }
 
 pub fn ago(age: &str) -> String {
@@ -701,7 +706,7 @@ fn summary(s: &App, i: usize) -> String {
 }
 
 /// Where it is, what it is and why it needs you, with a glimpse of the change if there are captures.
-fn list_row(s: &App, t: &Theme, i: usize, said: &str, line: bool, small: bool) -> El {
+fn list_row(s: &App, t: &Theme, i: usize, repo: &'static str, said: &str, line: bool, small: bool) -> El {
     let p = s.prs[i];
     let on = s.sel == i;
     let waits = s.group(i) == Some(Group::Waiting);
@@ -740,11 +745,12 @@ fn list_row(s: &App, t: &Theme, i: usize, said: &str, line: bool, small: bool) -
             row()
                 .w_full()
                 .gap(8.0)
+                .items_center()
                 // The number is what a pull request is looked for by: first, and whole. The name of
                 // the repository gives way.
-                .child(text(format!("#{}", p.id)).key("id").font(NUMBER).color(t.text).single_line().a11y_hidden())
-                .child(quiet(short_name(s, p.repo).into()).truncate().min_w(0.0).grow(1.0))
-                .child(text(p.age()).font(SMALL).color(t.text_3).a11y_hidden()),
+                .child(text(format!("#{}", p.id)).key(format!("id-{}", p.key())).font(NUMBER).color(t.text).single_line().a11y_hidden())
+                .child(quiet(repo.into()).truncate().min_w(0.0).grow(1.0))
+                .child(text(p.age()).font(SMALL).color(t.text_3).single_line().a11y_hidden()),
         )
         .child(
             row().w_full().mt(2.0).gap(10.0).child(
@@ -784,10 +790,18 @@ fn empty(s: &App, t: &Theme) -> El {
     if s.github.connecting {
         return page("Reading GitHub", "Your open pull requests are on their way.".into());
     }
-    let (elsewhere, waiting) = (s.count_in(Some(Group::Decide), None), s.count(Some(Group::Waiting)));
-    if let Some(r) = s.repo.filter(|_| elsewhere > 0) {
-        let n = if elsewhere == 1 { "1 pull request is".to_owned() } else { format!("{elsewhere} pull requests are") };
-        return page(&format!("Nothing to decide in {}", short_name(s, r)), format!("{n} waiting for you in other repositories.")).child(button(t, "show-all", "Show every repository", None, true).on_press(|s: &mut App, tx: &mut Tx| {
+    let (elsewhere, waiting, any_elsewhere) = (s.count_in(Some(Group::Decide), None), s.count(Some(Group::Waiting)), s.count_in(None, None));
+    if let Some(r) = s.repo.filter(|_| elsewhere > 0 || (waiting == 0 && any_elsewhere > 0)) {
+        let said = if elsewhere == 1 {
+            "1 pull request is waiting for you in other repositories.".to_owned()
+        } else if elsewhere > 1 {
+            format!("{elsewhere} pull requests are waiting for you in other repositories.")
+        } else if any_elsewhere == 1 {
+            "1 pull request is waiting in another repository.".to_owned()
+        } else {
+            format!("{any_elsewhere} pull requests are waiting in other repositories.")
+        };
+        return page(&format!("Nothing to decide in {}", short_name(s, r)), said).child(button(t, "show-all", "Show every repository", None, true).on_press(|s: &mut App, tx: &mut Tx| {
             only(s, None, tx);
             hand_focus(tx, open_row(s));
         }));

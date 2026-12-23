@@ -1487,6 +1487,17 @@ fn a_row_picture_compares_a_change_at_the_edge_and_stays_small() {
     // Without a before only the right half is there, so what is new has to be in it.
     let c = capture(None, shot("c.png", wide), [0.0, 80.0, 40.0, 40.0]);
     assert!(-evidence::thumb_from(c)[0] >= evidence::THUMB[0] / 2.0);
+    // A published capture with no before is drawn whole and centered, never leaving blank space on the left.
+    let published_alone = Capture::Shots(Box::leak(Box::new(data::Shots { before: None, after: shot("c.png", wide), marks: Vec::new(), published: true })));
+    let k = evidence::thumb_width(published_alone) / 320.0;
+    assert!((evidence::thumb_from(published_alone)[0] - (160.0 * k - evidence::THUMB[0] / 2.0)).abs() < 0.01);
+    let published_edge = Capture::Shots(Box::leak(Box::new(data::Shots {
+        before: None,
+        after: shot("c.png", wide),
+        marks: vec![data::Mark { spot: data::Spot::Changed, rect: [0.0, 80.0, 40.0, 40.0], label: "" }],
+        published: true,
+    })));
+    assert_eq!(evidence::thumb_from(published_edge)[0], 0.0);
 
     let s = App::new();
     s.scale.set(2.0);
@@ -1496,4 +1507,69 @@ fn a_row_picture_compares_a_change_at_the_edge_and_stays_small() {
         let (w, h) = i.with_mip(0, |w, h, _| (w, h)).unwrap();
         assert!(w * h <= 410_000, "{w}x{h}");
     }
+}
+
+#[test]
+fn waiting_keeps_its_own_list_when_nothing_is_to_decide_and_returns_focus_on_close() {
+    let mut rt = start();
+    // Collapse Waiting while keyboard focus is inside waiting-list: focus moves to the open row.
+    press(&mut rt, "w");
+    let wait = rt.state.visible().into_iter().find(|&i| rt.state.group(i) == Some(Group::Waiting)).unwrap();
+    let wait_key = format!("pr-{}", rt.state.prs[wait].key());
+    tab_to(&mut rt, &wait_key);
+    assert_eq!(focused(&rt), wait_key);
+    // Waiting rows have no thumbnail even on a wide window.
+    assert!(rt.presented(&format!("thumb-{}", rt.state.prs[wait].key())).is_none());
+    press(&mut rt, "w");
+    assert!(!rt.state.waiting_open);
+    assert_eq!(focused(&rt), format!("pr-{}", rt.state.pr().key()));
+
+    // When To decide is empty and Waiting is open, Waiting still uses waiting-rows and keeps F6 landmark entry.
+    for i in 0..rt.state.prs.len() {
+        if rt.state.group(i) == Some(Group::Decide) {
+            rt.state.status[i] = Status::Merged;
+        }
+    }
+    rt.state.settle_selection();
+    press(&mut rt, "w");
+    assert!(rt.state.waiting_open && rt.state.listed());
+    assert!(rt.presented("waiting-rows").is_some() && rt.presented("list-rows").is_none());
+    let found = rt.a11y_audit_with(&rune::A11yAuditOptions::default().enable(rune::A11yAuditRule::DanglingControls));
+    assert!(found.is_empty(), "{found:#?}");
+    // Collapsing Waiting when nothing else is listed returns focus to the Waiting toggle.
+    tab_to(&mut rt, &wait_key);
+    press(&mut rt, "w");
+    assert_eq!(focused(&rt), "waiting");
+}
+
+#[test]
+fn short_name_ignores_merged_samples_and_pr_number_never_truncates() {
+    let dir = Dir::new("short-name");
+    cli::add(&strings(&["--repo", "alice/harbor-web", "--pr", "10", "--title", "One", "--metric", "Load,9,3,ms"]), &dir.0).unwrap();
+    let mut rt = start();
+    rt.state.root = dir.0.clone();
+    // Hide the built-in samples (they become Status::Merged, including "harbor-web").
+    rt.state.examples(false);
+    rt.state.receive(inbox::load_all(&dir.0));
+    settle(&mut rt);
+    // Hidden merged sample "harbor-web" must not force "alice/harbor-web" to show its owner.
+    assert_eq!(view::short_name(&rt.state, "alice/harbor-web"), "harbor-web");
+    // When an active colliding repository arrives, short_name includes the owner for both.
+    cli::add(&strings(&["--repo", "bob/harbor-web", "--pr", "11", "--title", "Two", "--metric", "Load,9,3,ms"]), &dir.0).unwrap();
+    rt.state.receive(inbox::load_all(&dir.0));
+    settle(&mut rt);
+    assert_eq!(view::short_name(&rt.state, "alice/harbor-web"), "alice/harbor-web");
+    assert_eq!(view::short_name(&rt.state, "bob/harbor-web"), "bob/harbor-web");
+
+    // In a narrow window with a long repository name, the PR number keeps its full width.
+    let measure = |repo: &'static str| {
+        let mut s = App::new();
+        s.prs[0] = Box::leak(Box::new(data::Pr { id: 99999, repo, ..*s.prs[0] }));
+        let mut rt = Runtime::new(s, view::view, (960.0, 600.0), Env::new(true, 1.0));
+        settle(&mut rt);
+        rect(&rt, &format!("id-{}", rt.state.prs[0].key()))[2]
+    };
+    let short_w = measure("a");
+    let long_w = measure("harbor-company/very-long-harbor-web-storefront-repository");
+    assert!((short_w - long_w).abs() < 0.5 && short_w > 30.0, "{short_w} vs {long_w}");
 }
