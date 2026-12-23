@@ -148,7 +148,8 @@ pub fn asked(root: &Path, repo: &str, pr: u32) -> Option<Decision> {
 /// The whole name of the repository meant by `repo`, which may lack its owner or its capitals. The same
 /// name if nothing in the inbox is called that. An error if it could be more than one.
 pub fn whole(root: &Path, repo: &str, pr: u32) -> Result<String, String> {
-    if Story::load(root, repo, pr).is_some() {
+    // By its name, not its folder: a disk that ignores capitals opens it under any spelling.
+    if Story::load(root, repo, pr).is_some_and(|s| s.repo == repo) {
         return Ok(repo.to_owned());
     }
     let is = |r: &str| r.eq_ignore_ascii_case(repo) || !repo.contains('/') && r.rsplit('/').next().is_some_and(|r| r.eq_ignore_ascii_case(repo));
