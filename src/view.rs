@@ -501,6 +501,11 @@ fn list(s: &App, t: &Theme, w: f32) -> El {
                 }),
         )
         .child({
+            let on = s.notices.on();
+            let (label, d) = if on { ("Turn notifications off", BELL) } else { ("Turn notifications on", BELL_OFF) };
+            icon_button(t, "notify", label, d).on_press(|s: &mut App, _: &mut Tx| s.toggle_notices())
+        })
+        .child({
             let shown = s.sidebar_shown.get();
             let b = icon_button(t, "toggle-side", "Show or hide the repositories", "M2.500 3.500h11v9h-11zM6.500 3.500v9").shortcut_hint("[").expanded(shown).on_press(toggle_sidebar);
             if shown { b.controls("sidebar") } else { b }
@@ -673,6 +678,9 @@ fn waits(s: &App, i: usize) -> Option<String> {
         return Some(if o.stage == Stage::Waiting { "Decided. You can still undo it".into() } else { "On its way to GitHub".into() });
     }
     let who = s.worker(i);
+    if let Some(told) = s.told(i).filter(|_| s.status[i] == Status::Agent).and_then(|t| t.short(who)) {
+        return Some(told);
+    }
     (s.status[i] == Status::Agent).then(|| if s.prs[i].added.is_some() { format!("Waiting for {who}") } else { format!("{who} is working on it") })
 }
 
@@ -876,7 +884,7 @@ fn came_back(t: &Theme, f: &Failure) -> El {
         .gap(10.0)
         .radius(8.0)
         .fill(t.red_soft)
-        .child(text(f.what).font(MEDIUM).color(t.red).single_line())
+        .child(text(f.what.clone()).font(MEDIUM).color(t.red).single_line())
         .child(text(f.why.clone()).font(BODY).color(t.text).wrap().grow(1.0).min_w(0.0))
 }
 
@@ -942,7 +950,7 @@ fn detail(s: &App, t: &Theme, k: &Kit, w: f32, inner: f32) -> El {
         );
     }
     if asked {
-        request = request.child(memo("detail-ask", (t.dark, p.uid(), st as u8, &s.asked[s.sel], two_up, (s.whole, inner.to_bits())), || col().w_full().children(head("Asked").filter(|_| described.is_none())).child(ask(s, t, if two_up { inner / 2.0 } else { inner }))));
+        request = request.child(memo("detail-ask", (t.dark, p.uid(), st as u8, &s.asked[s.sel], s.told(s.sel), two_up, (s.whole, inner.to_bits())), || col().w_full().children(head("Asked").filter(|_| described.is_none())).child(ask(s, t, if two_up { inner / 2.0 } else { inner }))));
     }
     let found = (!p.findings.is_empty()).then(|| memo("detail-findings", (t.dark, p.uid(), s.focus, two_up), || col().w_full().children(head("Got").map(|h| h.pl(10.0))).child(findings(s, t, two_up))));
     if two_up {
@@ -1123,6 +1131,9 @@ fn ask(s: &App, t: &Theme, w: f32) -> El {
                     .child(text("You asked").font(BODY).color(t.text_3))
                     .child(text(a.clone()).font(BODY).color(t.text).wrap().shrink()),
             );
+        }
+        if let Some(told) = s.told(s.sel).and_then(crate::wake::State::say) {
+            e = e.child(text(told).key("told").role("status").live_region(LiveRegion::Polite).font(SMALL).color(t.text_2).wrap().max_w(760.0));
         }
     }
     e
@@ -1466,7 +1477,7 @@ fn composer(s: &App, t: &Theme, k: &Kit, w: f32) -> El {
     // Where it goes, before it goes.
     let who = if s.story(s.sel).is_some() { p.agent } else { "Your agent" };
     let login = s.github.inbox.as_ref().map_or("you", |i| &i.login);
-    let goes = if s.asks_there() { format!("Goes to GitHub as a review by {login}, 10 s after you send it") } else { format!("Stays on this machine, not on GitHub. {who} reads it with twoup reply") };
+    let goes = if s.asks_there() { format!("Goes to GitHub as a review by {login}, 10 s after you send it") } else { format!("{who} gets it in its T3 Code thread, or with twoup reply. It is not on GitHub") };
     let reads = (p.added.is_some() && s.problem.is_none()).then(|| text(goes).key("send-where").font(SMALL).color(t.text_2).wrap().min_w(0.0).shrink());
     // The notice would be under the composer.
     let said = s.news.as_ref().filter(|_| s.problem.is_none()).map(|n| text(n.clone()).key("send-news").role("status").live_region(LiveRegion::Polite).font(BODY).color(t.text).wrap());
