@@ -943,6 +943,43 @@ fn sending_the_same_twice_asks_once_until_it_is_answered() {
 }
 
 #[test]
+fn adds_at_the_same_time_each_get_their_own_revision() {
+    let dir = Dir::new("at-once");
+    let count = 8;
+    let start = std::sync::Barrier::new(count);
+    let mut sent: Vec<(u64, u32)> = std::thread::scope(|s| {
+        let adds: Vec<_> = (0..count as u32)
+            .map(|i| {
+                let (dir, start) = (&dir, &start);
+                s.spawn(move || {
+                    let side = 100 + i;
+                    let png = dir.0.join(format!("{side}.png"));
+                    std::fs::write(&png, white_png(side, side)).unwrap();
+                    // However each one writes the name, it is the same pull request.
+                    let repo = if i % 2 == 0 { "acme/shop" } else { "Acme/Shop" };
+                    let args = strings(&["--repo", repo, "--pr", "7", "--title", "T", "--after", png.to_str().unwrap(), "--json"]);
+                    start.wait();
+                    let said: serde_json::Value = serde_json::from_str(&cli::add(&args, &dir.0).unwrap()).unwrap();
+                    (said["revision"].as_u64().unwrap(), side)
+                })
+            })
+            .collect();
+        adds.into_iter().map(|a| a.join().unwrap()).collect()
+    });
+    sent.sort();
+    assert_eq!(sent.iter().map(|s| s.0).collect::<Vec<_>>(), (1..=count as u64).collect::<Vec<_>>());
+
+    // What is kept is what the last one sent, with its own picture.
+    let stories = inbox::load_all(&dir.0);
+    let (last, side) = sent[count - 1];
+    assert_eq!((stories.len(), u64::from(stories[0].revision)), (1, last));
+    let shot = stories[0].after.as_ref().unwrap();
+    assert_eq!(shot.size, [side, side]);
+    let kept = shoot::open(&inbox::folder(&dir.0, &stories[0].repo, 7).join(&shot.file)).unwrap();
+    assert_eq!(kept.size, shot.size);
+}
+
+#[test]
 fn a_request_nobody_read_is_not_replaced_by_a_new_revision() {
     let dir = Dir::new("unread");
     dir.add(&["--metric", "Load,900,300,ms"]).unwrap();
