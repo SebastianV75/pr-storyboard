@@ -544,6 +544,44 @@ fn an_answer_that_is_not_saved_leaves_the_one_before_as_it_was() {
 }
 
 #[test]
+fn a_slow_save_is_neither_dropped_nor_sent_after_reply_read_it() {
+    // A round saw the old answer before the save, and reached its removal only after the new answer landed.
+    let b = Box5::new("slow-drop");
+    let first = b.ask("Bigger");
+    let second = Decision { requests: vec!["Smaller".into()], ..first.clone() };
+    expect(&b.dir(), &second, 0).unwrap();
+    inbox::answer(&b.dir(), Some(&second)).unwrap();
+    drop_stale(b.root(), &b.dir(), &second);
+    assert_eq!(b.state(&second), Some(State::Waiting));
+    later(WAIT);
+    b.round();
+    assert_eq!((b.times(), b.state(&second)), (1, Some(State::Sent)));
+
+    // A round dropped the note before the save, then `twoup reply` read the saved answer before `note` ran.
+    let b = Box5::new("slow-read");
+    let first = b.ask("Bigger");
+    let second = Decision { requests: vec!["Smaller".into()], ..first.clone() };
+    expect(&b.dir(), &second, 0).unwrap();
+    b.round();
+    assert_eq!(b.state(&second), None);
+    keep(&b.dir(), "decision.json", &second).unwrap();
+    assert_eq!(b.reply(), "changes\nSmaller");
+    note(&b.dir(), Some(&second), WAIT).unwrap();
+    assert_eq!(b.state(&second), Some(State::Read));
+    later(WAIT);
+    b.round();
+    assert_eq!((b.times(), b.state(&second)), (0, Some(State::Read)));
+
+    // A stalled `note` from an older save does not overwrite or clear a newer answer's note.
+    let b = Box5::new("slow-note");
+    let first = b.ask("Bigger");
+    let second = b.ask("Smaller");
+    note(&b.dir(), Some(&first), WAIT).unwrap();
+    note(&b.dir(), None, WAIT).unwrap();
+    assert_eq!((b.state(&first), b.state(&second)), (None, Some(State::Waiting)));
+}
+
+#[test]
 fn an_answer_that_was_not_printed_is_still_told() {
     struct Shut;
     impl Write for Shut {

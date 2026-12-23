@@ -130,12 +130,17 @@ fn push(v: &mut Vec<Note>, d: &Decision, wait: u64) {
 /// An answer was written, or taken back. One that counts again after an undo was told already, or can't
 /// be anymore.
 pub fn note(dir: &Path, d: Option<&Decision>, wait: u64) -> io::Result<()> {
-    edit(dir, |v| match d {
-        None => v.clear(),
-        Some(d) => {
-            // Whatever waited was about an answer that no longer counts.
-            v.retain(|n| n.answer == *d || n.state != State::Waiting);
-            push(v, d, wait);
+    edit(dir, |v| {
+        if read::<Decision>(&dir.join("decision.json")).as_ref() != d {
+            return;
+        }
+        match d {
+            None => v.clear(),
+            Some(d) => {
+                // Whatever waited was about an answer that no longer counts.
+                v.retain(|n| n.answer == *d || n.state != State::Waiting);
+                push(v, d, wait);
+            }
         }
     })
 }
@@ -169,9 +174,15 @@ fn folders_in(root: &Path) -> impl Iterator<Item = PathBuf> {
 
 /// An agent is reading this answer, so it needn't be told.
 pub fn heard(dir: &Path, d: &Decision) {
-    if notes(dir).iter().any(|n| n.answer == *d && n.state == State::Waiting) {
-        let _ = edit(dir, |v| set(v, d, &State::Waiting, State::Read));
+    if d.verdict != Verdict::Changes || notes(dir).iter().any(|n| n.answer == *d && n.state != State::Waiting) {
+        return;
     }
+    let _ = edit(dir, |v| {
+        if !set(v, d, &State::Waiting, State::Read) && !v.iter().any(|n| n.answer == *d) {
+            v.push(Note { answer: d.clone(), due: 0, since: 0, state: State::Read });
+            v.drain(..v.len().saturating_sub(ANSWERS));
+        }
+    });
 }
 
 /// What came of telling this answer. Nothing if it was given before there was anyone to tell.
@@ -527,7 +538,7 @@ fn round(root: &Path, find: &impl Fn() -> Option<T3>, began: u64) {
                 continue;
             }
             let Some(pr) = about.filter(|(repo, pr)| counts(root, repo, *pr, &n.answer)) else {
-                let _ = edit(&dir, |v| v.retain(|o| o.answer != n.answer));
+                drop_stale(root, &dir, &n.answer);
                 continue;
             };
             // It takes a while, so it still waits: until it is sent it can be read or taken back.
@@ -549,6 +560,15 @@ fn round(root: &Path, find: &impl Fn() -> Option<T3>, began: u64) {
             let _ = edit(&dir, |v| set(v, &n.answer, &State::Sending, end));
         }
     }
+}
+
+/// Drops a waiting note that no longer counts, checking again under the lock in case its answer just landed.
+fn drop_stale(root: &Path, dir: &Path, d: &Decision) {
+    let _ = edit(dir, |v| {
+        if !about(dir, d).is_some_and(|(repo, pr)| counts(root, &repo, pr, d)) {
+            v.retain(|o| o.answer != *d || o.state != State::Waiting);
+        }
+    });
 }
 
 /// It still is the answer to what is there now.
