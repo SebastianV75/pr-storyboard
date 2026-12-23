@@ -4,9 +4,14 @@
 
 use crate::data::{Capture, Evidence, Mark, Metric, Perf, Pr, Shots, Spot};
 use crate::flow::Seen;
+use crate::wake;
+use crate::wire::Inbox;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::fs::File;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{env, fs, io, thread};
 
@@ -84,6 +89,29 @@ pub struct Decision {
 
 /// Records an answer in a pull request's folder, or takes it back.
 pub fn answer(dir: &Path, d: Option<&Decision>) -> io::Result<()> {
+    write_answer(dir, d, wake::WAIT)
+}
+
+fn write_answer(dir: &Path, d: Option<&Decision>, wait: u64) -> io::Result<()> {
+    let new = d.filter(|d| d.verdict == Verdict::Changes && wake::state(dir, d).is_none());
+    if let Some(d) = new {
+        if d.repo.is_some() {
+            fs::create_dir_all(dir)?;
+        }
+        // Before the answer, so an agent that reads it right away is known to have it. What waited stays
+        // until this one is saved.
+        let _ = wake::expect(dir, d, wait);
+    }
+    if let Err(e) = put_answer(dir, d) {
+        new.map(|d| wake::withdraw(dir, d));
+        return Err(e);
+    }
+    // The answer is saved, which is what counts: `twoup reply` gives it even if telling can't be noted.
+    let _ = wake::note(dir, d, wait);
+    Ok(())
+}
+
+fn put_answer(dir: &Path, d: Option<&Decision>) -> io::Result<()> {
     match d {
         Some(d) => {
             if d.repo.is_some() {
@@ -100,7 +128,7 @@ pub fn answer(dir: &Path, d: Option<&Decision>) -> io::Result<()> {
 
 /// The same for one that comes back from GitHub: it may be late, and then a newer answer stays.
 pub fn answer_late(dir: &Path, d: &Decision) -> io::Result<()> {
-    if read::<Decision>(&dir.join("decision.json")).is_some_and(|now| now.revision > d.revision) { Ok(()) } else { answer(dir, Some(d)) }
+    if read::<Decision>(&dir.join("decision.json")).is_some_and(|now| now.revision > d.revision) { Ok(()) } else { write_answer(dir, Some(d), 2) }
 }
 
 /// The request made about a pull request nobody sent evidence for. An agent may leave the owner out,
@@ -147,10 +175,30 @@ thread_local! {
 }
 
 pub fn keep<T: Serialize>(dir: &Path, name: &str, v: &T) -> io::Result<()> {
-    let tmp = dir.join(format!(".{name}.{}", std::process::id()));
-    fs::write(&tmp, serde_json::to_vec_pretty(v)?)?;
+    put(dir, name, v, false)
+}
+
+/// The same, for what has to be there after a power cut too.
+pub fn keep_firmly<T: Serialize>(dir: &Path, name: &str, v: &T) -> io::Result<()> {
+    put(dir, name, v, true)?;
+    File::open(dir)?.sync_all()
+}
+
+fn put<T: Serialize>(dir: &Path, name: &str, v: &T, firmly: bool) -> io::Result<()> {
+    // Two threads may be writing the same file.
+    static TURN: AtomicU64 = AtomicU64::new(0);
+    let tmp = dir.join(format!(".{name}.{}.{}", std::process::id(), TURN.fetch_add(1, Ordering::Relaxed)));
+    let v = serde_json::to_vec_pretty(v)?;
+    let done = File::create(&tmp).and_then(|mut f| {
+        f.write_all(&v)?;
+        if firmly { f.sync_all() } else { Ok(()) }
+    });
     // Readers see the old file or the new one, never half of it.
-    fs::rename(tmp, dir.join(name))
+    let done = done.and_then(|()| fs::rename(&tmp, dir.join(name)));
+    if done.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    done
 }
 
 /// Waits until no other window has `name`. The system lets go of it if Twoup ends halfway.
@@ -207,6 +255,11 @@ impl Story {
 
     pub fn load(root: &Path, repo: &str, pr: u32) -> Option<Story> {
         read(&folder(root, repo, pr).join("story.json"))
+    }
+
+    /// A number too large to be one can't be told to a window, and would take the other stories with it.
+    fn finite(&self) -> bool {
+        self.metrics.iter().flat_map(|m| [m.before, m.after]).chain(self.regions.iter().flat_map(|r| r.rect)).all(f32::is_finite)
     }
 
     pub fn decision(&self, root: &Path) -> Option<Decision> {
@@ -289,47 +342,75 @@ pub fn load_all(root: &Path) -> Vec<Story> {
     v
 }
 
-/// Order-independent fingerprint of every `story.json` in `root`, reusing `buf` to avoid
+/// Order-independent fingerprint of every one of `files` in the folders of `root`, reusing `buf` to avoid
 /// per-poll heap allocations.
-fn stamps(root: &Path, buf: &mut PathBuf) -> (u64, u64, usize) {
+fn stamps(root: &Path, files: &[&str], buf: &mut PathBuf) -> (u64, u64, usize) {
     let Ok(dir) = fs::read_dir(root) else { return (0, 0, 0) };
     let (mut h1, mut h2, mut count) = (0u64, 0u64, 0usize);
     for entry in dir.flatten() {
         let name = entry.file_name();
-        buf.clear();
-        buf.push(root);
-        buf.push(&name);
-        buf.push("story.json");
-        let Ok(meta) = fs::metadata(&*buf) else { continue };
-        let Ok(mtime) = meta.modified() else { continue };
-        let dur = mtime.duration_since(UNIX_EPOCH).unwrap_or_default();
-        let mut a: u64 = 0xcbf29ce484222325;
-        let mut b: u64 = 0x9e3779b97f4a7c15;
-        for &byte in name.as_encoded_bytes() {
-            a = (a ^ u64::from(byte)).wrapping_mul(0x100000001b3);
-            b = b.rotate_left(7) ^ u64::from(byte).wrapping_mul(0x517cc1b727220a95);
+        for (i, file) in files.iter().enumerate() {
+            buf.clear();
+            buf.push(root);
+            buf.push(&name);
+            buf.push(file);
+            let Ok(meta) = fs::metadata(&*buf) else { continue };
+            let Ok(mtime) = meta.modified() else { continue };
+            let dur = mtime.duration_since(UNIX_EPOCH).unwrap_or_default();
+            let mut a: u64 = 0xcbf29ce484222325;
+            let mut b: u64 = 0x9e3779b97f4a7c15;
+            for &byte in name.as_encoded_bytes() {
+                a = (a ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+                b = b.rotate_left(7) ^ u64::from(byte).wrapping_mul(0x517cc1b727220a95);
+            }
+            for v in [dur.as_secs(), u64::from(dur.subsec_nanos()), meta.len(), i as u64] {
+                a = (a ^ v).wrapping_mul(0x100000001b3);
+                b = (b ^ v.rotate_left(19)).wrapping_mul(0x94d049bb133111eb);
+            }
+            h1 = h1.wrapping_add(a);
+            h2 ^= b;
+            count += 1;
         }
-        for v in [dur.as_secs(), u64::from(dur.subsec_nanos()), meta.len()] {
-            a = (a ^ v).wrapping_mul(0x100000001b3);
-            b = (b ^ v.rotate_left(19)).wrapping_mul(0x94d049bb133111eb);
-        }
-        h1 = h1.wrapping_add(a);
-        h2 ^= b;
-        count += 1;
     }
     (h1, h2, count)
 }
 
+/// Every story with its answer, and the answers about pull requests nobody sent evidence for.
+pub fn everything(root: &Path) -> Inbox {
+    let stories: Vec<_> = load_all(root).into_iter().filter(Story::finite).map(|s| (s.decision(root), s)).map(|(d, s)| (s, d)).collect();
+    let mut asked: Vec<(u32, Decision)> = Vec::new();
+    for e in fs::read_dir(root).into_iter().flatten().flatten() {
+        let name = e.file_name();
+        let Some(pr) = name.to_str().and_then(|n| n.rsplit_once('-')?.1.parse::<u32>().ok()) else { continue };
+        let Some(d) = read::<Decision>(&e.path().join("decision.json")).filter(|d| d.revision == 0) else { continue };
+        // Where it would be looked for, and nowhere else.
+        if d.repo.as_deref().is_some_and(|r| folder(root, r, pr) == e.path()) {
+            asked.push((pr, d));
+        }
+    }
+    asked.sort_by(|a, b| (&a.1.repo, a.0).cmp(&(&b.1.repo, b.0)));
+    Inbox { stories, asked }
+}
+
 /// Calls `on` with every story whenever one arrives or changes, until it returns false.
 pub fn watch(root: PathBuf, mut on: impl FnMut(Vec<Story>) -> bool + Send + 'static) {
+    changes(root.clone(), &["story.json"], move || on(load_all(&root)));
+}
+
+/// Calls `on` whenever a story or an answer changes, until it returns false.
+pub fn watch_all(root: PathBuf, on: impl FnMut() -> bool + Send + 'static) {
+    changes(root, &["story.json", "decision.json"], on);
+}
+
+fn changes(root: PathBuf, files: &'static [&'static str], mut on: impl FnMut() -> bool + Send + 'static) {
     thread::spawn(move || {
         let mut buf = PathBuf::with_capacity(root.as_os_str().len() + 64);
         let mut last = None;
         loop {
-            let s = stamps(&root, &mut buf);
+            let s = stamps(&root, files, &mut buf);
             if last != Some(s) {
                 last = Some(s);
-                if !on(load_all(&root)) {
+                if !on() {
                     return;
                 }
             }

@@ -38,6 +38,8 @@ pub fn icon(d: &str, size: f32, c: Color) -> El {
     canvas(Shape::new().stroke_svg(d, 1.4, LineCap::Round, c).view_box(16.0, 16.0)).size(size, size).a11y_hidden()
 }
 
+pub const BELL: &str = "M4 10.500V7a4 4 0 0 1 8 0v3.500l1 1.500H3zM6.800 14h2.400";
+pub const BELL_OFF: &str = "M4 10.500V7a4 4 0 0 1 8 0v3.500l1 1.500H3zM6.800 14h2.400M2.500 2.500l11 11";
 pub const CROSS: &str = "M5.500 5.500l5 5M10.500 5.500l-5 5";
 pub const CHECK: &str = "M4.500 8.300 7 10.800 11.500 5.600";
 
