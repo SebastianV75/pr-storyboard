@@ -52,7 +52,7 @@ export function Capture({ sample = "invoices", after, outline, alt, rows, kb, cl
     >
       {/* What changed is at the right edge of the phone, where a line can't show both sides of it. So
           each side has its own phone, on its side of where Look's line rests: at 31% and at 81%. */}
-      {picker ? <div className={cn("h-full w-19/50", after ? "ml-31/50" : "ml-3/25")}>{drawings}</div> : drawings}
+      {picker ? <div className={cn("relative h-full w-19/50", after ? "left-31/50" : "left-3/25")}>{drawings}</div> : drawings}
     </div>
   );
 }
