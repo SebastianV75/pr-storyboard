@@ -13,10 +13,10 @@ Both are read from GitHub on other threads, so the window never waits for them.
 | Reading a real pull request | Time |
 | --- | --- |
 | What is published on it, 12 pull requests with 0 to 6 captures | `0.70–1.07 s` |
-| Code, checks, comments and linked issues, 18 pull requests | `0.52–0.70 s` |
+| Code, checks and comments, with the linked issues at the same time, 18 pull requests | `0.52–0.70 s` |
 | The linked issues alone | `0.34–0.48 s` |
 
-The linked issues are asked for at the same time as the rest and take less than all of it, so they don't make it longer. What was read before opens from disk.
+The linked issues are read apart, on a thread of their own: a slow answer, a failed one or a spent allowance never holds back the code or the checks. They are read again when the pull request changes, or 10 minutes later. What was read before opens from disk.
 
 Going down a list of real pull requests with `j` and `k`, with the same build and the same list (5 runs after 1 warmup, median with the range):
 
@@ -26,7 +26,7 @@ Going down a list of real pull requests with `j` and `k`, with the same build an
 | A key, p95 | `3.26 ms` `[3.15–3.60]` | `4.96 ms` `[4.60–5.62]` |
 | The slowest frame | `3.79 ms` `[3.39–4.07]` | `6.09 ms` `[5.44–6.56]` |
 
-There is more to draw, and it stays inside the `8.3 ms` of a 120 Hz screen even without the optimizations of a release. To repeat it, put an `inbox.json` in the `github` folder of an empty one:
+The table is about the captures only. There is more to draw, and it stays inside the `8.3 ms` of a 120 Hz screen even without the optimizations of a release. To repeat it, put an `inbox.json` in the `github` folder of an empty one:
 
 ```sh
 export TWOUP_LIVE=/path/to/that/folder

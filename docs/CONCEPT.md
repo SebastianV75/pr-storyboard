@@ -45,7 +45,7 @@ The first of these that exists, always with its source:
 3. An issue in Linear the description links to. Only its link: reading it needs an API key or an OAuth app of the person's workspace, and Twoup asks for no credentials beyond those of `gh`.
 4. None of them: the description of the pull request, labeled as such. Whoever did the work wrote it, so it is never presented as the request.
 
-If the linked issues can't be read, the page says so instead of saying that there are none. The session of the agent is not read: it lives on another machine or in another app, and holds much more than the request.
+If the linked issues can't be read, the page says so instead of saying that there are none, and what was read before is marked as possibly out of date. What the reviewer asks for later is not the request, and never takes its place. The session of the agent is not read: it lives on another machine or in another app, and holds much more than the request.
 
 ## Open questions
 

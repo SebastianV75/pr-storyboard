@@ -592,7 +592,7 @@ fn ways_out(s: &App, t: &Theme) -> Option<El> {
 }
 
 /// Reads GitHub now instead of when its turn comes.
-fn again(s: &App, t: &Theme, key: &str, label: &str) -> El {
+pub fn again(s: &App, t: &Theme, key: &str, label: &str) -> El {
     button(t, key, if s.trying() { "Trying" } else { label }, None, false).on_press(|s: &mut App, _: &mut Tx| s.try_again())
 }
 
@@ -933,14 +933,16 @@ fn detail(s: &App, t: &Theme, k: &Kit, w: f32, inner: f32) -> El {
     let described = p.github.filter(|g| p.prompt.is_empty() && !g.body.is_empty());
     let asked = !p.prompt.is_empty() || !s.asked[s.sel].is_empty();
     // The page is a before and after from its first lines: what was asked, against what came back.
-    let mut from = request::panel(s, t, asked);
-    let cut = !asked && request::body(s).is_some_and(|b| lines(b, inner) > LINES);
+    // Only what an agent wrote down is the request. What the person asked for later is not.
+    let told = !p.prompt.is_empty();
+    let mut from = request::panel(s, t, told);
+    let cut = !told && request::body(s).is_some_and(|b| lines(b, inner) > LINES);
     let some = asked || described.is_some() || from.is_some();
     let two_up = inner >= TWO_UP && some && !p.findings.is_empty();
     let head = |said: &'static str| two_up.then(|| text(said).role("heading").level(2).font(SMALL).color(t.text_3).mb(6.0));
     let solves = s.github.details.get(&s.sel).and_then(|d| d.request.as_ref()).is_some_and(|r| !r.issues.is_empty());
     let mut request = col().key("asked").gap(12.0);
-    if !asked {
+    if !told {
         // The person's words go before the ones of whoever did the work.
         request = request.children(from.take());
     }
@@ -955,7 +957,7 @@ fn detail(s: &App, t: &Theme, k: &Kit, w: f32, inner: f32) -> El {
     if asked {
         request = request.child(memo("detail-ask", (t.dark, p.uid(), st as u8, &s.asked[s.sel], two_up, (s.whole, inner.to_bits())), || col().w_full().children(head("Asked").filter(|_| described.is_none())).child(ask(s, t, if two_up { inner / 2.0 } else { inner }))));
     }
-    if asked {
+    if told {
         request = request.children(from);
     }
     let found = (!p.findings.is_empty()).then(|| memo("detail-findings", (t.dark, p.uid(), s.focus, two_up), || col().w_full().children(head("Got").map(|h| h.pl(10.0))).child(findings(s, t, two_up))));

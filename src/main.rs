@@ -79,6 +79,8 @@ pub struct Github {
     line: Option<Line>,
     /// The same, for what is published on them.
     published: Option<artifacts::Line>,
+    /// And another for the issues they come from.
+    asked: Option<request::Line>,
     /// Another window is being used.
     aside: bool,
     /// How the window was looked at when the background was last told.
@@ -114,6 +116,8 @@ pub struct Details {
     pub trouble: Option<Trouble>,
     /// The issues it comes from. Nothing until they are read.
     pub request: Option<Request>,
+    /// Why they could not be read the last time.
+    pub unasked: Option<Trouble>,
     /// What is published on it. Nothing until it is read.
     pub published: Option<&'static Gallery>,
     /// Why that could not be read.
@@ -905,6 +909,9 @@ impl App {
         if let (Some(g), Some(line)) = (self.on_github(self.sel), &self.github.published) {
             let _ = line.want.send(Want::Open(g.clone()));
         }
+        if let (Some(g), Some(line)) = (self.on_github(self.sel), &self.github.asked) {
+            let _ = line.want.send(g.clone());
+        }
     }
 
     /// Tells the background how the window is looked at, so it only reads GitHub for someone.
@@ -1002,7 +1009,7 @@ impl App {
                 let same = !asked && d.trouble == trouble && detail.is_none();
                 d.trouble = trouble;
                 if let Some(new) = detail {
-                    (d.checks, d.checked, d.notes, d.request) = (new.checks, new.checked, new.notes, new.request);
+                    (d.checks, d.checked, d.notes) = (new.checks, new.checked, new.notes);
                     d.head = Some(new.head).filter(|h| !h.is_empty());
                     // Setting the same code again would scroll it back to the start.
                     if self.diffs[at].files() != new.files {
@@ -1014,6 +1021,20 @@ impl App {
             }
         }
         true
+    }
+
+    /// Takes in the issues a pull request comes from. Returns whether anything on screen changed.
+    fn take_asked(&mut self, t: request::Told) -> bool {
+        let Some(at) = (0..self.prs.len()).find(|&at| self.on_github(at).is_some_and(|g| g.same(&t.pull))) else { return false };
+        let d = self.github.details.entry(at).or_default();
+        let mut changed = std::mem::replace(&mut d.unasked, t.trouble.clone()) != t.trouble;
+        if t.request.is_some() && d.request != t.request {
+            // What was read before stays when the last time failed.
+            d.request = t.request;
+            changed = true;
+        }
+        self.github.version += u32::from(changed);
+        changed
     }
 
     /// Takes in what is published on a pull request. Returns whether anything on screen changed.
@@ -1855,6 +1876,7 @@ fn setup(s: &mut App, wake: Waker) {
         s.show_samples(!s.github.connecting);
         s.github.line = Some(github::watch(&s.root, github::find, wake.clone()));
         s.github.published = Some(artifacts::watch(&s.root, github::find, wake.clone()));
+        s.github.asked = Some(request::watch(&s.root, github::find, wake.clone()));
         s.outbox.line = Some(outbox::watch(&s.root, github::find, wake.clone()));
     }
     let (tx, rx) = channel();
@@ -1996,6 +2018,8 @@ fn take_news(s: &mut App, tx: &mut Tx) -> bool {
     let changed = news.into_iter().fold(false, |c, n| s.hear(n) | c);
     let told: Vec<Told> = s.github.published.iter().flat_map(|l| l.told.try_iter()).collect();
     let changed = told.into_iter().fold(changed, |c, t| s.take_published(t) | c);
+    let asked: Vec<request::Told> = s.github.asked.iter().flat_map(|l| l.told.try_iter()).collect();
+    let changed = asked.into_iter().fold(changed, |c, t| s.take_asked(t) | c);
     if changed && first {
         tx.instant();
     } else if changed && rows != s.list_fingerprint() {
@@ -2056,6 +2080,7 @@ fn on_github(s: &mut App, n: usize) {
     }
     let pulls: Vec<Pull> = (0..s.prs.len()).filter_map(|at| s.on_github(at).cloned()).collect();
     for p in pulls {
+        s.take_asked(request::kept(&s.root, &p));
         let found = artifacts::kept(&s.root, &p);
         s.take_published(Told { pull: Box::new(p), found, trouble: None });
     }

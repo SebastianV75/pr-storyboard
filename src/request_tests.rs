@@ -21,6 +21,7 @@ fn opened(f: &Fake) -> Rt {
     s.open(row(&s, 4));
     let p = f.inbox().pulls.into_iter().find(|p| p.number == 4).unwrap();
     s.hear(read_pull(f, &p));
+    s.take_asked(ask(&f.0.join("github"), &f.gh(), &p, &mut 0));
     window(s, (1200.0, 900.0))
 }
 
@@ -40,7 +41,7 @@ fn the_linked_issue_is_shown_in_the_words_of_the_person() {
 fn without_an_issue_it_says_whose_words_they_are() {
     let f = Fake::new("r-none");
     let w = words(&mut opened(&f));
-    assert!(w.contains("No issue is linked. This is what the pull request says about itself:") && w.contains("Description"));
+    assert!(w.contains("No issue is linked on GitHub. This is what the pull request says about itself:") && w.contains("Description"));
     assert!(!w.contains("Asked in"));
 }
 
@@ -79,7 +80,7 @@ fn linear_is_only_a_link() {
 #[test]
 fn odd_and_hidden_issues_are_not_followed() {
     let long = "a".repeat(LONG * 2);
-    let nodes = vec![Value::Null, one(1, "../../evil", "Bad", ""), one(2, "acme/shop", "Up\u{202e}side\ndown", &long)];
+    let nodes = vec![Value::Null, one(1, "../../evil", "Bad", ""), one(2, "acme/shop", "Up\u{202e}side\ndo\u{61c}wn", &long)];
     let r = parse(&answer("", nodes, 9)).unwrap();
     assert_eq!((r.issues.len(), r.more), (1, 8));
     assert_eq!((r.issues[0].title.as_str(), r.issues[0].url().as_str()), ("Upside down", "https://github.com/acme/shop/issues/2"));
@@ -122,10 +123,144 @@ fn a_long_issue_opens_with_one_button() {
     let mut rt = opened(&f);
     let top = |rt: &Rt| rt.presented("tab-0").expect("no tab-0").0[1];
     let before = top(&rt);
-    // Under the description when there is one, and never two that do the same.
-    let key = if rt.presented("description-more").is_some() { "description-more" } else { "issue-more" };
+    // Under the description, and never two that do the same.
+    assert!(rt.presented("issue-more").is_none());
     assert_eq!(words(&mut rt).matches("Show all").count(), 1);
-    rt.click(key);
+    rt.click("description-more");
     settled(&mut rt);
     assert!(rt.state.whole && top(&rt) > before + 100.0, "{before} {}", top(&rt));
+}
+
+/// What comes next from the background.
+fn next(l: &Line) -> Told {
+    l.told.recv_timeout(Duration::from_secs(20)).expect("nothing came")
+}
+
+fn watched(f: &Fake) -> Line {
+    let at = f.0.join("gh");
+    watch(&f.0, move || Some(Gh::at(at.clone())), std::sync::Arc::new(|| {}))
+}
+
+#[test]
+fn a_low_allowance_for_issues_stops_only_the_issues() {
+    let f = Fake::new("r-low");
+    f.set("request.json", &answer("", vec![one(26, "SebastianV75/twoup", "Long names", "")], 1));
+    f.set("left-issues", "100");
+    let pulls = f.inbox().pulls;
+    let line = watched(&f);
+    line.want.send(pulls[0].clone()).unwrap();
+    // The answer that says so is still good.
+    let first = next(&line);
+    assert!(first.request.is_some() && first.trouble.is_none());
+    line.want.send(pulls[1].clone()).unwrap();
+    assert_eq!(next(&line).trouble, Some(Trouble::Limited(4_102_444_800)));
+    assert_eq!(f.calls().iter().filter(|c| c.contains("closingIssuesReferences")).count(), 1);
+    // The code and the checks of that one are read as always, one after the other.
+    let at = f.0.join("gh");
+    let github = crate::github::watch(&f.0, move || Some(Gh::at(at.clone())), std::sync::Arc::new(|| {}));
+    for p in &pulls[..2] {
+        f.set("files.json", &include_str!("fixtures/github/files.json").replace("8abb6d5e8866b2bf7c26886b873765e17d4b16c0", &p.head_sha));
+        github.want.send(p.clone()).unwrap();
+        let (detail, trouble) = loop {
+            if let News::Pull { pull, detail, trouble } = github.news.recv_timeout(Duration::from_secs(20)).unwrap()
+                && pull.same(p)
+            {
+                break (detail, trouble);
+            }
+        };
+        assert!(trouble.is_none() && detail.is_some_and(|d| !d.files.is_empty()), "#{}", p.number);
+    }
+}
+
+#[test]
+fn failing_to_read_issues_leaves_the_rest_alone() {
+    let f = Fake::new("r-alone");
+    f.set("request.json", r#"{"data":{"repository":null},"errors":[{"type":"FORBIDDEN","message":"Resource not accessible"}]}"#);
+    let mut rt = opened(&f);
+    let d = &rt.state.github.details[&rt.state.sel];
+    assert_eq!((&d.trouble, &d.unasked), (&None, &Some(Trouble::Refused(403, "Resource not accessible".into()))));
+    let w = words(&mut rt);
+    assert!(w.contains("Can't read the linked issues. GitHub: Resource not accessible (403)") && rt.presented("request-again").is_some());
+    assert!(!w.contains("This may be out of date"));
+}
+
+#[test]
+fn what_was_read_before_is_not_passed_off_as_new() {
+    let f = Fake::new("r-before");
+    let p = f.inbox().pulls.into_iter().find(|p| p.number == 4).unwrap();
+    let fail = |rt: &mut Rt| {
+        let told = Told { pull: Box::new(p.clone()), request: None, trouble: Some(Trouble::Offline) };
+        rt.update(|s, _| {
+            s.take_asked(told);
+        });
+        words(rt)
+    };
+    // There were none then. Someone may have linked one since.
+    let w = fail(&mut opened(&f));
+    assert!(w.contains("Can't read the linked issues.") && !w.contains("No issue is linked"));
+    f.set("request.json", &answer("", vec![one(26, "SebastianV75/twoup", "Long names", "")], 1));
+    let w = fail(&mut opened(&f));
+    assert!(w.contains("The linked issues may be out of date.") && w.contains("Asked in issue #26"));
+}
+
+#[test]
+fn an_issue_is_read_again_after_a_while() {
+    let f = Fake::new("r-age");
+    let (dir, p) = (f.0.join("github"), f.inbox().pulls.remove(0));
+    f.set("request.json", &answer("", vec![one(26, "SebastianV75/twoup", "Long names", "")], 1));
+    ask(&dir, &f.gh(), &p, &mut 0);
+    let mut k = Kept::load(&dir, &p).unwrap();
+    assert!(!k.old(&p) && k.old(&Pull { updated: p.updated + 1, ..p.clone() }));
+    k.read -= AGAIN + 1;
+    assert!(k.old(&p));
+    // What someone changed on disk doesn't reach an address.
+    k.request.issues[0].repo = "../../evil".into();
+    k.request.linear.push(Linear { space: "a/../b".into(), key: "X-1".into() });
+    keep(&dir, file(&dir, &p).file_name().unwrap().to_str().unwrap(), &k).unwrap();
+    let k = Kept::load(&dir, &p).unwrap();
+    assert!(k.request.issues.is_empty() && k.request.linear.is_empty());
+}
+
+#[test]
+fn asking_for_a_change_keeps_the_request_in_sight() {
+    let f = Fake::new("r-change");
+    f.set("request.json", &answer("", vec![one(26, "SebastianV75/twoup", "Long names", "The client can't accept.")], 1));
+    let mut rt = opened(&f);
+    rt.update(|s, _| s.asked[s.sel].push("Add a test".into()));
+    let w = words(&mut rt);
+    assert!(w.contains("Asked in issue #26, by ana") && w.contains("The client can't accept."));
+}
+
+#[test]
+fn the_words_stay_as_they_were_written() {
+    let said = "`foo` crashes when `bar`\n\n\n    SELECT * FROM t\n__init__.py fails with **kwargs";
+    let r = parse(&answer("", vec![one(1, "acme/.github", "__init__.py  fails", said)], 1)).unwrap();
+    assert_eq!(r.issues[0].title, "__init__.py fails");
+    assert_eq!(r.issues[0].body, said.replace("\n\n\n", "\n\n"));
+}
+
+#[test]
+fn an_answer_with_errors_is_not_taken_for_none() {
+    let with = |total: Value, kind: &str| json!({ "data": { "repository": { "pullRequest": { "body": "", "closingIssuesReferences": { "totalCount": total, "nodes": [] } } } }, "errors": [{ "type": kind, "message": "No" }] }).to_string();
+    assert_eq!(parse(&with(json!(0), "FORBIDDEN")), Err(Trouble::Refused(403, "No".into())));
+    assert!(matches!(parse(&with(json!(0), "RATE_LIMITED")), Err(Trouble::Limited(_))));
+    assert!(parse(&with(Value::Null, "OTHER")).is_err());
+    // One that is there and can't be seen is said as such.
+    assert_eq!(parse(&with(json!(1), "FORBIDDEN")).unwrap().more, 1);
+
+    // It says until when in its headers, and nothing is asked before.
+    let f = Fake::new("r-spent");
+    f.set("request.json", r#"{"data":null,"errors":[{"type":"RATE_LIMITED","message":"No"}]}"#);
+    f.set("left-issues", "0");
+    let (dir, p, mut paused) = (f.0.join("github"), f.inbox().pulls.remove(0), 0);
+    for _ in 0..2 {
+        assert_eq!(ask(&dir, &f.gh(), &p, &mut paused).trouble, Some(Trouble::Limited(4_102_444_800)));
+    }
+    assert_eq!(f.calls().iter().filter(|c| c.contains("closingIssuesReferences")).count(), 1);
+}
+
+#[test]
+fn a_link_nobody_can_see_is_not_shown() {
+    assert!(linear("<!-- https://linear.app/coti/issue/COT-1 --> <!-- https://linear.app/coti/issue/COT-2").is_empty());
+    assert_eq!(linear("<!-- x --> https://linear.app/coti/issue/COT-3").len(), 1);
 }
