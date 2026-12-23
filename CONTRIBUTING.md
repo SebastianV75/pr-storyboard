@@ -51,6 +51,7 @@ cargo run -- --list-scenes
 | `src/link.rs` | Finding the service, starting it or replacing an older one |
 | `src/update.rs` | Finding a newer version, downloading it, checking it and putting it in place |
 | `src/update_view.rs` | When the app looks for updates, the panel about them and the restart |
+| `src/notify.rs` | Notifications: what needs the person and hasn't been seen, and posting it |
 | `src/wake.rs` | Telling the agent's T3 Code thread what was asked, once |
 | `src/cli.rs` | The `add`, `reply` and `guide` commands |
 | `src/shoot.rs` | Taking screenshots and finding what changed |
