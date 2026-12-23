@@ -412,6 +412,52 @@ fn without_gh_the_samples_stay_and_the_window_says_why() {
     }
 }
 
+#[test]
+fn without_github_the_samples_are_marked_and_go_after_real_ones() {
+    for trouble in [None, Some(Trouble::SignedOut)] {
+        let fake = Fake::new(if trouble.is_some() { "mixed-signed-out" } else { "mixed-off" });
+        let mut s = fake.app();
+        if let Some(t) = trouble {
+            s.github.connecting = true;
+            s.show_samples(false);
+            s.hear(News::Trouble(t));
+        }
+        let mut rt = window(s, (960.0, 600.0));
+        // Alone, they are as they were.
+        assert!(!words(&mut rt).contains("Sample, "));
+        let alone = rt.state.shown(Some(Group::Decide), None);
+        crate::cli::add(&["--repo", "acme/shop", "--pr", "12", "--title", "Show the total", "--metric", "Page load,840,310,ms"].map(str::to_owned), &fake.0).unwrap();
+        rt.update(|s, _| {
+            s.receive(crate::inbox::load_all(&fake.0));
+        });
+        let said = words(&mut rt);
+        let s = &rt.state;
+        assert_eq!(s.prs[s.visible()[0]].id, 12);
+        assert!(s.visible()[1..].iter().all(|&i| s.sample(i)));
+        assert_eq!((alone, s.shown(Some(Group::Decide), None), s.shown(Some(Group::Waiting), None)), (PRS.len() - 1, 1, 0));
+        // Only a sample waits: a "0" over it would say otherwise.
+        assert!(!said.contains("Waiting, 0"));
+        assert!(said.contains("Sample, To decide, harbor-web #482") && !said.contains("Sample, To decide, acme/shop"));
+        assert!(rt.presented(&format!("sample-{}", rt.state.prs[0].key())).is_some());
+        // With the last real one decided, the samples elsewhere are not said to be pull requests.
+        rt.update(|s, _| {
+            s.repo = Some("acme/shop");
+            s.settle_selection();
+        });
+        settled(&mut rt);
+        press(&mut rt, "a");
+        let said = words(&mut rt);
+        assert!(said.contains("Only samples are left in other repositories.") && !said.contains("waiting in other repositories"));
+        assert!(rt.presented("show-all").is_some());
+        // Nor is the one that waits.
+        rt.click("show-all");
+        rt.update(|s, _| (0..PRS.len()).filter(|&i| s.group(i) == Some(Group::Decide)).collect::<Vec<_>>().into_iter().for_each(|i| s.status[i] = Status::Merged));
+        rt.update(|s, _| s.settle_selection());
+        let said = words(&mut rt);
+        assert!(said.contains("Only samples are waiting.") && !said.contains("1 pull request is waiting"));
+    }
+}
+
 /// Presses a button and lets what it started come to rest.
 fn click(rt: &mut Rt, key: &str) {
     rt.click(key);

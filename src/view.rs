@@ -473,7 +473,7 @@ fn sidebar(s: &App, t: &Theme, w: f32, h: f32) -> El {
         .pb(4.0)
         .gap(7.0)
         .child(text("To decide").role("heading").level(2).font(SMALL_MEDIUM).color(t.text_2).single_line())
-        .children((!s.github.connecting).then(|| text(s.count(Some(Group::Decide)).to_string()).font(SMALL).color(t.text_3)));
+        .children((!s.github.connecting).then(|| text(s.shown(Some(Group::Decide), s.repo).to_string()).font(SMALL).color(t.text_3)));
     let rows = if decide == 0 {
         col().w_full().px(18.0).pt(4.0).child(text(if s.github.connecting { "Reading GitHub" } else { "Nothing here" }).font(BODY).color(t.text_3))
     } else {
@@ -494,7 +494,7 @@ fn sidebar(s: &App, t: &Theme, w: f32, h: f32) -> El {
             let said = text(said).key("github-note").role("status").live_region(LiveRegion::Polite).font(if stuck { BODY } else { SMALL }).color(if stuck { t.text } else { t.text_2 }).wrap().w_full();
             under(t).child(col().w_full().gap(10.0).px(10.0).pt(10.0).pb(if stuck { 14.0 } else { 10.0 }).child(said).children(ways_out(s, t)))
         }))
-        .children((waiting > 0 || s.waiting_open).then(|| waiting_part(s, t, waiting, small, h)))
+        .children((waiting > 0 || s.waiting_open).then(|| waiting_part(s, t, s.shown(Some(Group::Waiting), s.repo), small, h)))
         .children(crate::update_view::notice(s, t))
         .child(foot(s, t))
 }
@@ -568,7 +568,7 @@ fn rows(s: &App, t: &Theme, title: &'static str, from: usize, count: usize, smal
                 let line = idx > 0 && !on && s.list_entry(from + idx - 1) != s.sel;
                 let (age, said, repo) = (p.age(), summary(s, i), short_name(s, p.repo));
                 let key = format!("pr-{}", p.key());
-                memo(&key, (dark, (on, line, small), s.status[i] as u8, (age.as_str(), said.as_str(), repo), p.uid(), s.arrived.contains(&i), scale.to_bits()), || {
+                memo(&key, (dark, (on, line, small, s.mixed()), s.status[i] as u8, (age.as_str(), said.as_str(), repo), p.uid(), s.arrived.contains(&i), scale.to_bits()), || {
                     list_row(s, &t, i, repo, &said, line, small)
                 })
             },
@@ -592,7 +592,7 @@ fn show_repos(s: &mut App, tx: &mut Tx) {
 /// Every repository, or only one.
 fn repos_menu(s: &App, t: &Theme, _: Menu) -> El {
     let item = |key: &str, label: &'static str, r: Option<&'static str>| {
-        let (on, n) = (s.repo == r, s.count_in(Some(Group::Decide), r));
+        let (on, n) = (s.repo == r, s.shown(Some(Group::Decide), r));
         menu_item(t, &format!("nav-{key}"), "menuitemradio", if on { Some(CHECK) } else { None }, label, Some(&n.to_string()))
             .label(format!("{label}, {n} to decide"))
             .checked(on)
@@ -645,9 +645,9 @@ fn see_examples(s: &mut App, on: bool, tx: &mut Tx) {
 /// What is nobody's turn here yet: folded, but never out of sight.
 fn waiting_part(s: &App, t: &Theme, n: usize, small: bool, h: f32) -> El {
     let open = s.waiting_open;
-    let after = row().gap(8.0).items_center().child(text(n.to_string()).font(SMALL).color(t.text_3).single_line().a11y_hidden()).child(keycap(t, "W", false).a11y_hidden());
+    let after = row().gap(8.0).items_center().children((n > 0).then(|| text(n.to_string()).font(SMALL).color(t.text_3).single_line().a11y_hidden())).child(keycap(t, "W", false).a11y_hidden());
     let head = nav(t, "waiting", if open { DOWN } else { RIGHT }, "Waiting", after)
-        .label(format!("Waiting, {n}"))
+        .label(if n > 0 { format!("Waiting, {n}") } else { "Waiting".into() })
         .help("Checks running, drafts, requests on their way, what you postponed, and what was merged or closed on GitHub in the last day")
         .expanded(open)
         .shortcut_hint("W")
@@ -714,12 +714,14 @@ fn list_row(s: &App, t: &Theme, i: usize, repo: &'static str, said: &str, line: 
     let p = s.prs[i];
     let on = s.sel == i;
     let waits = s.group(i) == Some(Group::Waiting);
+    // Said on each row only when it could be taken for real work: alone, the foot says it.
+    let sample = s.mixed() && s.sample(i);
     let quiet = |x: String| text(x).font(MONO).color(t.text_3).single_line().a11y_hidden();
     let mut e = col()
         .key(format!("pr-{}", p.key()))
         .role("option")
         .label(format!("#{} {}. {said}", p.id, p.title))
-        .description(format!("{}, {} #{}, {}", if waits { "Waiting" } else { "To decide" }, p.repo, p.id, ago(&p.age())))
+        .description(format!("{}{}, {} #{}, {}", if sample { "Sample, " } else { "" }, if waits { "Waiting" } else { "To decide" }, p.repo, p.id, ago(&p.age())))
         .checked(on)
         .focusable(true)
         .focus_selected(on)
@@ -754,6 +756,7 @@ fn list_row(s: &App, t: &Theme, i: usize, repo: &'static str, said: &str, line: 
                 // the repository gives way.
                 .child(text(format!("#{}", p.id)).key(format!("id-{}", p.key())).font(NUMBER).color(t.text).single_line().a11y_hidden())
                 .child(quiet(repo.into()).truncate().min_w(0.0).grow(1.0))
+                .children(sample.then(|| text("Sample").key(format!("sample-{}", p.key())).font(SMALL).color(t.text_2).single_line().px(5.0).radius(4.0).border(1.0, t.line).a11y_hidden()))
                 .child(text(p.age()).font(SMALL).color(t.text_3).single_line().a11y_hidden()),
         )
         .child(
@@ -794,9 +797,12 @@ fn empty(s: &App, t: &Theme) -> El {
     if s.github.connecting {
         return page("Reading GitHub", "Your open pull requests are on their way.".into());
     }
-    let (elsewhere, waiting, any_elsewhere) = (s.count_in(Some(Group::Decide), None), s.count(Some(Group::Waiting)), s.count_in(None, None));
-    if let Some(r) = s.repo.filter(|_| elsewhere > 0 || (waiting == 0 && any_elsewhere > 0)) {
-        let said = if elsewhere == 1 {
+    let (elsewhere, waiting, any_elsewhere) = (s.shown(Some(Group::Decide), None), s.count(Some(Group::Waiting)), s.shown(None, None));
+    // Samples are not counted among real PRs, but the way to them stays.
+    if let Some(r) = s.repo.filter(|_| elsewhere > 0 || (waiting == 0 && s.count_in(None, None) > 0)) {
+        let said = if any_elsewhere == 0 {
+            "Only samples are left in other repositories.".to_owned()
+        } else if elsewhere == 1 {
             "1 pull request is waiting for you in other repositories.".to_owned()
         } else if elsewhere > 1 {
             format!("{elsewhere} pull requests are waiting for you in other repositories.")
@@ -811,7 +817,11 @@ fn empty(s: &App, t: &Theme) -> El {
         }));
     }
     if waiting > 0 {
-        let said = if waiting == 1 { "1 pull request is waiting for something else.".to_owned() } else { format!("{waiting} pull requests are waiting for something else.") };
+        let said = match s.shown(Some(Group::Waiting), s.repo) {
+            0 => "Only samples are waiting.".to_owned(),
+            1 => "1 pull request is waiting for something else.".to_owned(),
+            n => format!("{n} pull requests are waiting for something else."),
+        };
         return page("Nothing to decide", said).child(button(t, "show-waiting", "Show waiting", Some("W"), false).on_press(|s: &mut App, tx: &mut Tx| {
             toggle_waiting(s, tx);
             hand_focus(tx, open_row(s));
