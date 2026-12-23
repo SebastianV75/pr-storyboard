@@ -88,6 +88,9 @@ struct Note {
     #[serde(default)]
     since: u64,
     state: State,
+    /// An agent read it with `twoup reply`, whatever came of telling it.
+    #[serde(default)]
+    read: bool,
 }
 
 /// The notes about one pull request, oldest first.
@@ -122,7 +125,7 @@ pub fn expect(dir: &Path, d: &Decision, wait: u64) -> io::Result<()> {
 
 fn push(v: &mut Vec<Note>, d: &Decision, wait: u64) {
     if d.verdict == Verdict::Changes && !v.iter().any(|n| n.answer == *d) {
-        v.push(Note { answer: d.clone(), due: now() + wait, since: 0, state: State::Waiting });
+        v.push(Note { answer: d.clone(), due: now() + wait, since: 0, state: State::Waiting, read: false });
         v.drain(..v.len().saturating_sub(ANSWERS));
     }
 }
@@ -174,15 +177,27 @@ fn folders_in(root: &Path) -> impl Iterator<Item = PathBuf> {
 
 /// An agent is reading this answer, so it needn't be told.
 pub fn heard(dir: &Path, d: &Decision) {
-    if d.verdict != Verdict::Changes || notes(dir).iter().any(|n| n.answer == *d && n.state != State::Waiting) {
+    if d.verdict != Verdict::Changes || has(dir, d) {
         return;
     }
-    let _ = edit(dir, |v| {
-        if !set(v, d, &State::Waiting, State::Read) && !v.iter().any(|n| n.answer == *d) {
-            v.push(Note { answer: d.clone(), due: 0, since: 0, state: State::Read });
+    let _ = edit(dir, |v| match v.iter_mut().find(|n| n.answer == *d) {
+        Some(n) => {
+            n.read = true;
+            // What came of telling it stays, for the person to see.
+            if n.state == State::Waiting {
+                n.state = State::Read;
+            }
+        }
+        None => {
+            v.push(Note { answer: d.clone(), due: 0, since: 0, state: State::Read, read: true });
             v.drain(..v.len().saturating_sub(ANSWERS));
         }
     });
+}
+
+/// Whether the agent has this answer: it read it, or it was sent to it.
+pub fn has(dir: &Path, d: &Decision) -> bool {
+    notes(dir).iter().any(|n| n.answer == *d && (n.read || matches!(n.state, State::Read | State::Sent)))
 }
 
 /// What came of telling this answer. Nothing if it was given before there was anyone to tell.
