@@ -3,13 +3,18 @@
 
 use crate::github;
 use serde::Deserialize;
+use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use std::{env, thread};
 
 /// Asking GitHub takes under a second. Longer than this is a connection that went away.
 const LIMIT: Duration = Duration::from_secs(15);
+
+/// Cap on what `gh pr view` may print before we stop reading.
+const MOST: u64 = 1 << 20;
 
 /// A pull request as GitHub CLI tells it. Its title is written by whoever opened it, so it is only shown.
 #[derive(Debug, PartialEq)]
@@ -20,25 +25,31 @@ pub struct Found {
     pub open: bool,
 }
 
-/// `owner/name` out of the address of a repository, or of anything in it.
-pub fn name(url: &str) -> Option<String> {
-    let path = match url.split_once("://") {
+fn path_of(url: &str) -> Option<&str> {
+    match url.split_once("://") {
         Some((scheme, rest)) if ["https", "http", "ssh", "git"].contains(&scheme) => {
-            rest.split_once('/')?.1
+            Some(rest.split_once('/')?.1)
         }
-        Some(_) => return None,
+        Some(_) => None,
         // The short form of SSH: git@github.com:owner/name.git
-        None => {
+        None => Some(
             url.split_once(':')
                 .filter(|(host, _)| !host.contains('/'))?
-                .1
-        }
-    };
+                .1,
+        ),
+    }
+}
+
+/// `owner/name` out of the address of a repository, or of anything in it.
+pub fn name(url: &str) -> Option<String> {
+    let path = path_of(url)?;
     let mut parts = path.split(['/', '?', '#']).filter(|p| !p.is_empty());
     let (owner, name) = (parts.next()?, parts.next()?);
     let name = name.strip_suffix(".git").unwrap_or(name);
     let fine = |s: &str| {
         !s.is_empty()
+            && s != "."
+            && s != ".."
             && !s.starts_with('-')
             && s.chars()
                 .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
@@ -48,18 +59,28 @@ pub fn name(url: &str) -> Option<String> {
 
 /// The repository and number out of the address of a pull request.
 pub fn link(url: &str) -> Option<(String, u32)> {
-    let after = url.split_once("/pull/")?.1;
-    let number = after.split(['/', '?', '#']).next()?.parse().ok()?;
-    Some((name(url)?, number))
+    let path = path_of(url)?.split(['?', '#']).next()?;
+    let mut parts = path.split('/').filter(|p| !p.is_empty());
+    let (_, _, kind, number) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+    if kind != "pull" {
+        return None;
+    }
+    let repo = name(url)?;
+    let number = (!number.starts_with('+'))
+        .then(|| number.parse::<u32>().ok())
+        .flatten()
+        .filter(|&n| n > 0)?;
+    Some((repo, number))
 }
 
 /// Two names of a repository, either of which may lack its owner.
 pub fn same(a: &str, b: &str) -> bool {
     let short = |s: &str| s.rsplit('/').next().unwrap_or_default().to_lowercase();
     if a.contains('/') && b.contains('/') {
-        a.eq_ignore_ascii_case(b)
+        !a.is_empty() && a.eq_ignore_ascii_case(b)
     } else {
-        short(a) == short(b)
+        let (sa, sb) = (short(a), short(b));
+        !sa.is_empty() && sa == sb
     }
 }
 
@@ -84,6 +105,7 @@ pub fn repo(at: &Path) -> Option<String> {
         .find_map(|l| l.split_once(".gh-resolved "))
         .and_then(|(remote, what)| match what {
             "base" => name(of(format!("{remote}.url"))?),
+            other if other.matches('/').count() >= 2 => name(&format!("https://{other}")),
             other => name(&format!("https://github.com/{other}")),
         });
     chosen.or_else(|| {
@@ -126,20 +148,37 @@ fn ask(bin: &Path, at: &Path, repo: Option<&str>, number: Option<u32>) -> Result
         .spawn()
         .map_err(|e| format!("gh did not start: {e}"))?;
     let start = Instant::now();
-    // What it prints fits in the pipe, so it can end before being read.
-    while matches!(child.try_wait(), Ok(None)) {
-        if start.elapsed() > LIMIT {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("GitHub didn't answer".into());
+    // Drain stdout and stderr concurrently with a size cap so large output cannot deadlock on the pipe.
+    let drain = |from: Option<Box<dyn Read + Send>>| {
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let mut v = Vec::new();
+            if let Some(f) = from {
+                let _ = f.take(MOST).read_to_end(&mut v);
+            }
+            let _ = tx.send(v);
+        });
+        rx
+    };
+    let out_rx = drain(child.stdout.take().map(|o| Box::new(o) as _));
+    let err_rx = drain(child.stderr.take().map(|e| Box::new(e) as _));
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) if start.elapsed() < LIMIT => thread::sleep(Duration::from_millis(5)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("GitHub didn't answer".into());
+            }
+            Err(e) => return Err(format!("gh failed: {e}")),
         }
-        thread::sleep(Duration::from_millis(5));
-    }
-    let out = child
-        .wait_with_output()
-        .map_err(|e| format!("gh failed: {e}"))?;
-    if !out.status.success() {
-        let why = String::from_utf8_lossy(&out.stderr);
+    };
+    let left = || LIMIT.saturating_sub(start.elapsed());
+    let stdout = out_rx.recv_timeout(left()).map_err(|_| "GitHub didn't answer".to_owned())?;
+    let stderr = err_rx.recv_timeout(left()).map_err(|_| "GitHub didn't answer".to_owned())?;
+    if !status.success() {
+        let why = String::from_utf8_lossy(&stderr);
         return Err(format!(
             "gh says: {}",
             why.lines()
@@ -156,7 +195,7 @@ fn ask(bin: &Path, at: &Path, repo: Option<&str>, number: Option<u32>) -> Result
         state: String,
     }
     let v: View =
-        serde_json::from_slice(&out.stdout).map_err(|_| "what gh said could not be read")?;
+        serde_json::from_slice(&stdout).map_err(|_| "what gh said could not be read")?;
     let repo = name(&v.url).ok_or("what gh said could not be read")?;
     Ok(Found {
         repo,
@@ -247,6 +286,8 @@ mod tests {
             "file:///srv/shop",
             "https://github.com/acme",
             "https://github.com/--repo/x",
+            "https://github.com/../..",
+            "https://github.com/acme/..git",
             "git@github.com:a/b c",
         ] {
             assert_eq!(name(url), None, "{url}");
@@ -256,10 +297,14 @@ mod tests {
             Some(("acme/shop".into(), 7))
         );
         assert_eq!(link("https://github.com/acme/shop/issues/7"), None);
+        assert_eq!(link("https://github.com/acme/pull/7"), None);
+        assert_eq!(link("https://github.com/acme/shop/blob/main/pull/123"), None);
+        assert_eq!(link("https://github.com/acme/shop/pull/0"), None);
         assert!(
             same("Acme/Shop", "acme/shop")
                 && same("shop", "acme/shop")
                 && !same("other/shop", "acme/shop")
+                && !same("", "acme/")
         );
     }
 
@@ -275,6 +320,10 @@ mod tests {
         assert_eq!(repo(&d.0).as_deref(), Some("acme/shop"));
         d.git(&["config", "remote.origin.gh-resolved", "base"]);
         assert_eq!(repo(&d.0).as_deref(), Some("me/shop"));
+        d.git(&["config", "remote.origin.gh-resolved", "acme/other"]);
+        assert_eq!(repo(&d.0).as_deref(), Some("acme/other"));
+        d.git(&["config", "remote.origin.gh-resolved", "github.com/acme/hosted"]);
+        assert_eq!(repo(&d.0).as_deref(), Some("acme/hosted"));
     }
 
     #[test]
@@ -310,5 +359,8 @@ mod tests {
         );
         let gh = d.gh("echo '{}'");
         assert!(ask(&gh, &d.0, None, None).is_err());
+        // Large stderr output does not deadlock on the pipe buffer.
+        let gh = d.gh(r#"head -c 131072 /dev/zero | tr '\0' 'x' >&2; echo '{"number":7,"title":"Big","url":"https://github.com/acme/shop/pull/7","state":"OPEN"}'"#);
+        assert_eq!(ask(&gh, &d.0, None, None).unwrap().pr, 7);
     }
 }

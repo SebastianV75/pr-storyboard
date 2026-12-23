@@ -762,7 +762,7 @@ fn a_new_revision_keeps_what_was_not_said_again() {
         let said = add(&["--after", if revision % 2 == 0 { &new } else { &old }]);
         assert!(said.contains(&format!("revision {revision}.")) && said.contains("Before is still the page from the first time you sent it."), "{said}");
         let s = story();
-        assert_eq!((s.title.as_str(), s.ask.as_str(), s.revision), ("Bigger", "Make it bigger", revision));
+        assert_eq!((s.title.as_str(), s.ask.as_str(), s.agent.as_str(), s.revision), ("Bigger", "Make it bigger", "G", revision));
         let before = s.before.unwrap();
         assert!(before.size == [100, 100] && inbox::folder(&dir.0, "acme/shop", 7).join(before.file).is_file());
     }
@@ -842,11 +842,31 @@ fn an_option_without_its_value_does_not_take_the_next_one() {
     let dir = Dir::new("value");
     let e = cli::add(&strings(&["--repo", "acme/shop", "--pr", "7", "--title", "--ask", "Bigger", "--metric", "Load,2,1,ms"]), &dir.0).unwrap_err();
     assert_eq!(e, "--title needs a value");
+    let e = cli::add(&strings(&["--repo", "acme/shop", "--pr", "7", "--title", "--ask=Bigger", "--metric", "Load,2,1,ms"]), &dir.0).unwrap_err();
+    assert_eq!(e, "--title needs a value");
+    let e = cli::add(&strings(&["--repo", "acme/shop", "--pr", "7", "--title", "T", "--metric", "Load,2,1,ms", "--json=false"]), &dir.0).unwrap_err();
+    assert_eq!(e, "--json takes no value");
+    assert!(cli::add(&strings(&["--repo", "acme/shop", "--pr", "0", "--title", "T", "--metric", "Load,2,1,ms"]), &dir.0).is_err());
+    assert!(cli::add(&strings(&["--repo", "acme/shop", "--pr", "##7", "--title", "T", "--metric", "Load,2,1,ms"]), &dir.0).is_err());
     dir.add(&["--metric=Load,2,1,ms", "--ask=a=b"]).unwrap();
     assert_eq!(inbox::load_all(&dir.0)[0].ask, "a=b");
-    for args in [&["add", "--help"][..], &["reply", "-h"], &["help", "add"]] {
+    // `-h` / `--help` as an option value is not treated as asking for help.
+    assert_eq!(cli::run(&strings(&["add", "--title", "-h", "--repo", "acme/shop", "--pr", "0"])), Some(1));
+    assert_eq!(cli::run(&strings(&["add", "--title", "--help", "--repo", "acme/shop", "--pr", "0"])), Some(1));
+    for args in [&["add", "--help"][..], &["reply", "-h"], &["help", "add"], &["add", "--json", "--help"]] {
         assert_eq!(cli::run(&strings(args)), Some(0), "{args:?}");
     }
+    // Case-insensitive owner/name on rev 2 updates the existing folder instead of making a second one.
+    let said = cli::add(&strings(&["--repo", "ACME/Shop", "--pr", "7", "--metric", "Load,2,1,ms"]), &dir.0).unwrap();
+    assert!(said.contains("acme/shop #7") && inbox::load_all(&dir.0).len() == 1, "{said}");
+    // Wait resolves canonical repo when a decision arrives mid-wait.
+    let dir2 = Dir::new("wait-case");
+    let d_dir = inbox::folder(&dir2.0, "Acme/Shop", 9);
+    let d = Decision { revision: 0, verdict: Verdict::Approved, requests: vec![], head: None, repo: Some("Acme/Shop".into()), merged: false };
+    inbox::answer(&d_dir, Some(&d)).unwrap();
+    let (code, said) = cli::reply(&strings(&["--repo", "shop", "--pr", "9", "--json"]), &dir2.0).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&said).unwrap();
+    assert_eq!((code, v["repo"].as_str(), v["answer"].as_str()), (0, Some("Acme/Shop"), Some("approved")));
 }
 
 #[test]

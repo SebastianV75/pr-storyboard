@@ -88,7 +88,7 @@ fn help(about: Option<&str>) -> String {
 
 /// Runs a command if the arguments name one. `None` means the window should open.
 pub fn run(args: &[String]) -> Option<i32> {
-    let asks = args.iter().skip(1).any(|a| ["--help", "-h"].contains(&a.as_str()));
+    let asks = wants_help(&args[1..]);
     let done = match args.first()?.as_str() {
         word @ ("add" | "reply") if asks => Ok((0, help(Some(word)))),
         "add" => add(&args[1..], &inbox::root()).map(|s| (0, s)),
@@ -138,19 +138,38 @@ fn say(out: &mut impl Write, said: &str) -> Result<bool, String> {
 /// Options that take no value.
 const FLAGS: &[&str] = &["json"];
 
+/// Whether `-h` or `--help` appears in option position, rather than as an option's value.
+fn wants_help(args: &[String]) -> bool {
+    let mut it = args.iter().map(String::as_str);
+    while let Some(a) = it.next() {
+        if matches!(a, "--help" | "-h") {
+            return true;
+        }
+        if let Some(name) = a.strip_prefix("--")
+            && !name.contains('=')
+            && !FLAGS.contains(&name)
+        {
+            let _ = it.next();
+        }
+    }
+    false
+}
+
 /// `--name value` or `--name=value` pairs, in order.
 fn pairs<'a>(args: &'a [String], known: &[&str]) -> Result<Vec<(&'a str, &'a str)>, String> {
-    let is = |a: &str| a.strip_prefix("--").is_some_and(|n| known.contains(&n));
+    let opt = |a: &str| a.strip_prefix("--").is_some_and(|n| known.contains(&n));
+    let is = |a: &str| opt(a.split_once('=').map_or(a, |(n, _)| n));
     let mut out = Vec::new();
     let mut rest = args.iter().map(String::as_str);
     while let Some(arg) = rest.next() {
         let (name, given) = arg.split_once('=').map_or((arg, None), |(n, v)| (n, Some(v)));
-        if !is(name) {
+        if !opt(name) {
             return Err(format!("unknown option {name}; it takes --{}", known.join(", --")));
         }
         let name = &name[2..];
         let value = match given {
-            _ if FLAGS.contains(&name) => "yes",
+            Some(_) if FLAGS.contains(&name) => return Err(format!("--{name} takes no value")),
+            None if FLAGS.contains(&name) => "yes",
             Some(v) => v,
             // The next option is not the value of this one.
             None => rest.next().filter(|v| !is(v)).ok_or_else(|| format!("--{name} needs a value"))?,
@@ -177,7 +196,12 @@ fn given(p: &[(&str, &str)]) -> Result<(Option<String>, Option<u32>), String> {
             repo => Ok((repo.or(Some(r)), Some(n))),
         };
     }
-    let n = v.trim_start_matches('#').parse().map_err(|_| format!("--pr takes a number or the address of a pull request, not {v}"))?;
+    let s = v.strip_prefix('#').unwrap_or(v);
+    let n = (!s.starts_with('+'))
+        .then(|| s.parse::<u32>().ok())
+        .flatten()
+        .filter(|&n| n > 0)
+        .ok_or_else(|| format!("--pr takes a number or the address of a pull request, not {v}"))?;
     Ok((repo, Some(n)))
 }
 
@@ -224,6 +248,8 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
         return Err("--after is missing: a PNG, an HTML file or a page address. Without captures, send a --metric".into());
     }
     let (repo, pr, found) = which(&p)?;
+    // Match existing case for an owner/name, but never let a short name hijack another owner's PR.
+    let repo = if repo.contains('/') { inbox::whole(root, &repo, pr)? } else { repo };
     let repo = repo.as_str();
     if let Some(f) = found.as_ref().filter(|f| !f.open) {
         return Err(format!("{} #{}, the pull request of this branch, is closed. Open another one, or say which with --pr NUMBER", f.repo, f.pr));
@@ -239,7 +265,11 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
             .map_err(|why| format!("--title is missing, and {why}. Add --title TEXT"))?,
     };
     let ask = one(&p, "ask").map(str::to_owned).or_else(|| Some(old.as_ref()?.ask.clone())).unwrap_or_default();
-    let agent = one(&p, "agent").map(str::to_owned).or_else(|| here::agent().map(str::to_owned)).or_else(|| Some(old.as_ref()?.agent.clone())).unwrap_or_else(|| "An agent".into());
+    let agent = one(&p, "agent")
+        .map(str::to_owned)
+        .or_else(|| Some(old.as_ref()?.agent.clone()))
+        .or_else(|| here::agent().map(str::to_owned))
+        .unwrap_or_else(|| "An agent".into());
 
     let dir = inbox::folder(root, repo, pr);
     fs::create_dir_all(&dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
@@ -269,9 +299,6 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
 
     let named = !regions.is_empty();
     let mut notes = Vec::new();
-    if was.is_some() {
-        notes.push("Before is still the page from the first time you sent it.".to_owned());
-    }
     let mut changed = None;
     if let Some((shot, px, scale)) = &a {
         for r in &mut regions {
@@ -279,6 +306,9 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
             r.rect = r.rect.map(|v| v * scale);
             let [x, y, rw, rh] = r.rect;
             if x + rw > w || y + rh > h {
+                for s in b.iter().map(|b| &b.0).chain(a.iter().map(|a| &a.0)) {
+                    let _ = fs::remove_file(dir.join(&s.file));
+                }
                 return Err(format!("the mark \"{}\" is outside the {}x{} capture", r.label, w / scale, h / scale));
             }
         }
@@ -324,6 +354,9 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
         // The window may still be showing the last revision, but not the one before it.
         for side in ["before", "after"] {
             let _ = fs::remove_file(dir.join(format!("{side}-{}.png", revision.saturating_sub(2))));
+        }
+        if was.is_some() {
+            notes.insert(0, "Before is still the page from the first time you sent it.".to_owned());
         }
     }
     // It only helps to find the agent again, so sending doesn't fail for it.
@@ -406,29 +439,30 @@ type Reply = (i32, String, Option<(PathBuf, Decision)>);
 fn read_reply(args: &[String], root: &Path) -> Result<Reply, String> {
     let p = pairs(args, &["repo", "pr", "wait", "json"])?;
     let wait = one(&p, "wait").map_or(Ok(0), |s| s.parse().map_err(|_| "--wait takes seconds, such as --wait 600"))?;
-    let (repo, pr, _) = which(&p)?;
-    let repo = &inbox::whole(root, &repo, pr)?;
+    let (raw_repo, pr, _) = which(&p)?;
     // Nobody waits longer than a year, and a larger number would overflow the clock.
     let end = Instant::now() + Duration::from_secs(u64::min(wait, 31_536_000));
     let json = one(&p, "json").is_some();
-    let word = |answer: &str, of: Option<&Decision>| match of {
+    let word = |repo: &str, answer: &str, of: Option<&Decision>| match of {
         _ if !json => answer.to_owned(),
         None => json!({ "repo": repo, "pr": pr, "answer": answer, "requests": [] }).to_string(),
         Some(d) => json!({ "repo": repo, "pr": pr, "answer": answer, "requests": d.requests, "revision": d.revision }).to_string(),
     };
     loop {
-        if let Some(d) = answer(root, repo, pr)? {
+        let repo = inbox::whole(root, &raw_repo, pr)?;
+        if let Some(d) = answer(root, &repo, pr)? {
+            let canonical = d.repo.as_deref().unwrap_or(&repo);
             let said = match d.verdict {
-                _ if d.merged => word("merged", Some(&d)),
-                Verdict::Approved => word("approved", Some(&d)),
-                Verdict::Changes if json => word("changes", Some(&d)),
+                _ if d.merged => word(canonical, "merged", Some(&d)),
+                Verdict::Approved => word(canonical, "approved", Some(&d)),
+                Verdict::Changes if json => word(canonical, "changes", Some(&d)),
                 Verdict::Changes => format!("changes\n{}", d.requests.iter().map(|r| r.replace('\n', "\n  ")).collect::<Vec<_>>().join("\n")),
             };
-            let dir = inbox::folder(root, d.repo.as_deref().unwrap_or(repo), pr);
+            let dir = inbox::folder(root, canonical, pr);
             return Ok((0, said, Some((dir, d))));
         }
         if Instant::now() >= end {
-            return Ok((2, word("waiting", None), None));
+            return Ok((2, word(&repo, "waiting", None), None));
         }
         thread::sleep(Duration::from_millis(300));
     }

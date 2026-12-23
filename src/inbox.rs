@@ -153,7 +153,7 @@ pub fn whole(root: &Path, repo: &str, pr: u32) -> Result<String, String> {
     }
     let is = |r: &str| r.eq_ignore_ascii_case(repo) || !repo.contains('/') && r.rsplit('/').next().is_some_and(|r| r.eq_ignore_ascii_case(repo));
     let mut all: Vec<String> = names(root, pr).into_iter().filter(|r| is(r)).collect();
-    all.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    all.dedup();
     match all.len() {
         0 => Ok(repo.to_owned()),
         1 => Ok(all.remove(0)),
@@ -167,7 +167,7 @@ fn names(root: &Path, pr: u32) -> Vec<String> {
     let dirs = fs::read_dir(root).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(&end)).map(|e| e.path());
     let of = |d: PathBuf| read::<Story>(&d.join("story.json")).map(|s| s.repo).or_else(|| read::<Decision>(&d.join("decision.json"))?.repo);
     let mut all: Vec<String> = dirs.filter_map(of).collect();
-    all.sort_by_key(|r| r.to_lowercase());
+    all.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)));
     all
 }
 
