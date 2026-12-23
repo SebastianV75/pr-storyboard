@@ -359,3 +359,43 @@ fn an_import_counts_from_where_the_file_is_and_a_copy_can_be_right_after_the_mar
     assert_eq!(r.get("AGENTS.md").matches(HEADING).count(), 1);
     assert!(r.yes("").starts_with("Already connected"));
 }
+
+#[test]
+fn a_return_at_the_end_of_the_file_is_not_taken_for_twoups() {
+    let r = Repo::new("return");
+    r.set("AGENTS.md", "Rules\r");
+    r.yes("");
+    r.yes("--undo");
+    assert_eq!(r.get("AGENTS.md"), "Rules\r");
+}
+
+#[test]
+fn an_import_shown_as_code_is_not_an_import() {
+    for (line, imports) in [
+        ("See @AGENTS.md.", true),
+        ("Write ` @AGENTS.md ` to import it", false),
+        ("Write `` a ` @AGENTS.md `` to import it", false),
+        ("Run `make`, then @AGENTS.md", true),
+        ("A lone ` and @AGENTS.md", true),
+    ] {
+        assert_eq!(brings(line, "CLAUDE.md"), imports, "{line}");
+    }
+}
+
+#[test]
+fn a_file_far_too_long_to_compare_is_still_shown() {
+    let (old, new) = (vec!["a"; 20_000], vec!["b"; 20_000]);
+    let mut out = Vec::new();
+    compare(&old, &new, &mut out);
+    assert_eq!((out.len(), out[0], out[39_999]), (40_000, ("- ", "a"), ("+ ", "b")));
+}
+
+#[test]
+fn a_temporary_file_of_somebody_else_stays() {
+    let r = Repo::new("part");
+    let part = format!("AGENTS.{PART}-{}", std::process::id());
+    r.set(&part, "Not yours");
+    assert!(r.run("--yes", None).0.is_err());
+    assert_eq!(r.get(&part), "Not yours");
+    assert!(!r.has("AGENTS.md"));
+}

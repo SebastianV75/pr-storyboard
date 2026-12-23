@@ -1,6 +1,6 @@
 # Twoup website
 
-One static page, built with Astro, Tailwind and shadcn/ui components on Preact. Only the line, the sample buttons and the copy buttons load JavaScript files, and the theme switch is a short script in the page; the rest is plain HTML.
+One static page, built with Astro, Tailwind and shadcn/ui components on Preact. Only the line, the samples you can use and the copy buttons load JavaScript files, and the theme switch is a short script in the page; the rest is plain HTML.
 
 ```sh
 npm ci
