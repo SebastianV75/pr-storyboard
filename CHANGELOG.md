@@ -2,12 +2,6 @@
 
 What changed in each version of Twoup. The section of a version is also its release notes.
 
-## Unreleased
-
-- `twoup setup` connects a project in one step: it shows the instructions for your agent, asks, and writes them in `AGENTS.md` or `CLAUDE.md`. Running it again updates only that part, and `--undo` takes it out.
-- When you request changes, the T3 Code thread that created the pull request gets your words by itself, once. The pull request says whether they arrived. Without T3 Code nothing changes: `twoup reply` still has the answer.
-- Twoup notifies you when a pull request needs you while you are not using the window: once for each revision, with only its repository, number and title. The bell above the list turns it off.
-
 ## 0.1.0
 
 The first version of Twoup: a native review inbox for pull requests written by coding agents.
@@ -24,12 +18,15 @@ The first version of Twoup: a native review inbox for pull requests written by c
 
 - `twoup add` sends a pull request with its captures and measurements. It takes PNG files, or takes the screenshot of an HTML file or a page address with an installed Chromium-based browser.
 - `twoup reply` gives the agent your answer, and can wait for it.
+- When you request changes, the T3 Code thread that created the pull request gets your words by itself, once. The pull request says whether they arrived. Without T3 Code nothing changes: `twoup reply` still has the answer.
 - `twoup guide` prints the instructions to paste into `AGENTS.md` or `CLAUDE.md`.
+- `twoup setup` connects a project in one step: it shows the instructions for your agent, asks, and writes them in `AGENTS.md` or `CLAUDE.md`. Running it again updates only that part, and `--undo` takes it out.
 
 **GitHub**
 
 - With [GitHub CLI](https://cli.github.com) signed in, your open pull requests and the ones waiting for your review show up with their code, checks and comments. What was read last is kept for when you are offline.
 - They are sorted into what needs you and what can wait, each with its reason and one main button. Ask your agent for a fix with the request already written, postpone a pull request until tomorrow, and see what changed since you last looked.
+- Twoup notifies you when a pull request needs you while you are not using the window: once for each revision, with only its repository, number and title. The bell above the list turns it off.
 - Merge your own pull requests, and approve or request changes on the others, on GitHub. Each decision waits ten seconds, so you can undo it; closing the window during that time cancels it.
 - Right before sending, the pull request is read again: a decision about commits you haven't seen is never sent. Merging asks first when checks aren't green, changes were requested or there is a security warning.
 
