@@ -11,6 +11,7 @@ mod github;
 mod inbox;
 mod journal;
 mod link;
+mod notify;
 mod outbox;
 mod service;
 mod shoot;
@@ -39,6 +40,8 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, UNIX_EPOCH};
 use update::Stuck;
 use update_view::Phase;
+
+const APP_ID: &str = "dev.sebasval.twoup";
 
 /// How much larger than fitted a capture can be seen.
 const ZOOMS: [f32; 7] = [1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0];
@@ -136,6 +139,7 @@ pub struct App {
     /// The folder shared with agents.
     pub root: PathBuf,
     arrivals: Option<Receiver<Vec<Story>>>,
+    pub notices: notify::Notices,
     /// The folder has been read once.
     loaded: bool,
     images: ImageCache,
@@ -256,6 +260,7 @@ impl App {
             samples: true,
             root: inbox::root(),
             arrivals: None,
+            notices: notify::Notices::default(),
             loaded: false,
             images: ImageCache::new(Arc::new(|| {})).with_default_limits(image_limits()),
             shots: [None, None],
@@ -840,7 +845,8 @@ impl App {
     /// Tells the background how the window is looked at, so it only reads GitHub for someone.
     pub fn look(&mut self, visible: bool, aside: bool) {
         let look = match (visible, aside) {
-            (false, _) => Look::Away,
+            (false, _) if !self.notices.watching() => Look::Away,
+            (false, _) => Look::Aside,
             (true, true) => Look::Aside,
             (true, false) => Look::Here,
         };
@@ -1645,6 +1651,7 @@ fn setup(s: &mut App, wake: Waker) {
         s.github.line = Some(github::watch(&s.root, github::find, wake.clone()));
         s.outbox.line = Some(outbox::watch(&s.root, github::find, wake.clone()));
     }
+    notify::start(s, wake.clone());
     let (tx, rx) = channel();
     s.arrivals = Some(rx);
     inbox::watch(s.root.clone(), move |v| {
@@ -1679,7 +1686,8 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     let aged = refresh_ages(s, tx);
     let looked = notice_look(s, clock, tx);
     let updated = update_view::poll(s, tx);
-    late || arrived || sent || closed || aged || looked || updated
+    let noticed = notify::tick(s, clock, tx);
+    late || arrived || sent || closed || aged || looked || updated || noticed
 }
 
 /// Counts down what waits to be sent, and takes in how the rest went.
@@ -1952,9 +1960,11 @@ fn main() {
         ..AppSpec::new("Twoup", (1440.0, 900.0), App::new, view::view)
     };
     // Same id as the launcher entry, so Linux desktops show its icon for the window.
-    rune::set_app_id("dev.sebasval.twoup");
+    rune::set_app_id(APP_ID);
     // Some systems keep the app running without its window.
-    RuneApp::new(spec).on_close(|s: &mut App, _| s.outbox.close()).on_quit(|s: &mut App, _| s.outbox.close()).run();
+    let app = RuneApp::new(spec).on_close(|s: &mut App, _| s.outbox.close()).on_quit(|s: &mut App, _| s.outbox.close());
+    notify::listen(app.handle(), &rune_notify::Identity::new(APP_ID, "Twoup"));
+    app.run();
 }
 
 #[cfg(test)]

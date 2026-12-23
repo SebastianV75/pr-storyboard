@@ -494,6 +494,11 @@ fn list(s: &App, t: &Theme, w: f32) -> El {
                 }),
         )
         .child({
+            let on = s.notices.on();
+            let (label, d) = if on { ("Turn notifications off", BELL) } else { ("Turn notifications on", BELL_OFF) };
+            icon_button(t, "notify", label, d).on_press(|s: &mut App, _: &mut Tx| s.toggle_notices())
+        })
+        .child({
             let shown = s.sidebar_shown.get();
             let b = icon_button(t, "toggle-side", "Show or hide the repositories", "M2.500 3.500h11v9h-11zM6.500 3.500v9").shortcut_hint("[").expanded(shown).on_press(toggle_sidebar);
             if shown { b.controls("sidebar") } else { b }
