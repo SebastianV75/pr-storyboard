@@ -7,7 +7,7 @@ use crate::github::{self, Trouble};
 use crate::outbox::{Failure, Stage};
 use crate::theme::*;
 use crate::ui::*;
-use crate::{App, evidence};
+use crate::{App, evidence, published, request};
 use rune::tok::motion;
 use rune::{Align, Anim, Curve, Cx, Edge, Effect, El, FocusGroupAxis, FocusGroupMove, GrowthSpec, Key, KeyEvent, LiveRegion, ScrollSpec, Span, Spring, Transition, Tx, col, el, memo, rich, row, text};
 use rune_kit::diff::{Annotation, DiffView, LineRef, Side};
@@ -182,7 +182,7 @@ pub fn open_there(s: &mut App, tx: &mut Tx) {
     open_page(s, url, tx);
 }
 
-fn open_page(s: &mut App, url: &str, tx: &mut Tx) {
+pub fn open_page(s: &mut App, url: &str, tx: &mut Tx) {
     let to = url.to_owned();
     let failed = move |s: &mut App, e: String| s.problem = Some(format!("Can't open {to}: {e}"));
     let later = failed.clone();
@@ -340,7 +340,7 @@ fn travel(s: &mut App, tx: &mut Tx) {
             }
             "code".into()
         }
-        Evidence::Checks | Evidence::Comments | Evidence::Results => return,
+        Evidence::Checks | Evidence::Comments | Evidence::Results | Evidence::Artifacts(_) => return,
     };
     tx.scroll_center_unless_visible_in(page, spot);
 }
@@ -368,6 +368,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     // What is over the evidence takes about 330 points, and all of a capture has to be in sight.
     let whole = (h - 380.0).clamp(WHOLE_USUAL, WHOLE);
     s.room.set([inner, (h - 200.0).clamp(320.0, whole), whole]);
+    s.ask_to_grow();
     if let Some(c) = s.zoomable().filter(|_| s.zoom == 1.0) {
         // In steps, so scrolling a long page doesn't draw the window again every frame.
         const STEPS: f32 = 48.0;
@@ -521,7 +522,9 @@ fn foot(s: &App, t: &Theme) -> El {
             s.problem = Some(format!("The theme will not be remembered: {e}"));
         }
     });
-    under(t).child(row().w_full().h(44.0).pl(10.0).pr(2.0).gap(2.0).items_center().child(text(said.unwrap_or_default()).key("source").font(SMALL).color(t.text_3).truncate().min_w(0.0).grow(1.0)).children(hide).child(keys).child(crate::update_view::button_for(t)).child(theme))
+    let (label, d) = if s.notices.on() { ("Turn notifications off", BELL) } else { ("Turn notifications on", BELL_OFF) };
+    let notify = icon_button(t, "notify", label, d).on_press(|s: &mut App, _: &mut Tx| s.toggle_notices());
+    under(t).child(row().w_full().h(44.0).pl(10.0).pr(2.0).gap(2.0).items_center().child(text(said.unwrap_or_default()).key("source").font(SMALL).color(t.text_3).truncate().min_w(0.0).grow(1.0)).children(hide).child(keys).child(crate::update_view::button_for(t)).child(notify).child(theme))
 }
 
 /// Rows `from..from + count` of the list, drawn only where they are seen.
@@ -624,7 +627,7 @@ fn ways_out(s: &App, t: &Theme) -> Option<El> {
 }
 
 /// Reads GitHub now instead of when its turn comes.
-fn again(s: &App, t: &Theme, key: &str, label: &str) -> El {
+pub fn again(s: &App, t: &Theme, key: &str, label: &str) -> El {
     button(t, key, if s.trying() { "Trying" } else { label }, None, false).on_press(|s: &mut App, _: &mut Tx| s.try_again())
 }
 
@@ -671,6 +674,9 @@ fn waits(s: &App, i: usize) -> Option<String> {
         return Some(if o.stage == Stage::Waiting { "Decided. You can still undo it".into() } else { "On its way to GitHub".into() });
     }
     let who = s.worker(i);
+    if let Some(told) = s.told(i).filter(|_| s.status[i] == Status::Agent).and_then(|t| t.short(who)) {
+        return Some(told);
+    }
     (s.status[i] == Status::Agent).then(|| if s.prs[i].added.is_some() { format!("Waiting for {who}") } else { format!("{who} is working on it") })
 }
 
@@ -936,22 +942,38 @@ fn detail(s: &App, t: &Theme, k: &Kit, w: f32, inner: f32) -> El {
     let described = p.github.filter(|g| p.prompt.is_empty() && !g.body.is_empty());
     let asked = !p.prompt.is_empty() || !s.asked[s.sel].is_empty();
     // The page is a before and after from its first lines: what was asked, against what came back.
-    let two_up = inner >= TWO_UP && (asked || described.is_some()) && !p.findings.is_empty();
+    // Only what an agent wrote down is the request. What the person asked for later is not.
+    let told = !p.prompt.is_empty();
+    let mut from = request::panel(s, t, told);
+    let cut = !told && request::body(s).is_some_and(|b| lines(b, inner) > LINES);
+    let some = asked || described.is_some() || from.is_some();
+    let two_up = inner >= TWO_UP && some && !p.findings.is_empty();
     let head = |said: &'static str| two_up.then(|| text(said).role("heading").level(2).font(SMALL).color(t.text_3).mb(6.0));
+    let solves = s.github.details.get(&s.sel).and_then(|d| d.request.as_ref()).is_some_and(|r| !r.issues.is_empty());
     let mut request = col().key("asked").gap(12.0);
+    if !told {
+        // The person's words go before the ones of whoever did the work.
+        request = request.children(from.take());
+    }
     if let Some(g) = described {
         request = request.child(
-            col().w_full().gap(4.0).child(text("Description").role("heading").level(2).font(SMALL).color(t.text_3)).child(long(s, t, "description", lines(&g.body, inner), |lines| text(g.body.as_str()).font(BODY).color(t.text_2).wrap().max_lines(lines))),
+            col().w_full().gap(4.0).child(text("Description").role("heading").level(2).font(SMALL).color(t.text_3)).child(long(s, t, "description", if solves { 2 } else { LINES }, lines(&g.body, inner), cut, |lines| text(g.body.as_str()).font(BODY).color(t.text_2).wrap().max_lines(lines))),
         );
     }
+    if cut && described.is_none() {
+        request = request.child(row().child(more(s, t, "issue")));
+    }
     if asked {
-        request = request.child(memo("detail-ask", (t.dark, p.uid(), st as u8, &s.asked[s.sel], two_up, (s.whole, inner.to_bits())), || col().w_full().children(head("Asked").filter(|_| described.is_none())).child(ask(s, t, if two_up { inner / 2.0 } else { inner }))));
+        request = request.child(memo("detail-ask", (t.dark, p.uid(), st as u8, &s.asked[s.sel], s.told(s.sel), two_up, (s.whole, inner.to_bits())), || col().w_full().children(head("Asked").filter(|_| described.is_none())).child(ask(s, t, if two_up { inner / 2.0 } else { inner }))));
+    }
+    if told {
+        request = request.children(from);
     }
     let found = (!p.findings.is_empty()).then(|| memo("detail-findings", (t.dark, p.uid(), s.focus, two_up), || col().w_full().children(head("Got").map(|h| h.pl(10.0))).child(findings(s, t, two_up))));
     if two_up {
         page = page.child(row().w_full().mt(16.0).gap(24.0).child(request.grow(1.0).flex_basis(0.0).min_w(0.0)).child(col().key("got").grow(1.0).flex_basis(0.0).min_w(0.0).children(found)));
     } else {
-        page = page.children((asked || described.is_some()).then(|| request.w_full().mt(14.0))).children(found.map(|f| f.mt(14.0)));
+        page = page.children(some.then(|| request.w_full().mt(14.0))).children(found.map(|f| f.mt(14.0)));
     }
     page = page.child(evidence_panel(s, t, k, inner).mt(18.0));
 
@@ -1094,13 +1116,18 @@ fn lines(words: &str, w: f32) -> usize {
     words.lines().map(|l| (one(l).ceil() as usize).max(1)).sum()
 }
 
-/// Words somebody else wrote, held to a few lines so they never push the evidence out of sight.
-fn long(s: &App, t: &Theme, key: &str, lines: usize, words: impl FnOnce(usize) -> El) -> El {
-    const LINES: usize = 4;
-    let more = lines > LINES;
+/// How many lines of somebody else's words are shown at first, so they never push the evidence out of sight.
+pub const LINES: usize = 4;
+
+/// Words held to `hold` lines. `cut` when others above them are held too: one button shows everything.
+fn long(s: &App, t: &Theme, key: &str, hold: usize, lines: usize, cut: bool, words: impl FnOnce(usize) -> El) -> El {
+    let e = col().w_full().max_w(760.0).gap(6.0).items_start().child(words(if lines > hold && !s.whole { hold } else { usize::MAX }));
+    e.children((cut || lines > hold).then(|| more(s, t, key)))
+}
+
+fn more(s: &App, t: &Theme, key: &str) -> El {
     let label = if s.whole { "Show less" } else { "Show all" };
-    let e = col().w_full().max_w(760.0).gap(6.0).items_start().child(words(if more && !s.whole { LINES } else { usize::MAX }));
-    e.children(more.then(|| button(t, &format!("{key}-more"), label, None, false).expanded(s.whole).on_press(|s: &mut App, _: &mut Tx| s.whole = !s.whole)))
+    button(t, &format!("{key}-more"), label, None, false).expanded(s.whole).on_press(|s: &mut App, _: &mut Tx| s.whole = !s.whole)
 }
 
 /// The request in the person's words, with the part that was missed marked.
@@ -1116,7 +1143,7 @@ fn ask(s: &App, t: &Theme, w: f32) -> El {
     }
     let mut e = col().w_full().gap(8.0);
     if !full.is_empty() {
-        e = e.child(long(s, t, "request", lines(&full, w), |lines| rich(full, spans).font(LEAD).color(t.text_2).max_lines(lines)));
+        e = e.child(long(s, t, "request", LINES, lines(&full, w), false, |lines| rich(full, spans).font(LEAD).color(t.text_2).max_lines(lines)));
     }
     if s.status[s.sel] == Status::Agent {
         for a in &s.asked[s.sel] {
@@ -1128,6 +1155,9 @@ fn ask(s: &App, t: &Theme, w: f32) -> El {
                     .child(text("You asked").font(BODY).color(t.text_3))
                     .child(text(a.clone()).font(BODY).color(t.text).wrap().shrink()),
             );
+        }
+        if let Some(told) = s.told(s.sel).and_then(crate::wake::State::say) {
+            e = e.child(text(told).key("told").role("status").live_region(LiveRegion::Polite).font(SMALL).color(t.text_2).wrap().max_w(760.0));
         }
     }
     e
@@ -1211,11 +1241,12 @@ fn evidence_panel(s: &App, t: &Theme, k: &Kit, w: f32) -> El {
                 })),
         ));
     }
-    let tabs = row().w_full().flex_wrap().gap(8.0).justify_between().items_center().child(tabs).child(tools);
+    let tabs = row().w_full().flex_wrap().gap(8.0).justify_between().items_center().child(tabs).children(published::note(s, t)).child(tools);
     if s.shut {
         return tabs;
     }
-    let body = match s.evidence() {
+    let body = match p.evidence[s.tab] {
+        Evidence::Artifacts(g) => published::panel(s, t, g, w),
         Evidence::Interface(c) => evidence::interface(s, t, c, w),
         Evidence::NoCapture(f) => evidence::no_capture(t, f),
         Evidence::Performance(d) => evidence::performance(s, t, d, w),
@@ -1227,7 +1258,7 @@ fn evidence_panel(s: &App, t: &Theme, k: &Kit, w: f32) -> El {
     };
     col().w_full().gap(12.0).child(tabs).child(
         col().key("evidence-body").role("tabpanel").labelled_by(format!("tab-{}", s.tab)).w_full().child(swaps(col().key(format!("evidence-{}", s.tab)).w_full().child(body))),
-    )
+    ).children(published::sent(s, t))
 }
 
 fn zoom_control(s: &App, t: &Theme) -> El {
@@ -1471,7 +1502,7 @@ fn composer(s: &App, t: &Theme, k: &Kit, w: f32) -> El {
     // Where it goes, before it goes.
     let who = if s.story(s.sel).is_some() { p.agent } else { "Your agent" };
     let login = s.github.inbox.as_ref().map_or("you", |i| &i.login);
-    let goes = if s.asks_there() { format!("Goes to GitHub as a review by {login}, 10 s after you send it") } else { format!("Stays on this machine, not on GitHub. {who} reads it with twoup reply") };
+    let goes = if s.asks_there() { format!("Goes to GitHub as a review by {login}, 10 s after you send it") } else { format!("{who} gets it in its T3 Code thread, or with twoup reply. It is not on GitHub") };
     let reads = (p.added.is_some() && s.problem.is_none()).then(|| text(goes).key("send-where").font(SMALL).color(t.text_2).wrap().min_w(0.0).shrink());
     // The notice would be under the composer.
     let said = s.news.as_ref().filter(|_| s.problem.is_none()).map(|n| text(n.clone()).key("send-news").role("status").live_region(LiveRegion::Polite).font(BODY).color(t.text).wrap());

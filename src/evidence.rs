@@ -241,6 +241,7 @@ pub fn interface(s: &App, t: &Theme, c: Capture, w: f32) -> El {
     let figure = || col().key("interface").role("figure").label(if capture::has_before(c) { "Captures before and after" } else { "Capture" });
     let caption = match c {
         Capture::Shots(_) if s.broken(0) => "The capture from before can't be opened: it is missing or damaged.",
+        Capture::Shots(p) if p.published && !s.broken(0) => return figure().w(w).child(compare(s, t, c, w)),
         Capture::Shots(p) if p.before.is_none() => "This page did not exist before.",
         Capture::Shots(p) if p.marks.is_empty() => "Before and after look the same. The captures may not show the change.",
         _ => return figure().description(marked(c)).w(w).child(compare(s, t, c, w)),
@@ -275,7 +276,13 @@ pub fn thumb(s: &App, t: &Theme, i: usize) -> Option<El> {
     let [w, h] = THUMB;
     let p = s.prs[i];
     let mid = (w / 2.0).round();
-    let c = p.evidence.iter().find_map(|e| if let Evidence::Interface(c) = e { Some(*c) } else { None })?;
+    let c = p.evidence.iter().find_map(|e| match e {
+        Evidence::Interface(c) => Some(*c),
+        Evidence::Artifacts(g) => g.cover(),
+        _ => None,
+    })?;
+    // One nobody said is from before or after is whole, without the line between the two.
+    let alone = matches!(c, Capture::Shots(c) if c.published && c.before.is_none());
     let k = thumb_width(c) / capture::size(c).0;
     let [x, y] = thumb_from(c);
     let shots = s.thumbs(c);
@@ -289,17 +296,9 @@ pub fn thumb(s: &App, t: &Theme, i: usize) -> Option<El> {
     };
     let side = |after: bool, from: f32, wide: f32| el().absolute(from, 0.0).size(wide, h).clip_soft(0.0).children(drawn(after).map(|d| d.absolute(-x - from, -y)));
     let both = capture::has_before(c);
-    Some(
-        el().key(format!("thumb-{}", p.key()))
-            .size(w, h)
-            .clip_rounded(5.0)
-            .fill(t.raised)
-            .a11y_hidden()
-            .child(side(true, mid, w - mid))
-            .children(both.then(|| side(false, 0.0, mid)))
-            .child(el().absolute(mid - 0.5, 0.0).size(1.0, h).fill(t.seam))
-            .child(el().absolute(0.0, 0.0).size(w, h).radius(5.0).border(1.0, t.line_strong)),
-    )
+    let frame = el().key(format!("thumb-{}", p.key())).size(w, h).clip_rounded(5.0).fill(t.raised).a11y_hidden();
+    let frame = if alone { frame.child(side(true, 0.0, w)) } else { frame.child(side(true, mid, w - mid)).children(both.then(|| side(false, 0.0, mid))) };
+    Some(frame.children((!alone).then(|| el().absolute(mid - 0.5, 0.0).size(1.0, h).fill(t.seam))).child(el().absolute(0.0, 0.0).size(w, h).radius(5.0).border(1.0, t.line_strong)))
 }
 
 const GAP: f32 = 14.0;

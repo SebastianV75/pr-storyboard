@@ -741,7 +741,7 @@ fn a_revision_keeps_the_evidence_being_read_and_says_it_changed() {
 
 #[test]
 fn a_long_page_keeps_a_readable_width() {
-    let shots = |w, h| Capture::Shots(Box::leak(Box::new(data::Shots { before: None, after: (PathBuf::new(), [w, h]), marks: Vec::new() })));
+    let shots = |w, h| Capture::Shots(Box::leak(Box::new(data::Shots { before: None, after: (PathBuf::new(), [w, h]), marks: Vec::new(), published: false })));
     for (w, h, width) in [(1280, 800, 1024.0), (1280, 5000, 480.0), (390, 1600, 390.0)] {
         let c = shots(w, h);
         assert!((capture::tallest(c, 640.0) / h as f32 * w as f32 - width).abs() < 1.0, "{w}x{h}");
@@ -1387,6 +1387,82 @@ fn a_large_window_shows_larger_captures_read_at_that_size() {
         s.zoom(1);
     });
     assert!(at != [0.5, 0.5] && wide.state.at == at, "looking closer starts at the change in any window");
+
+    // Maximized in one step, the frame that learns the new size asks for the one that reads it.
+    let mut rt = start((1440.0, 900.0));
+    read(&mut rt);
+    let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = asked.clone();
+    rt.state.wake = Some(std::sync::Arc::new(move || {
+        count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }));
+    rt.set_viewport((2400.0, 1350.0), 1.0);
+    rt.frame(1.0 / 60.0);
+    assert!(asked.load(std::sync::atomic::Ordering::Relaxed) > 0);
+    settle(&mut rt);
+    asked.store(0, std::sync::atomic::Ordering::Relaxed);
+    settle(&mut rt);
+    assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), 0, "and only once");
+}
+
+#[test]
+fn a_capture_on_screen_stays_when_its_file_is_gone_and_the_window_grows() {
+    let dir = Dir::new("large-gone");
+    let at = dir.0.join("after.png");
+    std::fs::write(&at, rune::encode_png_rgba8(2560, 1600, &page(2560, 1600, &[]).rgba).unwrap()).unwrap();
+    cli::add(&strings(&["--repo", "acme/shop", "--pr", "1", "--title", "Move the button", "--after", &at.to_string_lossy()]), &dir.0).unwrap();
+    let mut s = App::new();
+    s.root = dir.0.clone();
+    s.scale.set(1.0);
+    s.receive(inbox::load_all(&dir.0));
+    s.open(PRS.len());
+    let mut rt = Runtime::new(s, view::view, (1440.0, 900.0), Env::new(true, 1.0));
+    rt.poll = Some(poll);
+    settle(&mut rt);
+    let shown = rt.state.shots[1].clone().unwrap();
+    shown.wait().unwrap();
+    // Also the copy kept with the story.
+    let files = |d: &std::path::Path| std::fs::read_dir(d).unwrap().map(|e| e.unwrap().path()).collect::<Vec<_>>();
+    let mut there = files(&dir.0);
+    while let Some(p) = there.pop() {
+        if p.is_dir() {
+            there.extend(files(&p));
+        } else if p.extension().is_some_and(|e| e == "png") {
+            std::fs::remove_file(p).unwrap();
+        }
+    }
+    rt.set_viewport((2400.0, 1350.0), 1.0);
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.shots_size > 0, "it tries to read it larger");
+    // It may have failed already.
+    if let Some(l) = rt.state.larger.clone() {
+        assert!(l[1].as_ref().unwrap().wait().is_err());
+    }
+    settle(&mut rt);
+    assert!(rt.state.larger.is_none());
+    assert_eq!(rt.state.shots[1].as_ref().map(Image::id), Some(shown.id()));
+}
+
+#[test]
+fn the_repository_over_the_list_never_goes_under_the_buttons() {
+    for (size, long) in [(960.0, false), (1100.0, false), (1440.0, false), (960.0, true), (1100.0, true), (1440.0, true)] {
+        let mut s = App::new();
+        // A repository in another account with the same name shows both with the owner.
+        let repo = "harbor-company/harbor-web-storefront";
+        if long {
+            for (at, repo) in [(0, repo), (1, "harbor/harbor-web-storefront")] {
+                s.prs[at] = Box::leak(Box::new(data::Pr { repo, ..*s.prs[at] }));
+            }
+        }
+        s.repo = Some(if long { repo } else { "harbor-web" });
+        let mut rt = Runtime::new(s, view::view, (size, 600.0), Env::new(true, 1.0));
+        settle(&mut rt);
+        let ([x, _, w, _], [next, ..]) = (rect(&rt, "clear-repo"), rect(&rt, "keys"));
+        assert!(w > 60.0 && x + w <= next, "{size} {long}: {x} + {w} and {next}");
+        click(&mut rt, "clear-repo");
+        assert_eq!((rt.state.repo, rt.state.updates.open), (None, false));
+    }
 }
 
 #[test]
@@ -1399,7 +1475,7 @@ fn a_row_picture_compares_a_change_at_the_edge_and_stays_small() {
     };
     let capture = |before: Option<(std::path::PathBuf, [u32; 2])>, after, rect| {
         let marks = vec![data::Mark { spot: data::Spot::Changed, rect, label: "" }];
-        Capture::Shots(Box::leak(Box::new(data::Shots { before, after, marks })))
+        Capture::Shots(Box::leak(Box::new(data::Shots { before, after, marks, published: false })))
     };
     let (wide, tall) = ([320, 200], [390, 8000]);
     for left in [0.0, 280.0] {

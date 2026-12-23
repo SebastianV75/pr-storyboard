@@ -20,6 +20,7 @@ Everything in the window is two sides and what is between them.
 
 - The page of a pull request starts with what was asked. With findings, it starts as a before and after: what was asked on the left, what came back on the right. In a small window they stack, in that order. Without findings, the evidence itself is what came back.
 - The evidence is the largest thing in the window. In the window the app opens with, all of a capture is in sight without scrolling. What goes above it earns its line.
+- Never guess which capture is from before. What a page published on GitHub doesn't say clearly is shown as a capture alone, with no seam, and what is from an earlier commit says so next to its name.
 - Nothing opens empty. Without captures or measurements, the page starts on the checks if they fail, and on the code if they don't.
 - The sidebar is the list. It sits on the ground, and what is open is the one panel over it. What is to be decided goes first; what waits is folded under it, with its count always in sight. Repositories are a menu, not a column of their own.
 - Every row is three lines: its number, its repository and how old it is; what it is; and the one reason it needs you. The number comes first, in full contrast and never cut, because it is what a pull request is looked for by. The name of the repository gives way. The reason is the most pressing fact, never a list of them, and never a guess: what can't be known isn't said.

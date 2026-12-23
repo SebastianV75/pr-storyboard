@@ -99,7 +99,7 @@ pub fn facts(p: &Pr, failed: &[&str]) -> Vec<String> {
         1 => v.insert(0, "1 finding".into()),
         n => v.insert(0, format!("{n} findings")),
     }
-    let captures = p.evidence.iter().any(|e| matches!(e, Evidence::Interface(_)));
+    let captures = p.evidence.iter().any(|e| matches!(e, Evidence::Interface(_)) || matches!(e, Evidence::Artifacts(g) if !g.all.is_empty()));
     v.push(p.note.unwrap_or(if captures { "Has captures" } else { "No captures" }).into());
     v
 }
@@ -113,7 +113,7 @@ pub fn why(p: &Pr, failed: &[&str]) -> Vec<String> {
     if !pressing.is_empty() {
         return pressing;
     }
-    if p.evidence.iter().any(|e| matches!(e, Evidence::Interface(_))) {
+    if p.evidence.iter().any(|e| matches!(e, Evidence::Interface(_)) || matches!(e, Evidence::Artifacts(g) if !g.all.is_empty())) {
         return vec![what];
     }
     let bare = p.note.is_none() && !p.evidence.iter().any(|e| !e.on_demand());
