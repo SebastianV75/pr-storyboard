@@ -1,0 +1,32 @@
+# Agent CLI
+
+What an agent runs. `twoup help` lists every option; *Connect your agent* in the README shows how it is used.
+
+- `add` puts a pull request in the inbox with before and after captures, marks and metrics.
+- `reply` prints `waiting`, `approved`, `merged`, or `changes` and the requests. Exit codes: `0`
+  done or answered, `2` still waiting, `1` error.
+- `guide` prints the steps to paste into `AGENTS.md` or `CLAUDE.md`.
+- `serve` and `connect` are for the windows, not for people ([docs/SERVICE.md](../../../../docs/SERVICE.md)).
+  `tests/service.rs` covers them.
+
+## Drive it
+
+`scripts/verify.sh cli` covers `--version`, `help`, `guide`, an unknown command, `add` from two PNGs,
+sending the same again, and `reply` while waiting and for a PR that is not there. For your change,
+use the binary it built, against your own inbox:
+
+```bash
+E=~/.cache/agent-scratch/twoup-verify-${VERIFY_TASK:-$(basename "$PWD")}
+export TWOUP_DIR=$E/manual TWOUP_GH=off TWOUP_T3=off
+printf '<body style="margin:40px"><button style="background:#333;color:#fff">Pay</button>' > $E/before.html
+printf '<body style="margin:40px"><button style="background:#06c;color:#fff">Pay $12</button>' > $E/after.html
+$E/bin/twoup add --repo acme/shop --pr 12 --title "Show the total" --ask "Show the total before people pay." \
+  --before $E/before.html --after $E/after.html
+$E/bin/twoup reply --repo acme/shop --pr 12 --wait 2; echo "exit $?"   # waiting, exit 2
+```
+
+- HTML files and addresses are captured with a Chromium-based browser (`TWOUP_BROWSER` names
+  another). PNGs need none.
+- Give `--repo`, `--pr` and `--title`, or `add` asks `gh` about the branch you are on.
+- Only the window writes an answer. `approved`, `merged` and `changes` are covered by `cargo test`.
+- `reply --wait` blocks until the time is up: keep it short.
