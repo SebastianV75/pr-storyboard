@@ -151,7 +151,7 @@ pub fn sent(s: &App, t: &Theme) -> Option<El> {
     if matches!(s.pr().evidence[s.tab], Evidence::Artifacts(_) | Evidence::Code | Evidence::Checks | Evidence::Comments | Evidence::Results) {
         return None;
     }
-    Some(text(format!("Sent to Twoup by {}, revision {}. It doesn't say for which commit", s.pr().agent, story.revision)).key("sent-by").font(SMALL).color(t.text_2).wrap())
+    Some(text(format!("Sent to Twoup by {}, revision {}. It doesn't say for which commit", crate::inbox::mid_sentence(s.pr().agent), story.revision)).key("sent-by").font(SMALL).color(t.text_2).wrap())
 }
 
 #[cfg(test)]

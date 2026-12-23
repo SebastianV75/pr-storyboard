@@ -350,7 +350,7 @@ fn the_window_says_what_came_of_it() {
         assert_eq!(rt.state.news, None);
         let all = words(&mut rt);
         assert!(all.contains(said), "{said}: {all}");
-        let short = state.short("An agent");
+        let short = state.short("an agent");
         assert!(short.is_none_or(|w| all.contains(&w)), "{all}");
     }
     // One that goes wrong before the window saw it wait is said too, once.
@@ -384,7 +384,7 @@ fn the_window_says_what_came_of_it() {
         let now = told(b.root());
         rt.update(move |s, _| s.hear_told(now.clone()));
         settled(&mut rt);
-        assert!(words(&mut rt).contains(&next.short("An agent").unwrap()), "{next:?}");
+        assert!(words(&mut rt).contains(&next.short("an agent").unwrap()), "{next:?}");
     }
     // Taking it back says that the agent may be at it already.
     edit(&b.dir(), |v| v[0].state = State::Sent).unwrap();

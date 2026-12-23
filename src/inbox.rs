@@ -41,6 +41,14 @@ pub struct Number {
     pub up: bool,
 }
 
+/// The name kept for an agent Twoup doesn't know.
+pub const UNNAMED: &str = "An agent";
+
+/// An agent's name where it doesn't start the sentence.
+pub fn mid_sentence(agent: &'static str) -> &'static str {
+    if agent == UNNAMED { "an agent" } else { agent }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Story {
     pub repo: String,

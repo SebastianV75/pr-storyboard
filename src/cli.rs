@@ -306,7 +306,7 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
         .map(str::to_owned)
         .or_else(|| Some(old.as_ref()?.agent.clone()))
         .or_else(|| here::agent().map(str::to_owned))
-        .unwrap_or_else(|| "An agent".into());
+        .unwrap_or_else(|| inbox::UNNAMED.into());
 
     let dir = inbox::folder(root, repo, pr);
     fs::create_dir_all(&dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;

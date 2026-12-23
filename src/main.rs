@@ -761,9 +761,9 @@ impl App {
         there.iter().flat_map(|d| &d.checks).filter(|c| c.passed == Some(false)).map(|c| c.name.as_str()).collect()
     }
 
-    /// Who a request goes to.
+    /// Who a request goes to, as named inside a sentence.
     pub fn worker(&self, at: usize) -> &'static str {
-        if self.on_github(at).is_some_and(|g| g.mine) && self.story(at).is_none() { "your agent" } else { self.prs[at].agent }
+        if self.on_github(at).is_some_and(|g| g.mine) && self.story(at).is_none() { "your agent" } else { inbox::mid_sentence(self.prs[at].agent) }
     }
 
     /// What a PR is like now, to compare with the next time. The samples never change.
