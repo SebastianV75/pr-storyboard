@@ -204,7 +204,7 @@ const anchor = (name: string) => name.toLowerCase().replaceAll(/\W+/g, "-");
         <Specimen name="RequestForm, sent" wide><RequestForm id="ref-sent" note={pr.note} sent /></Specimen>
         <Specimen name="RequestForm, empty" wide><RequestForm id="ref-empty" note="" sent={false} /></Specimen>
       </div>
-      <Specimen name="Answer, working" wide><div style="--rest: 44%; --rest-narrow: 4%; --split: 44%"><Answer client:load /></div></Specimen>
+      <Specimen name="Answer, working" wide><Comparison rest={44} narrow={4}><Answer client:load /></Comparison></Specimen>
     </section>
   </main>
 </Page>
