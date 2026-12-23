@@ -23,6 +23,7 @@ Before running the app yourself, set `TWOUP_DIR` to a throwaway folder, `TWOUP_G
 - Window behavior: `src/tests.rs`.
 - One module: the tests it already has, either `src/<module>_tests.rs` or `mod tests` at the end of the file. Updates (`src/update.rs`, `src/update_view.rs`) are tested in `src/update_tests.rs`, and speed in `src/perf_tests.rs`.
 - The service as a separate process: `tests/service.rs`.
+- The Linux installer (`scripts/install.sh`): `tests/install.rs`.
 - Website: `site/tests/*.test.mjs`. Most run on the built `dist/`, so build first.
 
 Fixing a bug includes a test for it. Use the stand-ins for `gh` and `t3` in `src/fixtures/`, never the real ones.
