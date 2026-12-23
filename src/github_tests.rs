@@ -1108,6 +1108,29 @@ fn a_warning_about_security_is_never_behind_a_tab() {
     assert!(found.is_empty(), "{:?}", found.iter().map(|i| (&i.rule, &i.key, &i.detail)).collect::<Vec<_>>());
 }
 
+fn tempfile(f: &Fake) -> File {
+    File::options().create(true).truncate(false).read(true).write(true).open(f.0.join("outbox.lock")).unwrap()
+}
+
+/// If Twoup is killed while it sends, `gh` goes on alone.
+#[test]
+fn what_is_still_being_sent_keeps_the_next_one_waiting() {
+    let f = Fake::new("holds");
+    let bin = f.0.join("orphan");
+    // What it leaves behind has nothing of Twoup's but where errors go.
+    fs::write(&bin, "#!/bin/sh\ncat >/dev/null\nsleep 1 >/dev/null </dev/null &\necho 'gh: no (HTTP 403)' >&2\nprintf 'HTTP/2.0 403 No\\r\\n\\r\\n{\"message\":\"No.\"}'\nexit 1\n").unwrap();
+    fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let p = f.inbox().pulls.remove(0);
+    let hold = tempfile(&f);
+    hold.lock().unwrap();
+    assert!(matches!(Gh { bin }.review(&p, "COMMENT", "x", &hold), Err(Trouble::Refused(403, _))));
+    drop(hold);
+    let next = tempfile(&f);
+    assert!(matches!(next.try_lock(), Err(fs::TryLockError::WouldBlock)));
+    next.lock().unwrap();
+    assert_eq!(next.metadata().unwrap().len(), 0, "what gh said stays nowhere");
+}
+
 #[test]
 fn a_gh_that_stops_reading_does_not_hold_up_the_rest() {
     let f = Fake::new("deaf");
@@ -1116,8 +1139,9 @@ fn a_gh_that_stops_reading_does_not_hold_up_the_rest() {
     fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let gh = Gh { bin };
     let p = f.inbox().pulls.remove(0);
+    let hold = tempfile(&f);
     let start = std::time::Instant::now();
-    assert_eq!(gh.review(&p, "COMMENT", &"x".repeat(1 << 20)), Err(Trouble::Offline));
+    assert_eq!(gh.review(&p, "COMMENT", &"x".repeat(1 << 20), &hold), Err(Trouble::Offline));
     assert!(start.elapsed() < LIMIT * 3);
 }
 

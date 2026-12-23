@@ -6,12 +6,14 @@ use crate::github::{Ci, Fits, Gh, Now, Pull, Review, State, Trouble, Warning};
 use crate::inbox::{self, Decision, Verdict};
 use crate::{App, flow};
 use rune::Waker;
+use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::HashMap;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::fs::{self, File, TryLockError};
+use std::path::Path;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How deciding works, for what could reasonably be otherwise. Change it here and nowhere else.
 #[derive(Clone, Copy, Debug)]
@@ -31,6 +33,8 @@ impl Rules {
 pub const WAIT: f64 = 10.0;
 /// Seconds it says that it arrived.
 const SAID: f64 = 6.0;
+/// How long one waits for another that is being sent.
+const TURN: Duration = Duration::from_secs(180);
 /// How many can be on their way at once. Each has its own Undo on screen.
 const MOST: usize = 4;
 /// The most a tick takes off the countdown. If the window stalls, the time it wasn't drawing doesn't count.
@@ -55,7 +59,7 @@ pub enum Yes {
 }
 
 /// A reason to ask before merging.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Doubt {
     Fail,
     Running,
@@ -97,7 +101,7 @@ fn doubts(g: &Pull) -> Vec<Doubt> {
     checks.into_iter().chain(changes).chain((g.fits == Fits::Unknown).then_some(Doubt::Fits)).collect()
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Act {
     Merge,
     Approve,
@@ -131,7 +135,7 @@ impl Act {
 }
 
 /// Everything that is needed to send a decision, as it was when it was taken.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Job {
     id: u32,
     /// The pull request that was on screen. Only this commit gets the decision.
@@ -145,9 +149,31 @@ pub struct Job {
     warned: Vec<Warning>,
     /// Why the last one came back. That one may have arrived after all.
     before: Option<Failure>,
-    /// Where the answer is written once GitHub has it, and what it says.
-    dir: PathBuf,
+    /// Whose folder the answer is written in once GitHub has it, and what it says.
+    to: (String, u32),
     answer: Decision,
+}
+
+impl Job {
+    pub fn repo(&self) -> &str {
+        &self.pull.repo
+    }
+
+    pub fn number(&self) -> u32 {
+        self.pull.number
+    }
+
+    pub fn act(&self) -> &Act {
+        &self.act
+    }
+
+    #[cfg(test)]
+    pub fn new(pull: &Pull, login: &str, act: Act) -> Job {
+        let requests = if let Act::Request(r) = &act { r.clone() } else { Vec::new() };
+        let verdict = if requests.is_empty() { Verdict::Approved } else { Verdict::Changes };
+        let answer = Decision { revision: 0, verdict, requests, head: Some(pull.head_sha.clone()), repo: Some(pull.repo.clone()), merged: act == Act::Merge };
+        Job { id: 1, pull: pull.clone(), login: login.into(), act, accepted: Vec::new(), warned: Vec::new(), before: None, to: (pull.repo.clone(), pull.number), answer }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -159,10 +185,10 @@ pub enum Stage {
 }
 
 /// Why a decision came back.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Failure {
     /// "Not merged", or that nobody knows.
-    pub what: &'static str,
+    pub what: Cow<'static, str>,
     pub why: String,
 }
 
@@ -211,9 +237,10 @@ impl Order {
 }
 
 /// How one was sent.
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Done {
     id: u32,
-    end: Result<String, Failure>,
+    pub end: Result<String, Failure>,
     /// The pull request as it was last read, and whether it is still open.
     now: Option<(Pull, State)>,
     warnings: Vec<Warning>,
@@ -390,9 +417,9 @@ impl App {
             repo: story.is_none().then(|| g.repo.clone()),
             merged: act == Act::Merge,
         };
-        let dir = story.map_or_else(|| inbox::folder(&self.root, &g.repo, g.number), |s| inbox::folder(&self.root, &s.repo, s.pr));
+        let to = story.map_or_else(|| (g.repo.clone(), g.number), |s| (s.repo.clone(), s.pr));
         self.outbox.next += 1;
-        let job = Job { id: self.outbox.next, pull: g.clone(), login, act, warned, accepted, before: self.outbox.returned.get(&at).cloned(), dir, answer };
+        let job = Job { id: self.outbox.next, pull: g.clone(), login, act, warned, accepted, before: self.outbox.returned.get(&at).cloned(), to, answer };
         self.resume(at);
         self.leave(|s| {
             // `z` is for this one now, not for something decided before it.
@@ -528,13 +555,7 @@ pub fn watch(root: &Path, gh: impl Fn() -> Option<Gh> + Send + 'static, wake: Wa
     let root = root.to_owned();
     thread::spawn(move || {
         for job in jobs {
-            let mut now = None;
-            let end = match gh() {
-                Some(gh) => deliver(&gh, &root, &job, &mut now),
-                None => Err(not(&job, Trouble::Missing.say() + ".")),
-            };
-            let warnings = now.as_ref().and_then(|n| n.warnings.clone()).unwrap_or_default();
-            if tell.send(Done { id: job.id, end, warnings, now: now.map(|n: Now| (n.pull, n.state)) }).is_err() {
+            if tell.send(carry(gh(), &root, &job)).is_err() {
                 return;
             }
             wake();
@@ -543,22 +564,48 @@ pub fn watch(root: &Path, gh: impl Fn() -> Option<Gh> + Send + 'static, wake: Wa
     Line { send, done }
 }
 
+/// Sends one, and says how that went.
+pub fn carry(gh: Option<Gh>, root: &Path, job: &Job) -> Done {
+    let mut now = None;
+    let end = match gh {
+        Some(gh) => deliver(&gh, root, job, &mut now),
+        None => Err(not(job, Trouble::Missing.say() + ".")),
+    };
+    let warnings = now.as_ref().and_then(|n| n.warnings.clone()).unwrap_or_default();
+    Done { id: job.id, end, warnings, now: now.map(|n: Now| (n.pull, n.state)) }
+}
+
 /// It came back before being sent. That says nothing about one that was sent before and got lost.
 fn not(job: &Job, why: String) -> Failure {
     match &job.before {
-        Some(f) if f.unsure() => Failure { what: UNSURE, why: format!("{why} An earlier try may have arrived.") },
+        Some(f) if f.unsure() => Failure { what: UNSURE.into(), why: format!("{why} An earlier try may have arrived.") },
         _ => plain(job, why),
     }
 }
 
 fn plain(job: &Job, why: String) -> Failure {
-    Failure { what: job.act.not(), why }
+    Failure { what: job.act.not().into(), why }
 }
 
 /// One window at a time, from looking until the answer is written: the next one then sees that it is
-/// done already.
+/// done already. If Twoup ends halfway, the system lets go of it once `gh` has ended too.
+fn lock(root: &Path) -> std::io::Result<File> {
+    fs::create_dir_all(root)?;
+    let f = File::options().create(true).truncate(false).read(true).write(true).open(root.join("outbox.lock"))?;
+    let start = Instant::now();
+    loop {
+        match f.try_lock() {
+            Ok(()) => return Ok(f),
+            // A `gh` that hangs without anybody to end it can't hold everything up forever.
+            Err(TryLockError::WouldBlock) if start.elapsed() < TURN => thread::sleep(Duration::from_millis(20)),
+            Err(TryLockError::WouldBlock) => return Err(std::io::Error::other("another one is still being sent")),
+            Err(TryLockError::Error(e)) => return Err(e),
+        }
+    }
+}
+
 fn deliver(gh: &Gh, root: &Path, job: &Job, last: &mut Option<Now>) -> Result<String, Failure> {
-    let _lock = inbox::lock(root, "outbox.lock").map_err(|e| not(job, format!("Twoup could not make sure that no other window sends it too: {e}.")))?;
+    let hold = lock(root).map_err(|e| not(job, format!("Twoup could not make sure that no other window sends it too: {e}.")))?;
     let p = &job.pull;
     fn look<'a>(gh: &Gh, job: &Job, last: &'a mut Option<Now>) -> Result<&'a Now, Trouble> {
         Ok(last.insert(gh.now(&job.pull, &job.login)?))
@@ -569,7 +616,7 @@ fn deliver(gh: &Gh, root: &Path, job: &Job, last: &mut Option<Now>) -> Result<St
     for left in (0..TRIES).rev() {
         let now = look(gh, job, last).map_err(|t| not(job, explain(&t, &job.act)))?;
         if done(job, now) {
-            return Ok(written(job));
+            return Ok(written(root, job));
         }
         if job.act == Act::Merge && now.state == State::Open && now.pull.fits == Fits::Unknown && left > 0 {
             // It works it out because it was asked.
@@ -585,13 +632,13 @@ fn deliver(gh: &Gh, root: &Path, job: &Job, last: &mut Option<Now>) -> Result<St
     }
     let method = last.as_ref().map_or("merge", |n| n.method);
     let sent = match &job.act {
-        Act::Merge => gh.merge(p, method),
-        Act::Approve => gh.review(p, "APPROVE", ""),
+        Act::Merge => gh.merge(p, method, &hold),
+        Act::Approve => gh.review(p, "APPROVE", "", &hold),
         // GitHub doesn't let anyone request changes on their own.
-        Act::Request(_) => gh.review(p, if p.mine { "COMMENT" } else { "REQUEST_CHANGES" }, &body(job)),
+        Act::Request(_) => gh.review(p, if p.mine { "COMMENT" } else { "REQUEST_CHANGES" }, &body(job), &hold),
     };
     match sent {
-        Ok(()) => return Ok(written(job)),
+        Ok(()) => return Ok(written(root, job)),
         Err(t @ (Trouble::Missing | Trouble::SignedOut | Trouble::Limited(_))) => return Err(came(job, explain(&t, &job.act))),
         Err(t @ Trouble::Refused(s, _)) if s != 408 => {
             // What is on screen may be old news by now.
@@ -607,13 +654,13 @@ fn deliver(gh: &Gh, root: &Path, job: &Job, last: &mut Option<Now>) -> Result<St
             thread::sleep(REST);
         }
         match look(gh, job, last) {
-            Ok(now) if done(job, now) => return Ok(written(job)),
+            Ok(now) if done(job, now) => return Ok(written(root, job)),
             Ok(_) => open = true,
             Err(_) => {}
         }
     }
     let why = if open { "GitHub gave no answer and doesn't show it. It was sent once and not again." } else { "The connection was lost while it was being sent, so it may have arrived. Twoup checks before sending anything again." };
-    Err(Failure { what: UNSURE, why: why.into() })
+    Err(Failure { what: UNSURE.into(), why: why.into() })
 }
 
 /// GitHub has it already: from here, from another window, or from its own page.
@@ -700,9 +747,9 @@ fn body(job: &Job) -> String {
 }
 
 /// Writes the answer down for the agent, now that GitHub has it.
-fn written(job: &Job) -> String {
+fn written(root: &Path, job: &Job) -> String {
     let said = job.act.done(job.pull.number);
-    match inbox::answer_late(&job.dir, &job.answer) {
+    match inbox::answer_late(&inbox::folder(root, &job.to.0, job.to.1), &job.answer) {
         Ok(()) => said,
         Err(e) => format!("{said}, but your agent can't read it: {e}"),
     }
