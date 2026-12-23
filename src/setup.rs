@@ -217,7 +217,56 @@ fn choose(root: &Path) -> Vec<(String, bool)> {
 /// Whether Claude's file imports the one of all agents, which it can do anywhere in a line.
 fn brings(s: &str, file: &str) -> bool {
     let names: &[&str] = if file.contains('/') { &["@../AGENTS.md"] } else { &["@AGENTS.md", "@./AGENTS.md"] };
-    prose(s).iter().flat_map(|(_, l)| l.split_whitespace()).any(|w| names.contains(&w.trim_end_matches(['.', ',', ';', ':', ')'])))
+    paragraphs(s).iter().any(|p| uncoded(p).split_whitespace().any(|w| names.contains(&w.trim_end_matches(['.', ',', ';', ':', ')']))))
+}
+
+/// The lines of `prose` that go together. Code between backticks can go on in the next line, but not
+/// past an empty line, a block of code, a heading or an item of a list.
+fn paragraphs(s: &str) -> Vec<String> {
+    let item = |w: &str| matches!(w, "-" | "*" | "+") || w.strip_suffix(['.', ')']).is_some_and(|n| n.parse::<u32>().is_ok());
+    let mut out: Vec<String> = Vec::new();
+    // Where the next line starts if it goes with this one.
+    let mut next = None;
+    for (at, line) in prose(s) {
+        let first = line.split_whitespace().next().unwrap_or("");
+        let heading = first.starts_with('#');
+        match out.last_mut() {
+            Some(p) if next == Some(at) && !heading && !item(first) => p.push_str(line),
+            _ => out.push(line.into()),
+        }
+        next = (!first.is_empty() && !heading).then_some(at + line.len());
+    }
+    out
+}
+
+/// A paragraph without what is between backticks, where Claude imports nothing.
+fn uncoded(text: &str) -> String {
+    let (mut out, mut rest) = (String::new(), text);
+    while let Some(at) = rest.find('`') {
+        // After a backslash it is only text. Two of them are a backslash.
+        if (at - rest[..at].trim_end_matches('\\').len()) % 2 == 1 {
+            out += &rest[..=at];
+            rest = &rest[at + 1..];
+            continue;
+        }
+        let run = |s: &str| s.len() - s.trim_start_matches('`').len();
+        let many = run(&rest[at..]);
+        out += &rest[..at];
+        rest = &rest[at + many..];
+        // It ends at as many backticks as it started with. Without them they are only text.
+        let (mut end, mut to) = (None, 0);
+        while let Some(next) = rest[to..].find('`') {
+            let n = run(&rest[to + next..]);
+            to += next + n;
+            if n == many {
+                end = Some(to);
+                break;
+            }
+        }
+        rest = &rest[end.unwrap_or(0)..];
+        out.push('`');
+    }
+    out + rest
 }
 
 /// Whether another of the files is a link to this one, which would be left pointing at nothing.
@@ -367,7 +416,8 @@ fn take_out(s: &str) -> Result<Option<String>, String> {
         // Pasted right under other text: there was no empty line.
         to = before.len();
     } else if s.len() == b {
-        to = less(&before[..to]);
+        // After an empty line ended by LF alone, a CR above was already in the file.
+        to = if before.ends_with("\r\n") { less(&before[..to]) } else { to - 1 };
     }
     let left = format!("{}{after}", &before[..to]);
     // One that was there and empty got no end of line, so it is left empty.
@@ -401,6 +451,12 @@ fn show(root: &Path, c: &Change) -> String {
 
 /// The lines that go and the ones that come, among those that stay.
 fn compare<'a>(old: &[&'a str], new: &[&'a str], out: &mut Vec<(&'static str, &'a str)>) {
+    // Comparing takes memory for each pair of lines. Too many are shown as all gone and all new.
+    if old.len().saturating_mul(new.len()) > 4_000_000 {
+        out.extend(old.iter().map(|l| ("- ", *l)));
+        out.extend(new.iter().map(|l| ("+ ", *l)));
+        return;
+    }
     // How many lines are the same from each pair on.
     let mut same = vec![vec![0u32; new.len() + 1]; old.len() + 1];
     for (i, a) in old.iter().enumerate().rev() {
@@ -425,6 +481,33 @@ fn compare<'a>(old: &[&'a str], new: &[&'a str], out: &mut Vec<(&'static str, &'
 
 /// Writes it whole or not at all, unless somebody else changed the file while it was shown.
 fn write(c: &Change) -> Result<(), String> {
+    same(c)?;
+    // Replacing it would work, but whoever made it read-only didn't want it changed.
+    if c.was.is_some() && fs::metadata(&c.path).is_ok_and(|m| m.permissions().readonly()) {
+        return Err("it is read-only, so it was left alone".into());
+    }
+    let Some(now) = &c.now else { return fs::remove_file(&c.path).map_err(|e| e.to_string()) };
+    let part = c.path.with_extension(format!("{PART}-{}", std::process::id()));
+    let mode = if c.was.is_some() { 0o600 } else { 0o666 };
+    // One that was already there is not Twoup's to remove.
+    let mut f = fs::File::options().write(true).create_new(true).mode(mode).open(&part).map_err(|e| e.to_string())?;
+    let mut fill = || {
+        f.write_all(now.as_bytes())?;
+        if c.was.is_some() {
+            f.set_permissions(fs::metadata(&c.path)?.permissions())?;
+        }
+        f.sync_all()
+    };
+    // Reaching the disk takes a while, so it is looked at again right before.
+    let done = fill().map_err(|e| e.to_string()).and_then(|()| same(c)).and_then(|()| fs::rename(&part, &c.path).map_err(|e| e.to_string()));
+    if done.is_err() {
+        let _ = fs::remove_file(&part);
+    }
+    done
+}
+
+/// Whether the file still is what was shown.
+fn same(c: &Change) -> Result<(), String> {
     let there = match fs::read(&c.path) {
         Ok(v) => Some(v),
         Err(e) if e.kind() == ErrorKind::NotFound => None,
@@ -433,26 +516,7 @@ fn write(c: &Change) -> Result<(), String> {
     if there.as_deref() != c.was.as_deref().map(str::as_bytes) {
         return Err("it changed meanwhile, so it was left alone. Run this again".into());
     }
-    // Replacing it would work, but whoever made it read-only didn't want it changed.
-    if c.was.is_some() && fs::metadata(&c.path).is_ok_and(|m| m.permissions().readonly()) {
-        return Err("it is read-only, so it was left alone".into());
-    }
-    let Some(now) = &c.now else { return fs::remove_file(&c.path).map_err(|e| e.to_string()) };
-    let part = c.path.with_extension(format!("{PART}-{}", std::process::id()));
-    let done = (|| {
-        let mode = if c.was.is_some() { 0o600 } else { 0o666 };
-        let mut f = fs::File::options().write(true).create_new(true).mode(mode).open(&part)?;
-        f.write_all(now.as_bytes())?;
-        if c.was.is_some() {
-            f.set_permissions(fs::metadata(&c.path)?.permissions())?;
-        }
-        f.sync_all()?;
-        fs::rename(&part, &c.path)
-    })();
-    done.map_err(|e| {
-        let _ = fs::remove_file(&part);
-        e.to_string()
-    })
+    Ok(())
 }
 
 #[cfg(test)]
