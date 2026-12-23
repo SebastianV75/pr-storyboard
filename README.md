@@ -36,7 +36,7 @@ Twoup puts the result first. Your agent sends the captures and numbers, you comp
 - **Keep your request in view.** What you asked for sits above the evidence, in your own words.
 - **Decide from the keyboard.** Merge, approve or ask for changes, with ten seconds to undo, and move to the next one.
 - **Any agent.** If it can run a command, it can use Twoup: Claude Code, Codex, Cursor or your own script.
-- **Private and native.** No account, no server, no telemetry. The app only asks GitHub for new versions, about once a day, and you can [turn that off](#update). What agents send stays in a folder on your machine. Written in Rust, without Electron.
+- **Private and native.** No account, no server, no telemetry. On its own, the app only asks GitHub for new versions, about once a day, and you can [turn that off](#update). With GitHub CLI signed in, it also reads your pull requests and sends your decisions. What agents send stays in a folder on your machine. Written in Rust, without Electron.
 
 ## What works today
 
@@ -44,9 +44,9 @@ Twoup is young. This is what to expect before you install it.
 
 | | |
 | --- | --- |
-| **Works** | Agents send captures, marks and measurements. You approve or request changes, and they read your answer. Your open GitHub PRs, and the ones waiting for your review, are sorted into what needs you and what can wait, each with its reason and its next step. You merge your own and review the others from the window. |
+| **Works** | Agents send captures, marks and measurements. You approve or request changes, and they read your answer. Your open GitHub PRs, and the ones waiting for your review, are sorted into what needs you and what can wait, each with its reason and its next step. You merge your own and review the others from the window. New versions install [from the app](#update). |
 | **Samples only** | Findings, request against result and behavior timelines. Without GitHub, the app opens with seven sample PRs that show where it is going. |
-| **Not yet** | Asking for changes on your own PR reaches your agent, not GitHub. Captures are not published there either. |
+| **Not yet** | Asking for changes on your own PR reaches your agent, not GitHub. Captures are not published there either. Nobody has tried the window or an update by hand on a Mac: only the automated tests run there. |
 
 ## Install
 
@@ -82,7 +82,7 @@ sudo ln -s "/Applications/Twoup.app/Contents/MacOS/twoup" /usr/local/bin/twoup
 Press `u`, or the arrow over the list. Twoup looks for a new version, shows its notes and installs it when you say so. Then it offers to restart. It never installs or restarts by itself, and what you decided and what you were writing is still there afterwards.
 
 - **Once a day** it also looks by itself, and a row under the list says when there is something new. While a new version waits to be installed, it also looks each time you open the app. That sends GitHub a request for the latest release, with nothing about you or your pull requests. To turn it off, untick **Check once a day** in the same panel.
-- **Before installing**, the download is compared with the checksum published next to it, and it has to start on your system. If anything fails, the version you have stays as it was.
+- **Before installing**, the download is compared with the checksum published next to it, and it has to start on your system. If anything fails, the version you have stays as it was. This catches a damaged download, not a malicious release published by somebody who took over the repository: releases are not signed.
 - **When it can't replace itself** it says why and links the download: a copy built from source, a folder you can't write to, or an app opened from its disk image. Then update by hand: on Linux run `./install.sh` from the newer download, on macOS replace the app in Applications.
 
 It downloads with `curl`, which macOS and most Linux systems have.
@@ -143,7 +143,7 @@ Everything stays on this machine, in `~/.local/share/twoup/inbox` (or `TWOUP_DIR
 
 Install [GitHub CLI](https://cli.github.com) and sign in once with `gh auth login`. Twoup then lists your open PRs and the ones waiting for your review. `gh` keeps the login: Twoup never sees a token. The only things it writes to GitHub are the decisions you take in the window. The samples go away once your PRs are there.
 
-- **To decide.** PRs you can act on now. Each one opens with a sentence of facts, such as "Checks fail: lint. Has conflicts. No captures.", and one main button. One without captures opens on its code, or on its checks if they fail. Security warnings are always in sight.
+- **To decide.** PRs you can act on now. Each one opens with a sentence of facts, such as "Checks fail: lint. Has conflicts. No captures.", and one main button. One without captures or measurements opens on its code, or on its checks if they fail. Security warnings are always in sight.
 - **Waiting.** Drafts, PRs whose checks are running, the ones your agent is working on and the ones you postponed. It is folded; `w` opens it.
 - **Merge.** `m` merges your own PR, with your default way of merging in that repository. If checks fail, are running or are missing, changes were requested, there is a security warning, it goes into another branch than before, or part of the PR could not be read, it says so and asks first. A PR with conflicts, a draft, or one that still needs a review can't be merged from here.
 - **Approve or request changes.** On somebody else's PR, `a` and `r` send your review to GitHub. If its code or comments could not be read yet, approving asks first.

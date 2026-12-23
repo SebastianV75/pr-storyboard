@@ -6,10 +6,13 @@
 #   gh workflow run release.yml --ref main
 #   gh workflow run release.yml --ref main -f notes="$(cat notes.md)"
 #
-# It PUBLISHES the release v<version> right away, with no draft step, using the downloads that CI
+# It PUBLISHES the release v<version> right away, without asking again, using the downloads that CI
 # already tested and built from this same commit on main. If CI is still running it waits for it;
 # if there are none (documentation-only commit, failed run, older than 30 days) it tests and
 # builds them here. It refuses to run if that version was already released.
+#
+# Immutable releases are on in this repository: once published, the files and the tag can't change
+# and the version number can't be used again. A mistake is fixed with a new version.
 name: Release
 
 on:
@@ -161,7 +164,8 @@ jobs:
         run: |
           printf '%s\n' "$NOTES" > notes.md
           # With assets, gh creates a draft, uploads the files and only then publishes it, so a
-          # half-uploaded release is never visible.
+          # half-uploaded release is never visible. Immutable releases need this order: the
+          # files are locked once it is public.
           gh release create "v$VERSION" dist/* \
             --target "$GITHUB_SHA" \
             --title "Twoup $VERSION" \

@@ -3,7 +3,7 @@
 use crate::github;
 use crate::here::{self, Found};
 use crate::inbox::{self, Decision, Number, Region, Shot, Story, Verdict};
-use crate::shoot;
+use crate::{link, service, shoot};
 use serde_json::json;
 use std::fs;
 use std::io::{self, ErrorKind, Write};
@@ -94,6 +94,9 @@ pub fn run(args: &[String]) -> Option<i32> {
         "add" => add(&args[1..], &inbox::root()).map(|s| (0, s)),
         "reply" => reply(&args[1..], &inbox::root()),
         "guide" => Ok((0, GUIDE.into())),
+        // What windows run, not people. They print nothing of their own.
+        "serve" => return Some(quiet(service::run(&inbox::root()).map_err(|e| format!("can't serve the inbox: {e}")))),
+        "connect" => return Some(quiet(link::connect(&inbox::root()))),
         "help" | "--help" | "-h" => Ok((0, help(args.get(1).map(String::as_str)))),
         "version" | "--version" | "-V" => Ok((0, format!("twoup {}", env!("CARGO_PKG_VERSION")))),
         // A mistyped command must not open a window and leave an agent waiting on it.
@@ -104,6 +107,16 @@ pub fn run(args: &[String]) -> Option<i32> {
         eprintln!("twoup: {e}");
         1
     }))
+}
+
+fn quiet(done: Result<(), String>) -> i32 {
+    done.map_or_else(
+        |e| {
+            eprintln!("twoup: {e}");
+            1
+        },
+        |()| 0,
+    )
 }
 
 /// Prints a line. Whoever reads it may stop early, as `head` does, and that is not a failure.
