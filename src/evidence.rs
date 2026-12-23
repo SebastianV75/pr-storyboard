@@ -329,10 +329,10 @@ pub struct Fit {
 }
 
 impl Fit {
-    pub fn new(c: Capture, [room, tall]: [f32; 2], zoom: f32, sides: bool) -> Fit {
+    pub fn new(c: Capture, [room, tall, whole]: [f32; 3], zoom: f32, sides: bool) -> Fit {
         let (cw, ch) = capture::size(c);
         let slot = if sides { (room - GAP) / 2.0 } else { room };
-        let k = (slot / cw).min(most_scale(c)) * zoom;
+        let k = (slot / cw).min(most_scale(c, whole)) * zoom;
         let (w, h) = (cw * k, ch * k);
         Fit { w, h, vw: w.min(slot), vh: if zoom > 1.0 { h.min(tall) } else { h } }
     }
@@ -359,13 +359,13 @@ impl Fit {
 }
 
 /// Fitted images are never blown up past their own pixels.
-fn most_scale(c: Capture) -> f32 {
-    if matches!(c, Capture::Shots(_)) { (capture::tallest(c) / capture::size(c).1).min(1.0) } else { f32::MAX }
+fn most_scale(c: Capture, whole: f32) -> f32 {
+    if matches!(c, Capture::Shots(_)) { (capture::tallest(c, whole) / capture::size(c).1).min(1.0) } else { f32::MAX }
 }
 
 /// How far to zoom in is still worth it: four points for each pixel.
-pub fn most_zoom(c: Capture, room: f32) -> f32 {
-    4.0 / (room / capture::size(c).0).min(most_scale(c))
+pub fn most_zoom(c: Capture, [room, _, whole]: [f32; 3]) -> f32 {
+    4.0 / (room / capture::size(c).0).min(most_scale(c, whole))
 }
 
 fn compare(s: &App, t: &Theme, c: Capture, room: f32) -> El {
@@ -415,7 +415,7 @@ fn compare(s: &App, t: &Theme, c: Capture, room: f32) -> El {
     if both {
         e = e.child(old);
     }
-    if !zoomed && ph > 640.0 {
+    if !zoomed && ph > s.room.get()[2] {
         // Where the window goes back to after looking closer.
         e = e.child(el().key("here").absolute(0.0, fit.h * s.at[1]).size(1.0, 1.0));
     }
@@ -469,7 +469,7 @@ fn compare(s: &App, t: &Theme, c: Capture, room: f32) -> El {
     let grip = pressable(el())
         .key("grip")
         // On a long page, still where the window starts.
-        .absolute(from + x - 15.0, vh.min(640.0) / 2.0 - 15.0)
+        .absolute(from + x - 15.0, vh.min(s.room.get()[2]) / 2.0 - 15.0)
         .size(30.0, 30.0)
         .radius(15.0)
         .center()
@@ -520,7 +520,7 @@ fn compare(s: &App, t: &Theme, c: Capture, room: f32) -> El {
         .child(rider(el().key("seam").absolute(from + x - 1.0, 0.0).size(2.0, vh).fill(t.seam.alpha(if closed { 0.0 } else { 1.0 }))))
         .child(rider(grip));
     // The names ride along with the divider, so each stays on its own side of it.
-    let low = vh.min(640.0) - 34.0;
+    let low = vh.min(s.room.get()[2]) - 34.0;
     if x > 90.0 {
         e = e.child(rider(row().key("tag-b").absolute(from, low).w(x - 10.0).justify_end().child(tag("Before"))));
     }
