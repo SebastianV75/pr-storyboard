@@ -189,7 +189,7 @@ fn what_was_read_before_is_not_passed_off_as_new() {
     let f = Fake::new("r-before");
     let p = f.inbox().pulls.into_iter().find(|p| p.number == 4).unwrap();
     let fail = |rt: &mut Rt| {
-        let told = Told { pull: Box::new(p.clone()), request: None, trouble: Some(Trouble::Offline) };
+        let told = Told { pull: Box::new(p.clone()), request: None, trouble: Some(Trouble::Offline), old: false };
         rt.update(|s, _| {
             s.take_asked(told);
         });
@@ -233,10 +233,10 @@ fn asking_for_a_change_keeps_the_request_in_sight() {
 
 #[test]
 fn the_words_stay_as_they_were_written() {
-    let said = "`foo` crashes when `bar`\n\n\n    SELECT * FROM t\n__init__.py fails with **kwargs";
+    let said = "`foo` crashes when `bar`\n\n\n    SELECT * FROM t\n__init__.py fails with **kwargs\n\tindented";
     let r = parse(&answer("", vec![one(1, "acme/.github", "__init__.py  fails", said)], 1)).unwrap();
     assert_eq!(r.issues[0].title, "__init__.py fails");
-    assert_eq!(r.issues[0].body, said.replace("\n\n\n", "\n\n"));
+    assert_eq!(r.issues[0].body, said.replace("\n\n\n", "\n\n").replace('\t', "    "));
 }
 
 #[test]
@@ -263,4 +263,87 @@ fn an_answer_with_errors_is_not_taken_for_none() {
 fn a_link_nobody_can_see_is_not_shown() {
     assert!(linear("<!-- https://linear.app/coti/issue/COT-1 --> <!-- https://linear.app/coti/issue/COT-2").is_empty());
     assert_eq!(linear("<!-- x --> https://linear.app/coti/issue/COT-3").len(), 1);
+}
+
+fn asked(f: &Fake) -> usize {
+    f.calls().iter().filter(|c| c.contains("closingIssuesReferences")).count()
+}
+
+#[test]
+fn it_is_asked_again_only_when_it_failed_or_is_old() {
+    let f = Fake::new("r-again");
+    let (dir, p) = (f.0.join("github"), f.inbox().pulls.remove(0));
+    f.set("request.json", "{}");
+    let line = watched(&f);
+    for n in 1..=2 {
+        line.want.send(p.clone()).unwrap();
+        assert!(next(&line).trouble.is_some());
+        assert_eq!(asked(&f), n);
+    }
+    f.set("request.json", &answer("", vec![one(26, "SebastianV75/twoup", "Long names", "")], 1));
+    line.want.send(p.clone()).unwrap();
+    assert!(next(&line).request.is_some());
+    // Good for a while: it is told from disk, also when another window read it.
+    line.want.send(p.clone()).unwrap();
+    let t = next(&line);
+    assert!(t.request.is_some() && !t.old);
+    assert!(line.told.recv_timeout(Duration::from_millis(800)).is_err());
+    assert_eq!(asked(&f), 3);
+    // Later it is told as old, and read.
+    drop(line);
+    let age = |empty: bool| {
+        let mut k = Kept::load(&dir, &p).unwrap();
+        k.read -= AGAIN + 1;
+        if empty {
+            k.request = Request::default();
+        }
+        keep(&dir, file(&dir, &p).file_name().unwrap().to_str().unwrap(), &k).unwrap();
+    };
+    age(false);
+    let line = watched(&f);
+    line.want.send(p.clone()).unwrap();
+    assert!(next(&line).old && !next(&line).old);
+    assert_eq!(asked(&f), 4);
+    drop(line);
+    // One that had no issues says nothing until it is known again.
+    age(true);
+    let line = watched(&f);
+    line.want.send(p).unwrap();
+    let t = next(&line);
+    assert!(!t.old && t.request.is_some_and(|r| r.issues.len() == 1));
+}
+
+#[test]
+fn an_old_copy_does_not_take_the_failure_away() {
+    let f = Fake::new("r-old");
+    f.set("request.json", "{}");
+    let mut rt = opened(&f);
+    let p = f.inbox().pulls.into_iter().find(|p| p.number == 4).unwrap();
+    let issue = parse(&answer("", vec![one(26, "SebastianV75/twoup", "Long names", "")], 1)).unwrap();
+    rt.update(|s, _| {
+        s.take_asked(Told { pull: Box::new(p.clone()), request: Some(issue), trouble: None, old: true });
+    });
+    let w = words(&mut rt);
+    assert!(w.contains("The linked issues may be out of date.") && w.contains("Asked in issue #26"));
+}
+
+#[test]
+fn trying_again_says_how_it_went() {
+    let f = Fake::new("r-try");
+    f.set("request.json", "{}");
+    let mut s = f.app();
+    s.hear(News::Inbox(f.inbox()));
+    s.open(row(&s, 4));
+    let p = f.inbox().pulls.into_iter().find(|p| p.number == 4).unwrap();
+    s.hear(read_pull(&f, &p));
+    let fail = || ask(&f.0.join("github"), &f.gh(), &p, &mut 0);
+    s.take_asked(fail());
+    assert!(s.news.is_none());
+    let at = f.0.join("gh");
+    s.github.line = Some(crate::github::watch(&f.0, move || Some(Gh::at(at.clone())), std::sync::Arc::new(|| {})));
+    s.try_again();
+    s.hear(News::Inbox(f.inbox()));
+    assert!(s.trying(), "the issues have no answer yet");
+    s.take_asked(fail());
+    assert!(!s.trying() && s.news.as_deref().is_some_and(|n| n.starts_with("Tried again. ")));
 }

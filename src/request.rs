@@ -117,6 +117,8 @@ pub struct Told {
     pub pull: Box<Pull>,
     pub request: Option<Request>,
     pub trouble: Option<Trouble>,
+    /// It is what was kept, and it is being read again: not an answer yet.
+    pub old: bool,
 }
 
 /// The window's side of [`watch`].
@@ -128,7 +130,7 @@ pub struct Line {
 
 /// What is on disk, without asking anyone.
 pub fn kept(root: &Path, p: &Pull) -> Told {
-    Told { pull: Box::new(p.clone()), request: Kept::load(&root.join("github"), p).map(|k| k.request), trouble: None }
+    Told { pull: Box::new(p.clone()), request: Kept::load(&root.join("github"), p).map(|k| k.request), trouble: None, old: false }
 }
 
 /// Reads the linked issues in the background. Apart from the code and the checks: they come with
@@ -158,11 +160,14 @@ fn look(dir: &Path, gh: impl Fn() -> Option<Gh>, wanted: &Receiver<Pull>, tell: 
         match wanted.recv_timeout(wait) {
             Ok(p) => {
                 let kept = Kept::load(dir, &p);
-                wait = if kept.as_ref().is_none_or(|k| k.old(&p)) { REST } else { NEVER };
+                let old = kept.as_ref().is_none_or(|k| k.old(&p));
+                wait = if old { REST } else { NEVER };
                 let same = open.as_ref().is_some_and(|was| was.same(&p));
                 open = Some(p.clone());
-                if let Some(k) = kept.filter(|_| !same)
-                    && !tell(Told { pull: Box::new(p), request: Some(k.request), trouble: None })
+                // That there were no issues then is not worth saying until it is known again. Another
+                // window may have read it, so one that is good is told each time.
+                if let Some(k) = kept.filter(|k| !old || !same && k.request != Request::default())
+                    && !tell(Told { pull: Box::new(p), request: Some(k.request), trouble: None, old })
                 {
                     return;
                 }
@@ -173,7 +178,7 @@ fn look(dir: &Path, gh: impl Fn() -> Option<Gh>, wanted: &Receiver<Pull>, tell: 
         }
         let Some(p) = &open else { continue };
         let told = match gh() {
-            None => Told { pull: Box::new(p.clone()), request: None, trouble: Some(Trouble::Missing) },
+            None => Told { pull: Box::new(p.clone()), request: None, trouble: Some(Trouble::Missing), old: false },
             Some(gh) => ask(dir, &gh, p, &mut paused),
         };
         if !tell(told) {
@@ -204,7 +209,7 @@ pub fn ask(dir: &Path, gh: &Gh, p: &Pull, paused: &mut u64) -> Told {
         let at = file(dir, p);
         let _ = keep(dir, at.file_name().and_then(|n| n.to_str()).unwrap_or("pull.asked"), &Kept { repo: p.repo.clone(), number: p.number, updated: p.updated, read: now(), request: r.clone() });
     }
-    Told { pull: Box::new(p.clone()), request, trouble }
+    Told { pull: Box::new(p.clone()), request, trouble, old: false }
 }
 
 fn parse(body: &str) -> Result<Request, Trouble> {
@@ -250,7 +255,7 @@ fn paragraphs(s: &str) -> String {
     let mut out = String::new();
     let mut empty = true;
     for l in s.lines() {
-        let l = plain(l);
+        let l = plain(&l.replace('\t', "    "));
         let l = l.trim_end();
         if !(l.is_empty() && empty) {
             out.push_str(l);

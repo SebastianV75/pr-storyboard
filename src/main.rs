@@ -95,6 +95,8 @@ pub struct Github {
     pub trying: bool,
     /// The same, for a PR that could not be read: the list answers first.
     trying_pull: Option<usize>,
+    /// And for the issues it comes from.
+    trying_asked: Option<usize>,
     /// The person asked for the samples, having nothing of their own.
     pub examples: bool,
     /// What only an open PR needs, for each one opened. The code is in `App::diffs`.
@@ -949,12 +951,13 @@ impl App {
             let _ = line.want.send(Want::Again);
         }
         self.github.trying_pull = self.github.details.get(&self.sel).is_some_and(|d| d.trouble.is_some()).then_some(self.sel);
+        self.github.trying_asked = self.github.details.get(&self.sel).is_some_and(|d| d.unasked.is_some()).then_some(self.sel);
         self.github.version += 1;
     }
 
     /// The person asked to read GitHub again, and what they are looking at has no answer yet.
     pub fn trying(&self) -> bool {
-        self.github.trying || self.github.trying_pull == Some(self.sel)
+        self.github.trying || [self.github.trying_pull, self.github.trying_asked].contains(&Some(self.sel))
     }
 
     /// The samples, for someone who has nothing of their own to look at yet.
@@ -986,7 +989,7 @@ impl App {
             News::Trouble(t) => {
                 self.github.connecting = false;
                 // The same words as before would look as if nothing had been tried.
-                if std::mem::take(&mut self.github.trying) | self.github.trying_pull.take().is_some() {
+                if std::mem::take(&mut self.github.trying) | self.github.trying_pull.take().is_some() | self.github.trying_asked.take().is_some() {
                     self.news = Some(format!("Tried again. {}", t.say()));
                 }
                 self.github.trouble = Some(t);
@@ -1027,7 +1030,16 @@ impl App {
     fn take_asked(&mut self, t: request::Told) -> bool {
         let Some(at) = (0..self.prs.len()).find(|&at| self.on_github(at).is_some_and(|g| g.same(&t.pull))) else { return false };
         let d = self.github.details.entry(at).or_default();
-        let mut changed = std::mem::replace(&mut d.unasked, t.trouble.clone()) != t.trouble;
+        let mut changed = false;
+        if !t.old {
+            changed = std::mem::replace(&mut d.unasked, t.trouble.clone()) != t.trouble;
+            if self.github.trying_asked.take_if(|p| *p == at).is_some() {
+                changed = true;
+                if let Some(why) = t.trouble.as_ref().filter(|_| at == self.sel) {
+                    self.news = Some(format!("Tried again. {}", why.say()));
+                }
+            }
+        }
         if t.request.is_some() && d.request != t.request {
             // What was read before stays when the last time failed.
             d.request = t.request;
@@ -1126,6 +1138,9 @@ impl App {
         if self.github.trying_pull.is_some_and(|at| self.on_github(at).is_none()) {
             // It is gone, so nothing about it will come.
             self.github.trying_pull = None;
+        }
+        if self.github.trying_asked.is_some_and(|at| self.on_github(at).is_none()) {
+            self.github.trying_asked = None;
         }
         self.want();
         if read.1 && read.0 != self.sel && !first && read.0 >= PRS.len() {
