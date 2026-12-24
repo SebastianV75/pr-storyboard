@@ -93,7 +93,7 @@ It publishes right away, without waiting for your approval, after testing and bu
 
 Installed copies update themselves from the release marked as latest. They count on the tag being `v<version>`, on the file names and `.sha256` files that `scripts/package.sh` makes, and on `twoup --version` printing `twoup <version>`: changing any of them leaves those copies without updates. On Linux only the program is replaced, so a new icon or launcher entry reaches people when they run `install.sh`. Only builds from `scripts/package.sh` replace themselves (`TWOUP_RELEASE`).
 
-GitHub Actions runs the tests on Linux and macOS on every push to `main`, not on pull requests (`.github/workflows/ci.yml`), so run them yourself before opening one. Pushes that only touch documentation or the website skip them; the website has its own checks, on pull requests too (`.github/workflows/site.yml`).
+GitHub Actions runs the tests on Linux on every pull request and push to `dev`, and on Linux and macOS on every push to `main` (`.github/workflows/ci.yml`). Changes that only touch documentation or the website skip them. The list of those files is in the `plan` job and in `paths-ignore`: if a test starts reading one of them, take it out of both. On a pull request, `CI result` says how it went, also when the tests were skipped. The website has its own checks (`.github/workflows/site.yml`).
 
 ## License
 
