@@ -1052,7 +1052,8 @@ fn a_fix_is_asked_for_here_and_a_push_answers_it() {
     assert_eq!((again.status[at], again.asked[at].len()), (Status::Agent, 1));
     again.open(at);
     assert_eq!(again.steps(), (Step::Copy, None));
-    // A push may have done it.
+    // The agent reads it, and then a push may have done it.
+    assert_eq!(hand_4(&fake), (0, said.into()));
     i.pulls[0].head_sha = "abc1".into();
     again.hear(News::Inbox(i.clone()));
     assert_eq!((again.group(at), again.asked[at].len()), (Some(Group::Decide), 0));
@@ -1287,7 +1288,7 @@ fn a_request_can_be_waited_for_and_ends_with_a_push() {
     s.start_request();
     assert_eq!(s.note.text.to_string(), "My words");
     s.send();
-    assert_eq!(reply("4").unwrap().1, "changes\nMy words");
+    assert_eq!(hand_4(&fake).1, "changes\nMy words");
     i.pulls[0].head_sha = "abc1".into();
     list(&i);
     assert_eq!(reply("4").unwrap(), (2, "waiting".into()));
@@ -1700,7 +1701,8 @@ fn a_request_for_anything_else_waits_for_a_push() {
         let mut again = opened(&fake);
         look(&fake, &mut again);
         assert_eq!(again.group(numbered(&again, 4)), Some(Group::Waiting));
-        // New commits bring it back, as always.
+        // Once the agent has it, new commits bring it back.
+        assert_eq!(hand_4(&fake).0, 0);
         reads(&fake, &mut s, "SUCCESS", "MERGEABLE", "abc1");
         assert_eq!((s.group(at), s.since(at)), (Some(Group::Decide), vec!["New commits".to_owned(), "Checks pass now".into()]));
     }
@@ -1717,7 +1719,7 @@ fn an_answer_from_an_older_twoup_waits_for_a_push() {
     let mut s = opened(&fake);
     reads(&fake, &mut s, "SUCCESS", "MERGEABLE", SHA);
     let at = numbered(&s, 4);
-    assert_eq!((s.group(at), reply_4(&fake).1.as_str()), (Some(Group::Waiting), "changes\nFix the failing checks."));
+    assert_eq!((s.group(at), hand_4(&fake).1.as_str()), (Some(Group::Waiting), "changes\nFix the failing checks."));
     reads(&fake, &mut s, "SUCCESS", "MERGEABLE", "abc1");
     assert_eq!(s.group(at), Some(Group::Decide));
 }
