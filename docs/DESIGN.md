@@ -28,6 +28,29 @@ Everything in the window is two sides and what is between them.
 - No dead ends. Whatever stops the window says what happened, what to do about it, and offers that as a button in the same place: sign in, try again, see why a check failed. Trying again always answers, even with the same words. The amber stays out of it.
 - Controls give way before evidence does: in a small window they become icons on the line of the tabs.
 
+## Where the values are
+
+This file says what each thing is for. The values themselves are in the code, and new work uses their names.
+
+| | App | Website |
+| --- | --- | --- |
+| Colors | `src/theme.rs`, `theme(dark)` | `site/src/styles/tokens.css` |
+| Type | `src/theme.rs`: `TITLE`, `LEAD`, `HEAD`, `BODY`, `MEDIUM`, `SMALL`, `NUMBER`, `MONO` | The `type-*` utilities in `tokens.css` |
+| Pieces | `src/ui.rs`: `button`, `icon_button`, `tab`, `menu`, `option`, `switch`, `keycap` | `site/src/components/` |
+| Direction of the page | This file | [LANDING.md](LANDING.md) |
+
+- One filled button per view, for the decision that comes next. It is neutral, never amber, red or green, and it shows its key if it has one.
+- Surfaces go up by color: ground, panel, raised, popover. Shadows don't make hierarchy.
+- In the app, motion is short, a third of a second at most, and shows where something went. The curves are `OUT` and `IN_OUT` in `src/ui.rs`. What leaves, leaves at once.
+- The app has to work at 960 × 600, its smallest window. The website, from 320 px wide.
+
+## Before adding a screen or a section
+
+1. Say what the person decides there, and which evidence they need for it. That evidence is the largest thing.
+2. Look for the piece in the table above before making one.
+3. Ask whether the screen could belong to any other tool. If it could, the evidence is missing or too small. The answer is never a new color or an ornament.
+4. Look at it in dark and light, with a long title, with nothing to show and with an error.
+
 ## Voice
 
 Use direct, compact language for developers. Lead with evidence and the decision it supports. Current direction: **“Two captures. One decision.”** A product headline can say: **“Your agents ship fast. Twoup shows you what they shipped.”** Avoid “AI-powered”, and hype. Say plainly what goes to GitHub and what stays on this machine, and never suggest that a merge can be undone after it is sent. News about the app itself stays in one row under the list, and nothing installs or restarts until someone asks.
