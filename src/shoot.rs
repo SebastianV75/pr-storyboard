@@ -117,9 +117,9 @@ pub fn open(path: &Path) -> Result<Pixels, String> {
     img.with_mip(0, |w, h, px| Pixels { size: [w, h], rgba: px.to_vec() }).ok_or_else(|| "empty image".into())
 }
 
-/// The parts that differ, biggest first, as `[x, y, w, h]` in pixels. Nearby changes count as one
-/// part, and `unit` is the size of a page pixel. Both images start at the same corner, so a part
-/// past the end of `b` is one that only `a` had.
+/// The parts that differ, as `[x, y, w, h]` in pixels. Nearby changes count as one part, and `unit`
+/// is the size of a page pixel. Both images start at the same corner, so a part past the end of `b`
+/// is one that only `a` had. Those go last, and the rest biggest first.
 pub fn changed(a: &Pixels, b: &Pixels, unit: f32) -> Vec<[f32; 4]> {
     const MOST: usize = 5;
     let cell = (8.0 * unit) as u32;
@@ -226,7 +226,12 @@ pub fn changed(a: &Pixels, b: &Pixels, unit: f32) -> Vec<[f32; 4]> {
         let p = &mut out[i];
         *p = [p[0].min(q[0]), p[1].min(q[1]), p[2].max(q[2]), p[3].max(q[3])];
     }
-    out.sort_by_key(|b| std::cmp::Reverse((b[2] - b[0]) * (b[3] - b[1])));
+    out.sort_by_key(|b| (b[0] >= b_cols || b[1] >= b_rows, std::cmp::Reverse((b[2] - b[0]) * (b[3] - b[1]))));
+    // When not all fit, one of them still says that something is gone.
+    let ends = |b: &[usize; 4]| b[2] > b_cols || b[3] > b_rows;
+    if out.len() > MOST && !out[..MOST].iter().any(ends) && let Some(i) = out.iter().position(ends) {
+        out.swap(MOST - 1, i);
+    }
     out.truncate(MOST);
     let px = |c: usize, max: u32| (c as u32 * cell).min(max) as f32;
     out.iter()

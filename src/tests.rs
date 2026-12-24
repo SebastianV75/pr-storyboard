@@ -291,6 +291,44 @@ fn comparing_finds_what_is_gone_from_the_end_of_the_page() {
 }
 
 #[test]
+fn what_is_gone_and_what_changed_in_the_page_that_is_left_both_get_a_mark() {
+    // Five large blocks are gone, and a small button that is still there changed.
+    let blocks: Vec<[u32; 4]> = (0..5).map(|i| [48, 400 + i * 120, 300, 60]).collect();
+    let button = [16, 16, 80, 32];
+    let marks = shoot::changed(&page(400, 1000, &[&blocks[..], &[button]].concat()), &page(400, 300, &[]), 1.0);
+    assert_eq!((marks.len(), marks[0]), (5, [16.0, 16.0, 80.0, 32.0]), "{marks:?}");
+    assert!(marks[1..].iter().all(|m| m[1] >= 300.0), "{marks:?}");
+    // Six changes in what is left, all larger than the part that is gone.
+    let left: Vec<[u32; 4]> = (0..6).map(|i| [16, 16 + i * 80, 200 + i * 8, 40]).collect();
+    let marks = shoot::changed(&page(400, 800, &[&left[..], &[[160, 640, 40, 40]]].concat()), &page(400, 500, &[]), 1.0);
+    assert_eq!((marks.len(), marks[4]), (5, [160.0, 640.0, 40.0, 40.0]), "{marks:?}");
+    assert!(marks[..4].iter().all(|m| m[1] < 500.0), "{marks:?}");
+}
+
+#[test]
+fn a_mark_is_only_sent_where_it_can_go() {
+    let dir = Dir::new("mark-gone");
+    let save = |name: &str, h: u32, boxes: &[[u32; 4]]| {
+        let p = dir.0.join(name);
+        std::fs::write(&p, rune::encode_png_rgba8(400, h, &page(400, h, boxes).rgba).unwrap()).unwrap();
+        p.to_str().unwrap().to_owned()
+    };
+    let short = save("short.png", 300, &[]);
+    let add = |before: &str, mark: &str| dir.add(&["--before", before, "--after", &short, "--mark", mark]).unwrap();
+    // All that changed is past the end of the new page.
+    let said = add(&save("gone.png", 600, &[[96, 448, 200, 80]]), "10,10,20,20,Total");
+    assert!(said.contains("nothing changed at the mark \"Total\"") && said.contains("Leave the mark out.") && !said.contains("X,Y,W,H"), "{said}");
+    // Something else changed too, and a block that was cut has a part that is still there.
+    let both = save("both.png", 600, &[[96, 448, 200, 80], [200, 96, 80, 40], [16, 240, 80, 120]]);
+    let said = add(&both, "350,10,20,20,Total");
+    assert!(said.contains("What changed is at 16,240,80,60 and 200,96,80,40 (X,Y,W,H)"), "{said}");
+    for place in ["16,240,80,60", "200,96,80,40"] {
+        let said = add(&both, &format!("{place},Total"));
+        assert!(!said.contains("Warning"), "{said}");
+    }
+}
+
+#[test]
 fn comparing_ignores_empty_space_gone_from_the_end_of_the_page() {
     let dark = |mut p: shoot::Pixels| {
         p.rgba.as_chunks_mut::<4>().0.iter_mut().for_each(|px| px[..3].iter_mut().for_each(|v| *v = 255 - *v));
