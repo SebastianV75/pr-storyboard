@@ -154,6 +154,20 @@ type Version = (Option<[String; 3]>, u32);
 /// was ticked, and what was written.
 type Left = (Vec<(String, bool)>, String);
 
+/// What is in the composer, or was when it closed.
+#[derive(Clone, Default)]
+struct Draft {
+    /// What is ticked.
+    include: Vec<bool>,
+    note: String,
+    /// The note is what Twoup wrote by itself, and is written again from what is known by then. Not
+    /// once it was sent: from there on it has to stay as it was.
+    offered: bool,
+    /// The request was made: it is on GitHub, or where the agent reads it. Wherever its PR goes, it is
+    /// only here to start from another time, and never written down as unfinished.
+    arrived: bool,
+}
+
 pub struct App {
     /// The samples, then what agents sent and what is on GitHub, in the order it came. A PR keeps
     /// its place, so an index is good for as long as the window is open.
@@ -248,10 +262,10 @@ pub struct App {
     pub composing: bool,
     pub include: Vec<bool>,
     pub note: TextEdit,
-    /// Requests left unfinished or just sent, per PR: what was ticked and what was written.
-    drafts: HashMap<usize, (Vec<bool>, String)>,
-    /// What Twoup wrote in the composer by itself. Untouched, it is nobody's words to keep.
-    offered: String,
+    /// Requests left unfinished or just sent, per PR.
+    drafts: HashMap<usize, Draft>,
+    /// What the composer opened with.
+    opened: Draft,
     /// Merge was pressed on a PR there is something to say about first.
     pub confirming: bool,
     /// What the question says, for a PR on GitHub.
@@ -358,7 +372,7 @@ impl App {
             include: Vec::new(),
             note: TextEdit::new(""),
             drafts: HashMap::new(),
-            offered: String::new(),
+            opened: Draft::default(),
             confirming: false,
             doubts: Vec::new(),
             warned: Vec::new(),
@@ -599,6 +613,7 @@ impl App {
                     Some(g) => self.place(at, Some(g)),
                     None => {
                         self.status[at] = Status::Merged;
+                        self.forget_made(at);
                         self.later.remove(&at);
                         self.ended.remove(&at);
                     }
@@ -705,6 +720,7 @@ impl App {
     fn end(&mut self, at: usize) {
         let was = self.ended.remove(&at);
         let Some(now) = self.ended_now(at) else { return };
+        self.forget_made(at);
         (self.status[at], self.asked[at]) = (Status::New, Vec::new());
         self.later.remove(&at);
         self.undo.take_if(|u| u.at == at);
@@ -878,6 +894,7 @@ impl App {
             // Closed there, and nobody here has it: only its row stays, out of the list.
             (None, None) => {
                 self.status[at] = Status::Merged;
+                self.forget_made(at);
                 self.github.closed.insert(at);
                 self.later.remove(&at);
                 self.ended.remove(&at);
@@ -1303,9 +1320,22 @@ impl App {
     /// Closes the composer and keeps what was in it, for when it opens again on this PR.
     pub fn put_away(&mut self) {
         if std::mem::take(&mut self.composing) {
-            // What is wrong may be something else by the time it opens again.
-            let note = Some(self.note.text.to_string()).filter(|n| *n != self.offered).unwrap_or_default();
-            self.drafts.insert(self.sel, (std::mem::take(&mut self.include), note));
+            let (include, note, was) = (std::mem::take(&mut self.include), self.note.text.to_string(), std::mem::take(&mut self.opened));
+            let same = note == was.note;
+            self.drafts.insert(self.sel, Draft { offered: was.offered && same, arrived: was.arrived && same && include == was.include, include, note });
+        }
+    }
+
+    /// Writes words of Twoup's in the empty composer.
+    pub fn offer(&mut self, words: &str) {
+        self.note = TextEdit::new(words);
+        (self.opened.note, self.opened.offered) = (words.to_owned(), true);
+    }
+
+    /// A request that was made is over, and its PR went somewhere else.
+    fn forget_made(&mut self, at: usize) {
+        if self.drafts.get(&at).is_some_and(|d| d.arrived) {
+            self.drafts.remove(&at);
         }
     }
 
@@ -1321,21 +1351,24 @@ impl App {
 
     /// Writes down the requests left unfinished, for the window that opens next. They are no longer here.
     fn keep_drafts(&mut self) -> std::io::Result<()> {
-        let empty = |(include, note): &(Vec<bool>, String)| note.trim().is_empty() && include.iter().all(|on| *on);
-        let mine: Vec<usize> = self.drafts.iter().filter(|(at, d)| self.status[**at] != Status::Agent && !empty(d)).map(|(at, _)| *at).collect();
+        // What Twoup offers is written again from what is known by then.
+        let own = |d: &Draft| if d.offered { String::new() } else { d.note.clone() };
+        let left = |d: &Draft| !d.arrived && !(own(d).trim().is_empty() && d.include.iter().all(|on| *on));
+        let mine: Vec<usize> = self.drafts.iter().filter(|(_, d)| left(d)).map(|(at, _)| *at).collect();
         if mine.is_empty() {
             return Ok(());
         }
         let _lock = inbox::lock(&self.root, "drafts.lock")?;
         let mut all = self.drafts_there();
         for at in &mine {
-            let (p, (include, note)) = (self.prs[*at], &self.drafts[at]);
+            let (p, d) = (self.prs[*at], &self.drafts[at]);
+            let note = own(d);
             // Opened and closed here without a word: what another window wrote is worth more.
             if note.trim().is_empty() && all.contains_key(&p.key()) {
                 continue;
             }
-            let ticked = p.findings.iter().map(|f| f.title.to_string()).zip(include.iter().copied()).collect();
-            all.insert(p.key(), (ticked, note.clone()));
+            let ticked = p.findings.iter().map(|f| f.title.to_string()).zip(d.include.iter().copied()).collect();
+            all.insert(p.key(), (ticked, note));
         }
         inbox::keep(&self.root, "drafts.json", &all)?;
         self.drafts.retain(|at, _| !mine.contains(at));
@@ -1348,7 +1381,7 @@ impl App {
 
     /// The one for the open PR, which from here on is in the composer. It is looked up when it is
     /// needed: another window may have opened it, or written a newer one.
-    fn take_draft(&self) -> Option<(Vec<bool>, String)> {
+    fn take_draft(&self) -> Option<Draft> {
         let (at, key) = (self.root.join("drafts.json"), self.pr().key());
         if !at.exists() {
             return None;
@@ -1360,7 +1393,7 @@ impl App {
         let _ = if all.is_empty() { std::fs::remove_file(at) } else { inbox::keep(&self.root, "drafts.json", &all) };
         // By name: there may be others since. A new one starts ticked, as always.
         let include = self.pr().findings.iter().map(|f| ticked.iter().find(|(t, _)| t == f.title).is_none_or(|(_, on)| *on)).collect();
-        Some((include, note))
+        Some(Draft { include, note, ..Draft::default() })
     }
 
     fn load_shots(&mut self) {
@@ -1754,13 +1787,20 @@ impl App {
             self.composing = true;
             self.confirming = false;
             self.asking = self.version();
-            let (include, note) = self.drafts.remove(&self.sel).or_else(|| self.take_draft()).unwrap_or_default();
+            let mut d = self.drafts.remove(&self.sel).or_else(|| self.take_draft()).unwrap_or_default();
             let known = self.on_github(self.sel).map(|g| flow::fix(g, &self.failed(self.sel)));
-            self.offered = known.filter(|_| note.trim().is_empty()).unwrap_or_default();
-            let note = if note.trim().is_empty() { self.offered.clone() } else { note };
+            if d.offered || d.note.trim().is_empty() {
+                let note = known.unwrap_or_default();
+                (d.arrived, d.offered) = (d.arrived && d.note == note, true);
+                d.note = note;
+            }
             let n = self.pr().findings.len();
-            self.include = if include.len() == n { include } else { vec![true; n] };
-            self.note = TextEdit::new(note);
+            if d.include.len() != n {
+                d.include = vec![true; n];
+            }
+            self.include = d.include.clone();
+            self.note = TextEdit::new(d.note.clone());
+            self.opened = d;
         }
     }
 
@@ -1802,7 +1842,9 @@ impl App {
         self.resume(self.sel);
         let to = if pr.added.is_some() { "Ready for" } else { "Sent to" };
         let only = if self.on_github(self.sel).is_some() { ", not on GitHub" } else { "" };
-        self.leave_with(Status::Agent, None, format!("{to} {}{only}", self.worker(self.sel)));
+        let at = self.sel;
+        self.leave_with(Status::Agent, None, format!("{to} {}{only}", self.worker(at)));
+        self.drafts.entry(at).and_modify(|d| d.arrived = true);
         self.undo.iter_mut().for_each(|u| u.was = was.clone());
     }
 
@@ -1838,6 +1880,9 @@ impl App {
             }
             self.undo = Some(u);
             return;
+        }
+        if u.gave.as_ref().is_none_or(|d| d.verdict == Verdict::Changes) {
+            self.drafts.entry(i).and_modify(|d| d.arrived = false);
         }
         // GitHub may say something else by now than when it was answered.
         let now = self.answer_to(i);

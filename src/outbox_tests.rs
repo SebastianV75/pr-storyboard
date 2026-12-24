@@ -1271,3 +1271,138 @@ fn a_draft_waits_for_its_pr_through_pushes_and_absences() {
     rt.update(|s, _| s.closing());
     assert_eq!(offered(&mut open(&f, 7)), "Say why");
 }
+
+/// GitHub's list without a PR.
+fn without(f: &Fake, number: u32) -> News {
+    let mut i = f.inbox();
+    i.pulls.retain(|p| p.number != number);
+    News::Inbox(i)
+}
+
+fn hear(rt: &mut Rt, news: News) {
+    let news = std::cell::Cell::new(Some(news));
+    rt.update(move |s, _| _ = s.hear(news.take().unwrap()));
+    settled(rt);
+}
+
+#[test]
+fn a_request_that_arrived_is_no_draft_wherever_its_pr_goes() {
+    // It leaves the list once it is reviewed, with evidence from an agent and without.
+    for evidence in [false, true] {
+        let f = Fake::new(&format!("o-arrived-{evidence}"));
+        let mut s = app(&f, 7, |_| ());
+        let dir = inbox::folder(&f.0, "acme/shop", 7);
+        if evidence {
+            crate::cli::add(&["--repo", "acme/shop", "--pr", "7", "--title", "T", "--metric", "Load,2,1,ms"].map(String::from), &f.0).unwrap();
+            s.receive(inbox::load_all(&f.0));
+            let at = row(&s, 7);
+            s.open(at);
+        }
+        let mut rt = window(s, (1440.0, 900.0));
+        let at = rt.state.sel;
+        write_and_send(&mut rt, "Say why");
+        send_all(&mut rt);
+        assert_eq!((sent(&f).len(), rt.state.status[at]), (1, Status::Agent));
+        if evidence {
+            inbox::keep_there(&dir, &inbox::There { repo: "acme/shop".into(), state: State::Closed, since: inbox::now() }).unwrap();
+        }
+        hear(&mut rt, without(&f, 7));
+        assert_ne!(rt.state.status[at], Status::Agent);
+        rt.update(|s, _| s.closing());
+        assert!(!f.0.join("drafts.json").exists(), "evidence: {evidence}");
+        if !evidence {
+            // They ask for another review, with new commits and the window still open.
+            push(&mut rt, &f, 7);
+            rt.update(move |s, _| s.open(at));
+            assert_ne!(offered(&mut rt), "Say why");
+        }
+    }
+}
+
+#[test]
+fn deciding_again_offers_what_arrived_without_writing_it_down() {
+    let f = Fake::new("o-arrived-again");
+    let mut rt = open(&f, 7);
+    let at = rt.state.sel;
+    write_and_send(&mut rt, "Say why");
+    send_all(&mut rt);
+    rt.update(move |s, _| {
+        s.open(at);
+        s.decide_again();
+    });
+    assert_eq!(offered(&mut rt), "Say why");
+    rt.update(|s, _| s.closing());
+    assert!(!f.0.join("drafts.json").exists());
+    // One for the agent that was taken back is unfinished again.
+    let f = Fake::new("o-arrived-undone");
+    let mut rt = open(&f, 4);
+    write_and_send(&mut rt, "Say why");
+    press(&mut rt, "z");
+    let mut rt = reopen(&f, rt, 4);
+    assert_eq!(offered(&mut rt), "Say why");
+}
+
+#[test]
+fn a_request_nobody_could_confirm_goes_again_in_the_same_words() {
+    // The connection is lost, or the app closes before the answer comes.
+    for closes in [false, true] {
+        let f = Fake::new(&format!("o-unsure-{closes}"));
+        f.set(if closes { "slow" } else { "write" }, if closes { "3" } else { "gone" });
+        let mut rt = open(&f, 7);
+        // The words Twoup offers, as they are.
+        let first = offered(&mut rt);
+        assert!(!first.is_empty());
+        rt.update(|s, _| s.send());
+        leave(&mut rt);
+        if closes {
+            rt.update(|s, _| s.closing());
+            let end = Instant::now() + Duration::from_secs(10);
+            // The app is gone by then, so it never writes the answer down. Here its thread goes on.
+            let answer = inbox::folder(&f.0, "acme/shop", 7).join("decision.json");
+            while !answer.exists() {
+                assert!(Instant::now() < end);
+                thread::sleep(Duration::from_millis(20));
+            }
+            fs::remove_file(answer).unwrap();
+        } else {
+            arrive(&mut rt);
+            let at = row(&rt.state, 7);
+            assert!(why(&rt, at).starts_with("Not confirmed"));
+            f.set("mode", "");
+            f.set("write", "");
+            // Once in the window it was sent from, and then in another one.
+            hear(&mut rt, {
+                let mut i = f.inbox();
+                i.pulls.iter_mut().find(|p| p.number == 7).unwrap().fits = Fits::Conflicts;
+                News::Inbox(i)
+            });
+            rt.update(move |s, _| s.open(at));
+            assert_eq!(offered(&mut rt), first);
+            rt.update(|s, _| s.closing());
+        }
+        drop(rt);
+        f.set("slow", "0");
+        // What is wrong with it is something else by now.
+        let mut rt = window(app(&f, 7, |p| p.fits = Fits::Conflicts), (1440.0, 900.0));
+        assert_eq!(offered(&mut rt), first, "closes: {closes}");
+        rt.update(|s, _| s.send());
+        send_all(&mut rt);
+        assert_eq!(sent(&f).len(), 1, "it went twice: {:?}", sent(&f));
+    }
+}
+
+#[test]
+fn asking_for_the_captures_again_is_not_a_draft_until_it_is_changed() {
+    let f = Fake::new("o-captures");
+    let start = || window(app(&f, 7, |p| p.ci = Ci::Pass), (1440.0, 900.0));
+    let mut rt = start();
+    rt.update(crate::view::ask_captures);
+    assert!(rt.state.note.text.starts_with("Send the captures again"));
+    rt.update(|s, _| s.closing());
+    assert!(!f.0.join("drafts.json").exists());
+    let mut rt = start();
+    rt.update(crate::view::ask_captures);
+    rt.update(|s, _| s.note = rune::TextEdit::new("Send the captures again, in English."));
+    rt.update(|s, _| s.closing());
+    assert_eq!(offered(&mut start()), "Send the captures again, in English.");
+}

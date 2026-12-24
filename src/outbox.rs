@@ -444,6 +444,8 @@ impl App {
             }
             s.outbox.orders.push(Order { at, job, stage: Stage::Waiting, left: WAIT, seen: None });
         });
+        // Also if it is the same as one that arrived before: this one hasn't.
+        self.drafts.entry(at).and_modify(|d| d.arrived = false);
     }
 
     /// Takes a decision back before it is sent. Returns whether it was in time.
@@ -505,6 +507,20 @@ impl App {
                 thread::sleep(Duration::from_millis(20));
             }
         }
+        for i in 0..self.outbox.orders.len() {
+            if self.outbox.orders[i].stage == Stage::Sending {
+                self.keep_words(i);
+            }
+        }
+    }
+
+    /// Nobody knows whether a request arrived. GitHub can only tell by its words, so they stay as they
+    /// were sent, whatever would be offered now.
+    fn keep_words(&mut self, i: usize) {
+        let o = &self.outbox.orders[i];
+        if matches!(o.job.act, Act::Request(_)) {
+            self.drafts.entry(o.at).and_modify(|d| d.offered = false);
+        }
     }
 
     /// Takes in how the ones that were sent went. Returns whether there was any.
@@ -515,6 +531,11 @@ impl App {
             let Some(i) = self.outbox.orders.iter().position(|o| o.id() == d.id) else { continue };
             let (at, job) = (self.outbox.orders[i].at, self.outbox.orders[i].job.clone());
             let sent = d.end.is_ok();
+            if sent && matches!(job.act, Act::Request(_)) {
+                self.drafts.entry(at).and_modify(|d| d.arrived = true);
+            } else if d.end.as_ref().is_err_and(Failure::unsure) {
+                self.keep_words(i);
+            }
             // An agent that left the owner out may have its evidence with another repository by now.
             let same = self.on_github(at).is_none_or(|g| g.same(&job.pull));
             if same && !d.warnings.is_empty() {
@@ -552,9 +573,9 @@ impl App {
                 // Also when the answer could not be written: it is true on GitHub.
                 self.status[at] = crate::standing(true, Some(&job.answer), self.on_github(at));
                 self.asked[at] = job.answer.requests;
-            } else if sent && matches!(job.act, Act::Request(_)) {
-                // It arrived, though it's about something older than what is here now.
-                self.drafts.remove(&at);
+            } else if sent {
+                // It's about something older than what is here now.
+                self.forget_made(at);
             }
             self.age_due = 0;
         }
