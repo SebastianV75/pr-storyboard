@@ -289,7 +289,7 @@ Build the shipping release binary (`cargo build --release`). Launch with `TWOUP_
 
 ### 4. Stress Benchmarks (500 PRs, 5k Diff, 2560×1600 / 2880×1800 PNGs, 200 Stories, 20-PR Memory Walk)
 
-All stress and real-capture micro-benchmarks live in `src/perf_tests.rs` (compiled only under `#[cfg(test)]`, marked `#[ignore]` so `cargo test` stays sub-second):
+All stress and real-capture micro-benchmarks live in `src/perf_tests.rs` (compiled only under `#[cfg(test)]`, marked `#[ignore]` so a plain `cargo test` skips them):
 
 ```sh
 CARGO_PROFILE_RELEASE_LTO=off cargo test --release perf_ -- --ignored --nocapture --test-threads=1
