@@ -39,7 +39,7 @@ Run the tests, then follow the `verify-twoup` guide for each surface you touched
 ## Git and pull requests
 
 - Branch from `dev` and open the pull request to `dev`. `main` is what releases are built from.
-- The Rust tests don't run in GitHub Actions on pull requests; only website changes get a check. Run `cargo test --locked` and `scripts/verify.sh cli` or `site` yourself and put the results in the description.
+- On pull requests, GitHub Actions runs the Rust tests on Linux when the change can affect them, and the website's checks when it touches `site/`. macOS only runs after merging to `main`, in a release or by hand (`gh workflow run ci.yml --ref <branch>`). Still run `cargo test --locked` and `scripts/verify.sh cli` or `site` yourself and put the results in the description.
 - One topic per pull request, with [conventional commits](https://www.conventionalcommits.org) in English. Fill in the [template](.github/pull_request_template.md): what changes, why, how it was tested and what's missing.
 - Visual changes need before and after pictures, in dark and light.
 - Never run the release workflow unless a maintainer asks. It publishes right away, and **a published release can't be corrected**: its files, tag and version number are final, and a mistake needs a new version.

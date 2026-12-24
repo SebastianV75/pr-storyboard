@@ -96,6 +96,21 @@ query($owner: String!, $name: String!, $number: Int!, $me: String!) {
 }"
 );
 
+/// The newest of a long conversation, and how much of it there is. GitHub gives reviews and comments
+/// oldest first, a hundred at a time, and only this way the last ones come in one request.
+const NEWEST: &str = "\
+query newest($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      totalCommentsCount
+      reviews(last: 100) { totalCount nodes { fullDatabaseId author { login } state body submittedAt } }
+      comments(last: 100) { totalCount nodes { fullDatabaseId author { login } body createdAt } }
+    }
+  }
+}";
+/// The most of each kind GitHub gives at once.
+const PAGE: usize = 100;
+
 /// Where every address the window opens for a pull request starts.
 pub const SITE: &str = "https://github.com/";
 
@@ -301,6 +316,18 @@ pub struct Detail {
     pub checks: Vec<Check>,
     /// Newest first.
     pub notes: Vec<Note>,
+    pub unseen: Unseen,
+}
+
+/// The reviews and comments there are on GitHub that were not read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Unseen {
+    #[default]
+    Nothing,
+    /// How many, and the newest are not among them.
+    Older(usize),
+    /// The newest, because GitHub didn't give them.
+    Newest,
 }
 
 pub enum News {
@@ -520,6 +547,12 @@ impl Gh {
         Ok((a.body, a.until))
     }
 
+    /// The newest reviews and comments of a long conversation, and until when to leave GitHub alone.
+    fn newest(&self, p: &Pull) -> Result<(Newest, Option<u64>), Trouble> {
+        let (body, until) = self.about(NEWEST, p)?;
+        Ok((newest(&body)?, until))
+    }
+
     /// The pull request as it is now. `me` is whose reviews matter.
     pub fn now(&self, p: &Pull, me: &str) -> Result<Now, Trouble> {
         p.api().ok_or_else(odd_name)?;
@@ -677,6 +710,25 @@ fn one(body: &str) -> Result<Now, Trouble> {
     })
 }
 
+fn newest(body: &str) -> Result<Newest, Trouble> {
+    let v: Value = serde_json::from_str(body).map_err(|_| Trouble::Other("the answer could not be read".into()))?;
+    let p = &v["data"]["repository"]["pullRequest"];
+    let text = |v: &Value| v.as_str().map(str::to_owned);
+    let count = |v: &Value| v.as_u64().map(|n| n as usize);
+    let raw = |n: &Value| RawNote {
+        id: n["fullDatabaseId"].as_str().and_then(|id| id.parse().ok()),
+        user: text(&n["author"]["login"]).map(|login| RawUser { login }),
+        body: text(&n["body"]),
+        state: text(&n["state"]),
+        path: None,
+        created_at: text(&n["createdAt"]),
+        submitted_at: text(&n["submittedAt"]),
+    };
+    let part = |v: &Value| Some(Part { total: count(&v["totalCount"])?, last: v["nodes"].as_array()?.iter().filter(|n| !n.is_null()).map(raw).collect() });
+    let all = || Some(Newest { total: count(&p["totalCommentsCount"])?, reviews: part(&p["reviews"])?, comments: part(&p["comments"])? });
+    all().ok_or_else(|| left_out(&v["errors"][0], "the newest comments were not in the answer"))
+}
+
 fn state(p: &Value) -> Option<State> {
     match p["state"].as_str()? {
         "OPEN" => Some(State::Open),
@@ -815,14 +867,17 @@ struct RawStatus {
     state: String,
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 struct RawUser {
     login: String,
 }
 
 /// A review, a comment on a line, or a comment on the PR.
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 struct RawNote {
+    /// Missing in what an older version kept.
+    #[serde(default)]
+    id: Option<u64>,
     user: Option<RawUser>,
     #[serde(default)]
     body: Option<String>,
@@ -834,6 +889,29 @@ struct RawNote {
     created_at: Option<String>,
     #[serde(default)]
     submitted_at: Option<String>,
+}
+
+/// The end of a conversation that doesn't fit in one page.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct Newest {
+    /// Everything with words in it: comments, comments on lines, and reviews that say something.
+    total: usize,
+    reviews: Part,
+    comments: Part,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct Part {
+    total: usize,
+    last: Vec<RawNote>,
+}
+
+impl Part {
+    /// The ones that are not in the first page.
+    fn after<'a>(&'a self, first: &[RawNote]) -> Vec<&'a RawNote> {
+        let there: HashSet<_> = first.iter().map(|n| n.id).collect();
+        self.last.iter().filter(|n| !there.contains(&n.id)).collect()
+    }
 }
 
 /// Everything read about one PR, as it is kept on disk. The list tells when it is out of date, so
@@ -856,6 +934,12 @@ pub struct Kept {
     reviews: Page<Vec<RawNote>>,
     lines: Page<Vec<RawNote>>,
     comments: Page<Vec<RawNote>>,
+    /// Nothing if the pages above have all of it.
+    #[serde(default)]
+    newest: Option<Newest>,
+    /// The end of a long conversation could not be read the last time.
+    #[serde(default)]
+    late: bool,
 }
 
 impl Kept {
@@ -866,7 +950,9 @@ impl Kept {
     /// Whether the code and comments, and the checks, may be other ones by now.
     fn old(&self, p: &Pull) -> (bool, bool) {
         let pushed = self.checked != p.head_sha;
-        (pushed || self.updated != Some(p.updated), pushed || p.ci == Ci::Running || self.ci != Some(p.ci))
+        // An older version kept the first page of a long conversation as if it were all of it.
+        let cut = self.newest.is_none() && self.long();
+        (pushed || cut || self.updated != Some(p.updated), pushed || p.ci == Ci::Running || self.ci != Some(p.ci))
     }
 
     /// Asks for what may have changed. Returns whether anything did, until when to stop, and what failed.
@@ -875,6 +961,10 @@ impl Kept {
         let (talk, checks) = self.old(p);
         (self.repo, self.number) = (p.repo.clone(), p.number);
         let mut changed = false;
+        for page in [&mut self.reviews, &mut self.comments] {
+            // Without numbers there is no telling which ones the newest repeat.
+            page.etag.take_if(|_| page.body.iter().any(|n| n.id.is_none()));
+        }
         if self.checked != p.head_sha {
             self.checked.clone_from(&p.head_sha);
             (self.runs, self.statuses) = (Page::default(), Page::default());
@@ -914,15 +1004,32 @@ impl Kept {
             let done = |h: Option<thread::ScopedJoinHandle<_>>| h.map_or(Ok((false, None)), |h| h.join().unwrap_or(Err(Trouble::Other("the request failed".into()))));
             (done(files), said.map(done), ran.map(done))
         });
+        // The tag of a full first page stays the same when something is written after it, so this is
+        // asked for whatever the pages said.
+        let end = if !talk || said.iter().any(Result::is_err) {
+            Ok((false, None))
+        } else if self.long() {
+            gh.newest(p).map(|(new, until)| {
+                let changed = self.newest.as_ref() != Some(&new);
+                self.newest = Some(new);
+                (changed, until)
+            })
+        } else {
+            Ok((self.newest.take().is_some(), None))
+        };
+        if talk {
+            let late = self.long() && said.iter().chain([&end]).any(Result::is_err);
+            changed |= std::mem::replace(&mut self.late, late) != late;
+        }
         if files.is_ok() {
             // A push since the list was read makes these the files of another commit.
             let of = self.files.body.first().and_then(|f| f.contents_url.rsplit_once("?ref=")).map_or(p.head_sha.as_str(), |(_, sha)| sha);
             changed |= self.head != of;
             self.head = of.to_owned();
         }
-        self.updated = (files.is_ok() && self.head == p.head_sha && said.iter().all(Result::is_ok)).then_some(p.updated);
+        self.updated = (files.is_ok() && self.head == p.head_sha && said.iter().chain([&end]).all(Result::is_ok)).then_some(p.updated);
         self.ci = ran.iter().all(Result::is_ok).then_some(p.ci);
-        for r in [files].into_iter().chain(said).chain(ran) {
+        for r in [files].into_iter().chain(said).chain([end]).chain(ran) {
             match r {
                 Ok((c, u)) => {
                     changed |= c;
@@ -939,6 +1046,11 @@ impl Kept {
         (changed, until, trouble)
     }
 
+    /// Whether a page is full, so there may be more than was read.
+    fn long(&self) -> bool {
+        [&self.reviews, &self.lines, &self.comments].iter().any(|p| p.body.len() >= PAGE)
+    }
+
     pub fn detail(&self) -> Detail {
         let mut checks: Vec<Check> = self
             .runs
@@ -948,9 +1060,22 @@ impl Kept {
             .map(|r| Check { name: r.name.clone(), url: r.html_url.clone().filter(|u| u.starts_with(SITE)), passed: r.conclusion.as_deref().map(|c| matches!(c, "success" | "neutral" | "skipped")) })
             .collect();
         checks.extend(self.statuses.body.statuses.iter().map(|s| Check { name: s.context.clone(), url: None, passed: (s.state != "pending").then_some(s.state == "success") }));
-        let mut notes: Vec<Note> = [&self.reviews, &self.lines, &self.comments].iter().flat_map(|p| &p.body).filter_map(note).collect();
+        let (mut reviews, mut comments): (Vec<_>, Vec<_>) = (self.reviews.body.iter().collect(), self.comments.body.iter().collect());
+        let mut unseen = Unseen::Nothing;
+        if let Some(n) = &self.newest {
+            reviews.extend(n.reviews.after(&self.reviews.body));
+            comments.extend(n.comments.after(&self.comments.body));
+            let words = reviews.iter().filter(|r| r.body.as_ref().is_some_and(|b| !b.is_empty())).count() + self.lines.body.len() + comments.len();
+            // GitHub leaves reviews without words out of its total, so those are counted on their own.
+            let silent = n.reviews.total.saturating_sub(reviews.len()) + n.comments.total.saturating_sub(comments.len());
+            unseen = Some(n.total.saturating_sub(words).max(silent)).filter(|&n| n > 0).map_or(Unseen::Nothing, Unseen::Older);
+        }
+        if self.late || self.newest.is_none() && self.long() {
+            unseen = Unseen::Newest;
+        }
+        let mut notes: Vec<Note> = reviews.into_iter().chain(&self.lines.body).chain(comments).filter_map(note).collect();
         notes.sort_by_key(|n| std::cmp::Reverse(n.at));
-        Detail { head: self.head.clone(), checked: self.checked.clone(), files: self.files.body.iter().map(file).collect(), checks, notes }
+        Detail { head: self.head.clone(), checked: self.checked.clone(), files: self.files.body.iter().map(file).collect(), checks, notes, unseen }
     }
 }
 
