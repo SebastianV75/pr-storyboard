@@ -54,6 +54,15 @@ impl Drop for Fake {
     }
 }
 
+/// Writes a script that can be started right away.
+///
+/// Another process writes it. If this one did, a test that starts a program at the same moment would
+/// hand the open file to its child, and Linux doesn't start a file that anybody has open to write.
+pub fn write_program(at: &Path, script: &str) {
+    let done = Command::new("sh").args(["-c", "printf %s \"$1\" >\"$2\" && chmod 755 \"$2\"", "sh", script]).arg(at).status().unwrap();
+    assert!(done.success(), "{}", at.display());
+}
+
 pub type Rt = Runtime<App>;
 
 pub fn window(s: App, size: (f32, f32)) -> Rt {
@@ -1600,14 +1609,41 @@ fn tempfile(f: &Fake) -> File {
     File::options().create(true).truncate(false).read(true).write(true).open(f.0.join("outbox.lock")).unwrap()
 }
 
+#[test]
+fn a_script_just_written_starts_while_other_tests_start_programs() {
+    let f = Fake::new("starts");
+    let over = std::sync::atomic::AtomicBool::new(false);
+    thread::scope(|t| {
+        for _ in 0..8 {
+            t.spawn(|| {
+                while !over.load(std::sync::atomic::Ordering::Relaxed) {
+                    Command::new("true").status().unwrap();
+                }
+            });
+        }
+        // A long one takes longer to write, so more programs start meanwhile.
+        let script = format!("#!/bin/sh\nexit\n#{}\n", "x".repeat(100_000));
+        // Every one is tried before saying which failed, or the others would never end.
+        let started: Vec<_> = (0..200)
+            .map(|i| {
+                let bin = f.0.join(format!("script-{i}"));
+                write_program(&bin, &script);
+                Command::new(&bin).status().map(|s| s.success()).map_err(|e| e.to_string())
+            })
+            .collect();
+        over.store(true, std::sync::atomic::Ordering::Relaxed);
+        let bad: Vec<_> = started.iter().filter(|s| **s != Ok(true)).collect();
+        assert!(bad.is_empty(), "{} of 200: {:?}", bad.len(), bad[0]);
+    });
+}
+
 /// If Twoup is killed while it sends, `gh` goes on alone.
 #[test]
 fn what_is_still_being_sent_keeps_the_next_one_waiting() {
     let f = Fake::new("holds");
     let bin = f.0.join("orphan");
     // What it leaves behind has nothing of Twoup's but where errors go.
-    fs::write(&bin, "#!/bin/sh\ncat >/dev/null\nsleep 1 >/dev/null </dev/null &\necho 'gh: no (HTTP 403)' >&2\nprintf 'HTTP/2.0 403 No\\r\\n\\r\\n{\"message\":\"No.\"}'\nexit 1\n").unwrap();
-    fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    write_program(&bin, "#!/bin/sh\ncat >/dev/null\nsleep 1 >/dev/null </dev/null &\necho 'gh: no (HTTP 403)' >&2\nprintf 'HTTP/2.0 403 No\\r\\n\\r\\n{\"message\":\"No.\"}'\nexit 1\n");
     let p = f.inbox().pulls.remove(0);
     let hold = tempfile(&f);
     hold.lock().unwrap();
@@ -1623,8 +1659,7 @@ fn what_is_still_being_sent_keeps_the_next_one_waiting() {
 fn a_gh_that_stops_reading_does_not_hold_up_the_rest() {
     let f = Fake::new("deaf");
     let bin = f.0.join("deaf");
-    fs::write(&bin, "#!/bin/sh\nexec sleep 60\n").unwrap();
-    fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    write_program(&bin, "#!/bin/sh\nexec sleep 60\n");
     let gh = Gh { bin };
     let p = f.inbox().pulls.remove(0);
     let hold = tempfile(&f);

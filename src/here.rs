@@ -222,8 +222,8 @@ pub fn agent() -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::github::tests::write_program;
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
 
     struct Dir(PathBuf);
@@ -251,12 +251,10 @@ mod tests {
         /// A `gh` that keeps what it was asked and answers with `script`.
         fn gh(&self, script: &str) -> PathBuf {
             let bin = self.0.join("gh");
-            fs::write(
+            write_program(
                 &bin,
-                format!("#!/bin/sh\necho \"$*\" >\"$(dirname \"$0\")/asked\"\n{script}\n"),
-            )
-            .unwrap();
-            fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+                &format!("#!/bin/sh\necho \"$*\" >\"$(dirname \"$0\")/asked\"\n{script}\n"),
+            );
             bin
         }
     }
