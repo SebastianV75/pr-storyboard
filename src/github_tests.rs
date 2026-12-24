@@ -147,6 +147,61 @@ fn each_way_it_can_fail_has_its_own_words() {
     assert!(matches!(http("502 Bad Gateway", "", "<html>"), Trouble::Other(_)));
 }
 
+/// Three rules, as GitHub gives them for a branch with several.
+const RULES: &str = "Repository rule violations found\n\nChanges must be made through a pull request, with a review from someone who owns the code that changed.\n\n2 of 3 required status checks are expected: build and end-to-end tests.\n\nCommits must have verified signatures.";
+
+#[test]
+fn every_reason_github_gives_is_kept_up_to_a_limit() {
+    let no = |body: Value| match judge(Some(1), &format!("HTTP/2.0 422 No\r\n\r\n{body}"), "").unwrap_err() {
+        Trouble::Refused(422, why) => why,
+        t => panic!("{t:?}"),
+    };
+    let whole = no(json!({ "message": RULES }));
+    assert_eq!(whole, RULES.replace("\n\n", "\n"));
+    assert_eq!(no(json!({ "message": "Validation Failed", "errors": ["One.", { "message": "Two." }, { "code": "custom" }] })), "One.\nTwo.");
+    assert_eq!(no(json!({ "message": "Validation Failed", "errors": [{ "code": "custom" }] })), "Validation Failed");
+    assert_eq!(no(json!({ "message": "x".repeat(1 << 20) })).chars().count(), REASON + 1);
+    // What only has a line gets one.
+    let said = Trouble::Refused(422, whole).say();
+    assert!(!said.contains('\n') && said.chars().count() < 200 && said.contains("found Changes"), "{said}");
+    // A rule that names a limit is not GitHub asking to wait.
+    assert!(matches!(judge(Some(1), &format!("HTTP/2.0 403 No\r\n\r\n{}", json!({ "message": format!("{RULES}\n\nThe rate limit tests must pass.") })), ""), Err(Trouble::Refused(403, _))));
+}
+
+#[test]
+fn the_page_says_the_whole_reason_and_the_row_one_line() {
+    let f = Fake::new("whole");
+    f.set("write", "422");
+    f.set("why", &json!({ "message": RULES }).to_string());
+    let mut s = f.app();
+    let bin = f.0.join("gh");
+    s.outbox.line = Some(crate::outbox::watch(&f.0, move || Some(Gh::at(bin.clone())), Arc::new(|| {})));
+    let i = f.inbox();
+    let p = i.pulls.iter().find(|p| p.number == 4).unwrap().clone();
+    s.hear(News::Inbox(i));
+    s.hear(read_pull(&f, &p));
+    let at = row(&s, 4);
+    s.open(at);
+    let mut rt = window(s, (960.0, 600.0));
+    press(&mut rt, "m");
+    // Twice, if it first asks about something in the comments.
+    if rt.state.outbox.orders.is_empty() {
+        press(&mut rt, "m");
+    }
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !rt.state.outbox.returned.contains_key(&at) {
+        assert!(std::time::Instant::now() < end, "it never came back");
+        settled(&mut rt);
+    }
+    let last = "Commits must have verified signatures";
+    rt.update(move |s, _| s.open(at + 1));
+    // With another one open there is only its row and the card.
+    let said = words(&mut rt);
+    assert!(said.contains("#4: not merged. GitHub said no: Repository rule violations found Changes") && !said.contains(last), "{said}");
+    rt.update(move |s, _| s.open(at));
+    assert!(words(&mut rt).contains(last));
+}
+
 #[test]
 fn gh_is_found_where_macos_apps_would_miss_it() {
     let fake = Fake::new("find");
