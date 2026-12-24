@@ -1,13 +1,20 @@
-# Pushes to main: tests and license checks on Linux and macOS (no pull_request CI).
+# Pull requests: the Rust tests on Linux, only when the change can affect them.
+# Pushes to dev: Linux. Pushes to main: Linux and macOS. Several merges in a row share one run.
 # Packaging/downloads: manual (workflow_dispatch) or called by release.yml when releasing.
 #
 # To get the downloads of a branch: gh workflow run ci.yml --ref <branch>
 name: CI
 
 on:
+  # No path filter here: a workflow that is filtered out never reports, and a required check would
+  # wait for it forever. The "plan" job looks at the files instead.
+  # No branch filter either: a pull request on top of another one would reach dev untested, because
+  # changing its base doesn't start a run.
+  pull_request:
   push:
-    branches: [main]
-    paths-ignore: ["**.md", "docs/**", "evals/**", "index.html", "LICENSE", "site/**", ".github/ISSUE_TEMPLATE/**"]
+    branches: [dev, main]
+    # README.md is not here: a test compares its shortcuts with the ones of the app.
+    paths-ignore: ["docs/**", "evals/**", "index.html", "LICENSE", "site/**", ".agents/**", ".claude/**", ".github/ISSUE_TEMPLATE/**", ".github/workflows/site.yml", "AGENTS.md", "CHANGELOG.md", "CONTRIBUTING.md"]
   workflow_dispatch:
   workflow_call:
 
@@ -15,29 +22,72 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: false
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  # A new commit replaces the run of its pull request. On a branch, the run in progress ends and only
+  # the newest of the waiting ones follows.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
   run:
     shell: bash
 
-# About the cache: only runs on main save it, and runs of other branches just read it. So nothing
-# compiled on another branch can reach a release, and their copies don't push main's out of the
-# 10 GB limit.
+# About the cache: only runs on main and dev save it. Pull requests just read it, so their copies
+# don't push those out of the 10 GB limit. A run on main can't read what dev saved, so nothing
+# compiled on another branch can reach a release.
 # Its key covers every installed toolchain, so the runner's own is removed: otherwise each runner
 # image update would throw the cache away.
 jobs:
+  plan:
+    name: Choose the tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      systems: ${{ steps.choose.outputs.systems }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Choose
+        id: choose
+        env:
+          EVENT: ${{ github.event_name }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          linux='{"name":"Linux","runner":"ubuntu-24.04"}'
+          macos='{"name":"macOS","runner":"macos-15"}'
+          if [[ "$EVENT" == pull_request ]]; then
+            # The checkout is the merge of the pull request, so its first parent is the base.
+            files=$(git diff --name-only --no-renames HEAD^1 HEAD)
+            # Files that no Rust test reads. Anything else, also a new kind of file, runs them.
+            other='^(docs/|evals/|site/|\.agents/|\.claude/|\.github/ISSUE_TEMPLATE/|\.github/workflows/site\.yml$|index\.html$|LICENSE$|(AGENTS|CHANGELOG|CONTRIBUTING)\.md$)'
+            # grep answers 1 when every file is in the list. An error is not that, so it runs them too.
+            found=0
+            grep -qvE "$other" <<< "$files" || found=$?
+            if [[ "$found" == 1 ]]; then
+              systems='[]'
+            else
+              systems="[$linux]"
+            fi
+          elif [[ "$EVENT" == push && "$BRANCH" == dev ]]; then
+            systems="[$linux]"
+          else
+            systems="[$linux,$macos]"
+          fi
+          echo "systems=$systems" | tee -a "$GITHUB_OUTPUT"
+
   test:
     name: Test (${{ matrix.name }})
+    needs: plan
+    if: needs.plan.outputs.systems != '[]'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: Linux, runner: ubuntu-24.04 }
-          - { name: macOS, runner: macos-15 }
+        include: ${{ fromJSON(needs.plan.outputs.systems) }}
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -52,16 +102,34 @@ jobs:
       - name: Cache dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' }}
 
       - name: Test
         run: cargo test --locked --profile ci
 
-      # Packaging only runs on main: a dependency whose license blocks it has to show up before.
+      # Packaging only runs by hand and in a release: a dependency whose license blocks it has to show up before.
       - name: Check the licenses
         run: >
           scripts/licenses.py target/licenses x86_64-unknown-linux-gnu
           aarch64-apple-darwin x86_64-apple-darwin
+
+  # The one to mark as required: it always reports, also when no test was needed.
+  result:
+    name: CI result
+    needs: [plan, test]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require the tests that were chosen
+        env:
+          PLAN: ${{ needs.plan.result }}
+          SYSTEMS: ${{ needs.plan.outputs.systems }}
+          TEST: ${{ needs.test.result }}
+        run: |
+          echo "plan: $PLAN, systems: $SYSTEMS, tests: $TEST"
+          [[ "$PLAN" == success ]]
+          [[ "$TEST" == success || ( "$SYSTEMS" == '[]' && "$TEST" == skipped ) ]]
 
   package:
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call'
