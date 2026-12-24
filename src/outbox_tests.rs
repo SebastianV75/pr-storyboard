@@ -1023,3 +1023,50 @@ fn a_request_sent_to_github_also_knows_what_solves_it() {
         assert_eq!(s.outbox.orders[0].job.answer.only, only);
     }
 }
+
+#[test]
+fn a_request_for_what_a_refused_merge_found_reaches_the_agent() {
+    let f = Fake::new("o-older-list");
+    // The list kept on disk says that the checks pass.
+    let kept = f.0.join("github");
+    crate::github::private(&kept).unwrap();
+    inbox::keep(&kept, "inbox.json", &f.inbox()).unwrap();
+    let mut rt = open(&f, 4);
+    let at = rt.state.sel;
+    press(&mut rt, "m");
+    there(&f, 4, "\"SUCCESS\"", "\"FAILURE\"");
+    send_all(&mut rt);
+    assert!(why(&rt, at).contains("Checks fail now"));
+    rt.update(move |s, _| {
+        s.open(at);
+        s.start_request();
+        s.send();
+    });
+    assert_eq!(rt.state.group(at), Some(Group::Waiting));
+    let send = || crate::cli::add(&["--repo", "SebastianV75/twoup", "--pr", "4", "--title", "T", "--metric", "Load,2,1,ms"].map(String::from), &f.0);
+    assert!(send().is_err(), "new evidence would drop a request the agent has not read");
+    assert_eq!(reply(&f, "SebastianV75/twoup", "4"), "changes\nFix the failing checks.");
+}
+
+#[test]
+fn a_request_solved_during_the_countdown_is_not_sent() {
+    for more in ["", " Rename the button."] {
+        let f = Fake::new(&format!("o-solved-{}", more.len()));
+        let mut rt = open(&f, 7);
+        let at = rt.state.sel;
+        rt.update(move |s, _| {
+            s.start_request();
+            let said = format!("{}{more}", s.note.text);
+            s.note = rune::TextEdit::new(said);
+            s.send();
+        });
+        assert_eq!(rt.state.outbox.orders.len(), 1);
+        there(&f, 7, "\"FAILURE\"", "\"SUCCESS\"");
+        send_all(&mut rt);
+        assert_eq!(sent(&f).len(), usize::from(!more.is_empty()), "{more}");
+        if more.is_empty() {
+            assert!(why(&rt, at).contains("Request not sent. GitHub says that is solved already"), "{}", why(&rt, at));
+            assert_eq!((rt.state.group(at), rt.state.since(at)), (Some(Group::Decide), vec!["Checks pass now".to_owned()]));
+        }
+    }
+}

@@ -1731,3 +1731,28 @@ fn only_the_words_twoup_offers_can_be_solved_by_github() {
     assert_eq!(only(&g, &[&flow::fix(&g, &["lint", "test"])]), [], "GitHub can't tell that a review was attended");
     assert_eq!(only(&Pull { ci: Ci::Running, ..g }, &[checks]), []);
 }
+
+#[test]
+fn a_request_solved_while_it_is_still_open_says_what_changed() {
+    for (ci, fits, changed) in [(Ci::Fail, Fits::Yes, "Checks pass now"), (Ci::Pass, Fits::Conflicts, "Conflicts solved")] {
+        let fake = Fake::new(&format!("still-open-{changed}"));
+        let mut i = fake.inbox();
+        // Nothing else to decide, so it stays open after asking.
+        i.pulls.retain(|p| p.number == 4);
+        let mut s = fake.app();
+        let mut now = |s: &mut App, ci, fits| {
+            (i.pulls[0].ci, i.pulls[0].fits) = (ci, fits);
+            s.hear(News::Inbox(i.clone()));
+        };
+        now(&mut s, Ci::Pass, Fits::Yes);
+        let at = numbered(&s, 4);
+        s.open(at);
+        s.mark(at).unwrap();
+        now(&mut s, ci, fits);
+        s.start_request();
+        s.send();
+        assert_eq!((s.sel, s.group(at)), (at, Some(Group::Waiting)));
+        now(&mut s, Ci::Pass, Fits::Yes);
+        assert_eq!(s.since(at), [changed]);
+    }
+}
