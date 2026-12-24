@@ -1,5 +1,6 @@
 //! What agents run: `add` puts a PR in the inbox with its captures, `reply` reads the answer.
 
+use crate::answer::Known;
 use crate::github::{self, State};
 use crate::here::{self, Found};
 use crate::inbox::{self, Decision, Number, Region, Shot, Story, Verdict};
@@ -492,8 +493,7 @@ fn turn(root: &Path, repo: &str, pr: u32) -> io::Result<fs::File> {
 /// The request for changes that `reply` would give now and the agent doesn't have.
 fn pending(root: &Path, repo: &str, pr: u32) -> Option<Decision> {
     // An error only says that nobody asked for anything.
-    let d = answer(root, repo, pr).ok().flatten();
-    d.filter(|d| d.verdict == Verdict::Changes && !d.merged && !wake::has(&inbox::folder(root, d.repo.as_deref().unwrap_or(repo), pr), d))
+    look(root, repo, pr).ok().flatten().filter(|(d, known)| known.missing(d)).map(|(d, _)| d)
 }
 
 /// Whether `new` says and shows the same as `old`.
@@ -535,25 +535,31 @@ fn metric(v: &str) -> Option<Number> {
     (!name.is_empty() && !shifted).then(|| Number { name: name.into(), before, after, unit, up: false })
 }
 
-/// The answer that counts now, if there is one.
+/// The answer `reply` gives now, if there is one.
 pub fn answer(root: &Path, repo: &str, pr: u32) -> Result<Option<Decision>, String> {
+    Ok(look(root, repo, pr)?.filter(|(d, known)| known.gives(d)).map(|(d, _)| d))
+}
+
+/// The answer that was written, and what tells whether it still counts.
+pub fn look(root: &Path, repo: &str, pr: u32) -> Result<Option<(Decision, Known)>, String> {
+    let story = Story::load(root, repo, pr);
     // A person can also ask for a fix on a pull request nobody sent evidence for.
-    if let Some(s) = Story::load(root, repo, pr) {
-        let ended = inbox::ended(&inbox::folder(root, &s.repo, s.pr)).is_some();
-        return Ok(s.decision(root).filter(|d| !ended || d.merged || d.verdict != Verdict::Changes));
-    }
-    let asked = inbox::asked(root, repo, pr);
+    let Some(d) = story.as_ref().map_or_else(|| inbox::asked(root, repo, pr), |s| s.decision(root)) else {
+        if story.is_none() && !matches!(github::head(root, repo, pr), Ok(Some(_))) {
+            return Err(format!("{repo} #{pr} is not in the inbox{}", inbox::near(root, repo, pr)));
+        }
+        return Ok(None);
+    };
     // By its whole name: another repository could be called the same.
-    let whole = asked.as_ref().and_then(|d| d.repo.as_deref()).unwrap_or(repo);
-    let now = github::head(root, whole, pr);
-    if asked.is_none() && !matches!(now, Ok(Some(_))) {
-        return Err(format!("{repo} #{pr} is not in the inbox{}", inbox::near(root, repo, pr)));
-    }
-    // A push answers a request the agent had, and one that is closed asks for nothing.
+    let whole = story.as_ref().map(|s| s.repo.as_str()).or(d.repo.as_deref()).unwrap_or(repo);
     let dir = inbox::folder(root, whole, pr);
-    let ended = inbox::ended(&dir).is_some();
-    let holds = |d: &Decision| now.as_ref().map_or(true, |head| *head == d.head || head.is_some() && wake::owed(&dir, d));
-    Ok(asked.filter(|d| d.merged || !ended && holds(d)))
+    let known = Known {
+        revision: story.as_ref().map_or(0, |s| s.revision),
+        head: github::head(root, whole, pr),
+        ended: inbox::ended(&dir).is_some(),
+        got: wake::got(&dir, &d),
+    };
+    Ok(Some((d, known)))
 }
 
 #[cfg(test)]
