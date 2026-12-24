@@ -1103,7 +1103,8 @@ fn a_request_that_is_not_accepted_keeps_what_changed() {
     assert_eq!((s.composing, s.outbox.of(at).is_some(), s.since(at)), (true, false, changed.clone()));
     // Nowhere to write it.
     s.outbox.rules.own_requests_there = false;
-    let root = std::mem::replace(&mut s.root, f.0.join("inbox.json"));
+    f.set("a-file", "");
+    let root = std::mem::replace(&mut s.root, f.0.join("a-file"));
     s.send();
     assert!(s.composing && s.problem.is_some());
     assert_eq!(s.since(at), changed);
