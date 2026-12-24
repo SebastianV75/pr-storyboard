@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Guide for coding agents working on Twoup, a desktop inbox for reviewing pull requests: a Rust app and CLI in `src/`, and its website in `site/`. For what it does, see [README.md](README.md). The code map, design rules and release process are in [CONTRIBUTING.md](CONTRIBUTING.md); how to verify a change is in the [`verify-twoup` skill](.claude/skills/verify-twoup/SKILL.md). Don't repeat them here.
+Guide for coding agents working on Twoup, a desktop inbox for reviewing pull requests: a Rust app and CLI in `src/`, and its website in `site/`. For what it does, see [README.md](README.md). The code map and release process are in [CONTRIBUTING.md](CONTRIBUTING.md); how it looks, and why, is in [docs/DESIGN.md](docs/DESIGN.md); how to verify a change is in the [`verify-twoup` skill](.claude/skills/verify-twoup/SKILL.md). Don't repeat them here.
 
 ## Commands
 
@@ -17,6 +17,10 @@ Before running the app yourself, set `TWOUP_DIR` to a throwaway folder, `TWOUP_G
 - Website: `site/`. Its [README](site/README.md) says which file holds each section.
 - Longer explanations, such as the service, accessibility and performance budgets: `docs/`.
 - `index.html` in the root is the old prototype, not the website.
+
+## Changing what people see
+
+Read [docs/DESIGN.md](docs/DESIGN.md) first; it decides over any general design advice. For the website, also [docs/LANDING.md](docs/LANDING.md). If you change a rule there, change the file in the same pull request.
 
 ## Where a test goes
 
