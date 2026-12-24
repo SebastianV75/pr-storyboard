@@ -1571,3 +1571,79 @@ fn a_request_nobody_can_answer_anymore_says_the_pr_ended() {
     gone(&fake, &mut s, "CLOSED");
     assert_eq!((s.group(at), reply()), (None, (0, "closed".into())));
 }
+
+/// Reads the list again as GitHub gives it now: #4 with these checks, this fit, and this commit.
+fn reads(fake: &Fake, s: &mut App, ci: &str, fits: &str, sha: &str) {
+    let mut v: Value = serde_json::from_str(include_str!("fixtures/github/inbox.json")).unwrap();
+    let p = &mut v["data"]["mine"]["nodes"][0];
+    p["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"] = ci.into();
+    (p["mergeable"], p["headRefOid"]) = (fits.into(), sha.into());
+    fake.set("inbox.json", &v.to_string());
+    look(fake, s);
+}
+
+const SHA: &str = "8abb6d5e8866b2bf7c26886b873765e17d4b16c0";
+
+/// Asks for a fix of #4 in the window, with the words it offers and `more`. Returns its row.
+fn ask_fix(s: &mut App, more: &str) -> usize {
+    let at = numbered(s, 4);
+    s.open(at);
+    s.start_request();
+    let said = format!("{}{more}", s.note.text);
+    s.note = rune::TextEdit::new(said);
+    s.send();
+    assert_eq!((s.status[at], s.group(at)), (Status::Agent, Some(Group::Waiting)));
+    at
+}
+
+fn reply_4(fake: &Fake) -> (i32, String) {
+    crate::cli::reply(&["--repo", "SebastianV75/twoup", "--pr", "4"].map(String::from), &fake.0).unwrap()
+}
+
+/// Evidence for #4 from an agent.
+fn evidence_4(fake: &Fake) {
+    let args = ["--repo", "SebastianV75/twoup", "--pr", "4", "--title", "Zoom", "--metric", "Load,8,3,ms"];
+    crate::cli::add(&args.map(String::from), &fake.0).unwrap();
+}
+
+#[test]
+fn a_request_solved_without_a_push_comes_back_and_says_so() {
+    let cases = [("checks", "FAILURE", "MERGEABLE", "Fix the failing checks.", "Checks pass now"), ("conflicts", "SUCCESS", "CONFLICTING", "Resolve the conflicts with the base branch.", "Conflicts solved")];
+    for (name, ci, fits, asked, changed) in cases {
+        for evidence in [false, true] {
+            let fake = Fake::new(&format!("solved-{name}-{evidence}"));
+            if evidence {
+                evidence_4(&fake);
+            }
+            let mut s = opened(&fake);
+            reads(&fake, &mut s, ci, fits, SHA);
+            let at = ask_fix(&mut s, "");
+            assert_eq!(reply_4(&fake), (0, format!("changes\n{asked}")));
+            // Nothing new: it still waits.
+            reads(&fake, &mut s, ci, fits, SHA);
+            assert_eq!(s.group(at), Some(Group::Waiting));
+
+            reads(&fake, &mut s, "SUCCESS", "MERGEABLE", SHA);
+            assert_eq!(s.group(at), Some(Group::Decide), "{name}, evidence {evidence}");
+            assert!(s.asked[at].is_empty() && s.undo.is_none());
+            assert_eq!(s.since(at), [changed]);
+            assert_eq!(reply_4(&fake), (2, "waiting".into()), "the agent isn't asked for what is done");
+            // Nothing was decided for the person.
+            assert!(!fake.0.join("sent").exists() && s.outbox.orders.is_empty());
+
+            // Closed and opened again it is the same.
+            let mut again = opened(&fake);
+            look(&fake, &mut again);
+            let row = numbered(&again, 4);
+            assert_eq!(again.group(row), Some(Group::Decide));
+            // It breaks again: that is news, and not the old request coming back.
+            reads(&fake, &mut again, ci, fits, SHA);
+            assert_eq!((again.group(row), again.steps().0, reply_4(&fake).0), (Some(Group::Decide), if again.sel == row { Step::Fix } else { again.steps().0 }, 2));
+            // Asking for the same again counts.
+            ask_fix(&mut again, "");
+            assert_eq!(reply_4(&fake).0, 0);
+            let mut rt = window(s, (1440.0, 900.0));
+            assert!(words(&mut rt).contains(changed));
+        }
+    }
+}
