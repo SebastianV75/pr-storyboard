@@ -182,7 +182,7 @@ export function Answer() {
               ref={terminal}
               role="group"
               aria-label={`What ${pr.agent} reads`}
-              className="flex-1 pt-14 pr-page pl-[calc(var(--rest-narrow)+--spacing(8))] type-code break-words wide:pl-[calc(var(--rest)+var(--spacing-half-gutter))]"
+              className="flex-1 pt-14 pr-page pl-[calc(var(--rest-narrow)+min(--spacing(8),10%))] type-code break-words wide:pl-[calc(var(--rest)+var(--spacing-half-gutter))]"
             >
               <p className="text-soft">
                 {/* With large text on a narrow screen it takes a second line instead of being cut. */}

@@ -20,6 +20,10 @@
   }
 }
 
+/* A phone whose person reads with large letters. It is measured in their letters, so at the usual
+   size only a window under 272 px gets here. What stands side by side takes more rows. */
+@custom-variant large-text (@media (width < 17rem));
+
 /* Room for the line to cross the whole page, and the page while it does: lib/line.ts. */
 @custom-variant wide (@media (width > 900px));
 @custom-variant shared {
@@ -59,7 +63,7 @@
 
 /* What changes with the size of the screen. */
 :root {
-  --page: 1rem;
+  --page: min(1rem, 5vw); /* large letters need the width more than the sides do */
   --header: 4rem;
   --section: 3.5rem;
   --band: 1rem;

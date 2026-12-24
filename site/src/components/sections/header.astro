@@ -12,12 +12,13 @@ const links = [
 ---
 
 <div class="mx-auto max-w-site px-page">
-  {/* Every target is 44 px tall. On the narrowest phones the menu takes a second row. */}
+  {/* Every target is 44 px tall. On the narrowest phones the menu takes a second row, and with
+      large text as many as it needs, with the theme switch at the end of the last one. */}
   <header class="flex min-h-header flex-wrap content-center items-center">
     <a href={base} class="mr-auto flex h-11 items-center gap-2 type-brand"><Logo />Twoup</a>
-    <div class="ml-auto flex items-center">
-      <nav aria-label="Main" class="flex items-center type-note">
-        {links.map(({ name, href }) => <a href={href} class="link-line flex h-11 items-center px-2 whitespace-nowrap text-soft after:inset-x-2 after:bottom-2.5 hover:text-foreground active:text-foreground sm:px-3 sm:after:inset-x-3">{name}</a>)}
+    <div class="ml-auto flex flex-wrap items-center large-text:-ml-2 large-text:w-full large-text:justify-between">
+      <nav aria-label="Main" class="flex items-center type-note large-text:contents">
+        {links.map(({ name, href }) => <a href={href} class="link-line flex h-11 items-center px-2 type-note whitespace-nowrap text-soft after:inset-x-2 after:bottom-2.5 hover:text-foreground active:text-foreground sm:px-3 sm:after:inset-x-3">{name}</a>)}
       </nav>
       {/* Its icon lines up with the edge of the page. */}
       <ThemeToggle class="-mr-3.5" />

@@ -251,8 +251,9 @@ function Exported({ after = 1, rows, kb, className }: Pick<Props, "after" | "row
       >
         <span className="font-medium">invoices.csv</span>
         {/* At the right at any width, where the line shows the file of the pull request. */}
-        <span className="font-normal whitespace-nowrap @max-wide-capture:text-right">
-          {rows ?? (after === 1 ? "1,284" : "4")} rows, {kb ?? (after === 1 ? "212" : "1")} kB
+        <span className="font-normal @max-wide-capture:text-right">
+          <span className="whitespace-nowrap">{rows ?? (after === 1 ? "1,284" : "4")} rows,</span>{" "}
+          <span className="whitespace-nowrap">{kb ?? (after === 1 ? "212" : "1")} kB</span>
         </span>
       </div>
     </div>
