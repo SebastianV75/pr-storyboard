@@ -713,6 +713,9 @@ fn refusal(job: &Job, now: &Now) -> Option<String> {
     if !was.base.is_empty() && is.base != was.base {
         return Some(format!("It goes into {} now, not into {}.", is.base, was.base));
     }
+    if job.answer.solved(is) {
+        return Some("GitHub says that is solved already.".into());
+    }
     if job.act != Act::Merge {
         return None;
     }
