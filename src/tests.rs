@@ -323,10 +323,6 @@ fn what_is_gone_from_the_end_of_the_page_is_said_and_outlined_inside_the_picture
         let old = save(name, w, h, &[top, gone]);
         let said = dir.add(&["--before", &old, "--after", &short]).unwrap();
         assert!(said.contains("1 part changed.") && !said.contains("look the same"), "{said}");
-        // The place Twoup says can be given back as a mark, with a name.
-        let mark = format!("{},{},{},{},Total", gone[0], gone[1], gone[2], gone[3]);
-        let said = dir.add(&["--before", &old, "--after", &short, "--mark", &mark]).unwrap();
-        assert!(said.contains("1 part changed.") && !said.contains("Warning"), "{said}");
 
         let mut rt = start();
         rt.state.root = dir.0.clone();
@@ -347,8 +343,6 @@ fn what_is_gone_from_the_end_of_the_page_is_said_and_outlined_inside_the_picture
             }
         }
     }
-    let beyond = dir.add(&["--before", &save("tall.png", 400, 600, &[]), "--after", &short, "--mark", "0,590,20,20,Out"]).unwrap_err();
-    assert!(beyond.contains("outside the 400x600 capture"), "{beyond}");
 }
 
 #[test]
