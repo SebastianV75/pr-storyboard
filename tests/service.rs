@@ -170,3 +170,4 @@ fn agents_need_no_service() {
     assert_eq!(h.twoup(&["reply", "--repo", "shop", "--pr", "7"]).output().unwrap().status.code(), Some(2));
     assert!(!h.0.join("service").exists());
 }
+// Temporary.
