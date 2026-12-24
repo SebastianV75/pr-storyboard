@@ -1150,6 +1150,10 @@ fn what_was_being_written_is_there_after_closing() {
         let mut rt = reopen(&f, rt, number);
         assert_eq!(offered(&mut rt), "Half a thought", "#{number}, Escape: {escape}");
         assert!(sent(&f).is_empty());
+        // Erased, there is nothing to keep.
+        write(&mut rt, "");
+        rt.update(|s, _| s.closing());
+        assert!(!f.0.join("drafts.json").exists());
     }
 }
 
@@ -1257,7 +1261,7 @@ fn a_draft_waits_for_its_pr_through_pushes_and_absences() {
     let mut i = f.inbox();
     i.pulls.retain(|p| p.number != 7);
     let gone = i.clone();
-    rt.update(move |s, _| s.hear(News::Inbox(i.clone())));
+    rt.update(move |s, _| _ = s.hear(News::Inbox(i.clone())));
     rt.update(|s, _| s.closing());
     // A window without it neither shows the words on another PR nor drops them.
     let mut s = f.app();
@@ -1266,13 +1270,4 @@ fn a_draft_waits_for_its_pr_through_pushes_and_absences() {
     assert_ne!(offered(&mut rt), "Say why");
     rt.update(|s, _| s.closing());
     assert_eq!(offered(&mut open(&f, 7)), "Say why");
-}
-
-#[test]
-fn opening_the_composer_and_closing_leaves_nothing() {
-    let f = Fake::new("o-keep-nothing");
-    let mut rt = open(&f, 7);
-    press(&mut rt, "r");
-    rt.update(|s, _| s.closing());
-    assert!(!f.0.join("drafts.json").exists());
 }
