@@ -61,7 +61,7 @@ cargo run -- --list-scenes
 | `src/wake.rs` | Telling the agent's T3 Code thread what was asked, once |
 | `src/cli.rs` | The `add`, `reply` and `guide` commands, and the way into `setup` |
 | `src/here.rs` | What the folder an agent works in says: its repository, the PR of its branch and which agent it is |
-| `src/setup.rs` | The `setup` command: the instructions for agents in the files of a project |
+| `src/setup.rs` | The `setup` command: the instructions for agents in the files of a project. `src/guides/` has the texts of older versions, so a pasted copy is still recognized |
 | `src/shoot.rs` | Taking screenshots and finding what changed |
 | `src/theme.rs`, `src/ui.rs` | Colors, type and shared controls |
 
