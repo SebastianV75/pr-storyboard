@@ -171,7 +171,7 @@ impl Job {
     pub fn new(pull: &Pull, login: &str, act: Act) -> Job {
         let requests = if let Act::Request(r) = &act { r.clone() } else { Vec::new() };
         let verdict = if requests.is_empty() { Verdict::Approved } else { Verdict::Changes };
-        let answer = Decision { revision: 0, verdict, requests, head: Some(pull.head_sha.clone()), repo: Some(pull.repo.clone()), merged: act == Act::Merge };
+        let answer = Decision { revision: 0, verdict, requests, head: Some(pull.head_sha.clone()), repo: Some(pull.repo.clone()), merged: act == Act::Merge, only: Vec::new() };
         Job { id: 1, pull: pull.clone(), login: login.into(), act, accepted: Vec::new(), warned: Vec::new(), before: None, to: (pull.repo.clone(), pull.number), answer }
     }
 }
@@ -409,7 +409,9 @@ impl App {
         let Some(login) = self.github.inbox.as_ref().map(|i| i.login.clone()) else { return };
         let story = self.story(at);
         let requests = if let Act::Request(r) = &act { r.clone() } else { Vec::new() };
+        let only = crate::flow::only(g, &self.failed(at), &requests);
         let answer = Decision {
+            only,
             revision: story.map_or(0, |s| s.revision),
             verdict: if requests.is_empty() { Verdict::Approved } else { Verdict::Changes },
             requests,
@@ -710,6 +712,9 @@ fn refusal(job: &Job, now: &Now) -> Option<String> {
     // The same commits are other changes there.
     if !was.base.is_empty() && is.base != was.base {
         return Some(format!("It goes into {} now, not into {}.", is.base, was.base));
+    }
+    if job.answer.solved(is) {
+        return Some("GitHub says that is solved already.".into());
     }
     if job.act != Act::Merge {
         return None;

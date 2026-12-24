@@ -1571,3 +1571,247 @@ fn a_request_nobody_can_answer_anymore_says_the_pr_ended() {
     gone(&fake, &mut s, "CLOSED");
     assert_eq!((s.group(at), reply()), (None, (0, "closed".into())));
 }
+
+/// Reads the list again as GitHub gives it now: #4 with these checks, this fit, and this commit.
+fn reads(fake: &Fake, s: &mut App, ci: &str, fits: &str, sha: &str) {
+    let mut v: Value = serde_json::from_str(include_str!("fixtures/github/inbox.json")).unwrap();
+    let p = &mut v["data"]["mine"]["nodes"][0];
+    p["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"] = ci.into();
+    (p["mergeable"], p["headRefOid"]) = (fits.into(), sha.into());
+    fake.set("inbox.json", &v.to_string());
+    look(fake, s);
+}
+
+const SHA: &str = "8abb6d5e8866b2bf7c26886b873765e17d4b16c0";
+
+/// Asks for a fix of #4 in the window, with the words it offers and `more`. Returns its row.
+fn ask_fix(s: &mut App, more: &str) -> usize {
+    let at = numbered(s, 4);
+    s.open(at);
+    s.start_request();
+    let said = format!("{}{more}", s.note.text);
+    s.note = rune::TextEdit::new(said);
+    s.send();
+    assert_eq!((s.status[at], s.group(at)), (Status::Agent, Some(Group::Waiting)));
+    at
+}
+
+fn reply_4(fake: &Fake) -> (i32, String) {
+    crate::cli::reply(&["--repo", "SebastianV75/twoup", "--pr", "4"].map(String::from), &fake.0).unwrap()
+}
+
+/// Evidence for #4 from an agent.
+fn evidence_4(fake: &Fake) {
+    let args = ["--repo", "SebastianV75/twoup", "--pr", "4", "--title", "Zoom", "--metric", "Load,8,3,ms"];
+    crate::cli::add(&args.map(String::from), &fake.0).unwrap();
+}
+
+#[test]
+fn a_request_solved_without_a_push_comes_back_and_says_so() {
+    let cases = [("checks", "FAILURE", "MERGEABLE", "Fix the failing checks.", "Checks pass now"), ("conflicts", "SUCCESS", "CONFLICTING", "Resolve the conflicts with the base branch.", "Conflicts solved")];
+    for (name, ci, fits, asked, changed) in cases {
+        for evidence in [false, true] {
+            let fake = Fake::new(&format!("solved-{name}-{evidence}"));
+            if evidence {
+                evidence_4(&fake);
+            }
+            let mut s = opened(&fake);
+            reads(&fake, &mut s, ci, fits, SHA);
+            let at = ask_fix(&mut s, "");
+            assert_eq!(reply_4(&fake), (0, format!("changes\n{asked}")));
+            // Nothing new: it still waits.
+            reads(&fake, &mut s, ci, fits, SHA);
+            assert_eq!(s.group(at), Some(Group::Waiting));
+
+            reads(&fake, &mut s, "SUCCESS", "MERGEABLE", SHA);
+            assert_eq!(s.group(at), Some(Group::Decide), "{name}, evidence {evidence}");
+            assert!(s.asked[at].is_empty() && s.undo.is_none());
+            assert_eq!(s.since(at), [changed]);
+            assert_eq!(reply_4(&fake), (2, "waiting".into()), "the agent isn't asked for what is done");
+            // Nothing was decided for the person.
+            assert!(!fake.0.join("sent").exists() && s.outbox.orders.is_empty());
+
+            // Closed and opened again it is the same.
+            let mut again = opened(&fake);
+            look(&fake, &mut again);
+            let row = numbered(&again, 4);
+            assert_eq!(again.group(row), Some(Group::Decide));
+            // It breaks again: that is news, and not the old request coming back.
+            reads(&fake, &mut again, ci, fits, SHA);
+            assert_eq!((again.group(row), reply_4(&fake).0), (Some(Group::Decide), 2));
+            // Asking for the same again counts.
+            ask_fix(&mut again, "");
+            assert_eq!(reply_4(&fake).0, 0);
+            let mut rt = window(s, (1440.0, 900.0));
+            assert!(words(&mut rt).contains(changed));
+        }
+    }
+}
+
+#[test]
+fn a_request_waits_until_github_says_it_is_solved() {
+    let fake = Fake::new("unsolved");
+    let mut s = opened(&fake);
+    reads(&fake, &mut s, "FAILURE", "CONFLICTING", SHA);
+    let at = ask_fix(&mut s, "");
+    // Half of it, still running, or not known yet.
+    for (ci, fits) in [("SUCCESS", "CONFLICTING"), ("FAILURE", "MERGEABLE"), ("PENDING", "MERGEABLE"), ("EXPECTED", "MERGEABLE"), ("SUCCESS", "UNKNOWN")] {
+        reads(&fake, &mut s, ci, fits, SHA);
+        assert_eq!((s.group(at), reply_4(&fake).0), (Some(Group::Waiting), 0), "{ci} {fits}");
+    }
+    // No checks at all is not that they pass, and GitHub out of reach says nothing.
+    let mut g = s.on_github(at).unwrap().clone();
+    (g.ci, g.fits) = (Ci::None, Fits::Yes);
+    s.place(at, Some(&g));
+    assert_eq!(s.group(at), Some(Group::Waiting));
+    fake.set("mode", "offline");
+    look(&fake, &mut s);
+    assert!(s.github.trouble.is_some());
+    assert_eq!((s.group(at), reply_4(&fake).0), (Some(Group::Waiting), 0));
+    fake.set("mode", "");
+    reads(&fake, &mut s, "SUCCESS", "MERGEABLE", SHA);
+    assert_eq!((s.group(at), reply_4(&fake).0), (Some(Group::Decide), 2));
+}
+
+#[test]
+fn a_request_for_anything_else_waits_for_a_push() {
+    for evidence in [false, true] {
+        let fake = Fake::new(&format!("words-{evidence}"));
+        if evidence {
+            evidence_4(&fake);
+        }
+        let mut s = opened(&fake);
+        reads(&fake, &mut s, "FAILURE", "MERGEABLE", SHA);
+        let at = ask_fix(&mut s, " Rename the button.");
+        reads(&fake, &mut s, "SUCCESS", "MERGEABLE", SHA);
+        assert_eq!((s.group(at), s.asked[at].len(), reply_4(&fake).0), (Some(Group::Waiting), 1, 0));
+        let mut again = opened(&fake);
+        look(&fake, &mut again);
+        assert_eq!(again.group(numbered(&again, 4)), Some(Group::Waiting));
+        // New commits bring it back, as always.
+        reads(&fake, &mut s, "SUCCESS", "MERGEABLE", "abc1");
+        assert_eq!((s.group(at), s.since(at)), (Some(Group::Decide), vec!["New commits".to_owned(), "Checks pass now".into()]));
+    }
+}
+
+#[test]
+fn an_answer_from_an_older_twoup_waits_for_a_push() {
+    let fake = Fake::new("older");
+    let dir = inbox::folder(&fake.0, "SebastianV75/twoup", 4);
+    std::fs::create_dir_all(&dir).unwrap();
+    // As 0.1.0 wrote it.
+    let old = format!(r#"{{"revision":0,"verdict":"changes","requests":["Fix the failing checks."],"head":"{SHA}","repo":"SebastianV75/twoup"}}"#);
+    std::fs::write(dir.join("decision.json"), old).unwrap();
+    let mut s = opened(&fake);
+    reads(&fake, &mut s, "SUCCESS", "MERGEABLE", SHA);
+    let at = numbered(&s, 4);
+    assert_eq!((s.group(at), reply_4(&fake).1.as_str()), (Some(Group::Waiting), "changes\nFix the failing checks."));
+    reads(&fake, &mut s, "SUCCESS", "MERGEABLE", "abc1");
+    assert_eq!(s.group(at), Some(Group::Decide));
+}
+
+#[test]
+fn only_the_words_twoup_offers_can_be_solved_by_github() {
+    use flow::Fault::{Checks, Conflicts};
+    let fake = Fake::new("only");
+    let g = Pull { ci: Ci::Fail, fits: Fits::Conflicts, ..fake.inbox().pulls[0].clone() };
+    let only = |g: &Pull, said: &[&str]| flow::only(g, &["lint", "test"], &said.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+    let (fits, checks) = ("Resolve the conflicts with the base branch.", "Fix the failing checks: lint, test.");
+    assert_eq!(only(&g, &[&format!("{fits} {checks}")]), [Conflicts, Checks]);
+    // One of the two was erased, or the names came later than the words.
+    assert_eq!((only(&g, &[fits]), only(&g, &[checks]), only(&g, &["Fix the failing checks."])), (vec![Conflicts], vec![Checks], vec![Checks]));
+    // Anything else is for a person to judge.
+    for said in ["Fix the failing checks: lint.", "Fix the failing checks: lint, test. Rename the button.", "Fix the failing checks, and rename the button.", "Rename the button."] {
+        assert_eq!(only(&g, &[said]), [], "{said}");
+    }
+    assert_eq!(only(&g, &["The label is cut.", checks]), []);
+    let g = Pull { review: Review::Changes, ..g };
+    assert_eq!(only(&g, &[&flow::fix(&g, &["lint", "test"])]), [], "GitHub can't tell that a review was attended");
+    assert_eq!(only(&Pull { ci: Ci::Running, ..g }, &[checks]), []);
+}
+
+#[test]
+fn a_request_solved_while_it_is_still_open_says_what_changed() {
+    for (ci, fits, changed) in [(Ci::Fail, Fits::Yes, "Checks pass now"), (Ci::Pass, Fits::Conflicts, "Conflicts solved")] {
+        let fake = Fake::new(&format!("still-open-{changed}"));
+        let mut i = fake.inbox();
+        // Nothing else to decide, so it stays open after asking.
+        i.pulls.retain(|p| p.number == 4);
+        let mut s = fake.app();
+        let mut now = |s: &mut App, ci, fits| {
+            (i.pulls[0].ci, i.pulls[0].fits) = (ci, fits);
+            s.hear(News::Inbox(i.clone()));
+        };
+        now(&mut s, Ci::Pass, Fits::Yes);
+        let at = numbered(&s, 4);
+        s.open(at);
+        s.mark(at).unwrap();
+        now(&mut s, ci, fits);
+        s.start_request();
+        s.send();
+        assert_eq!((s.sel, s.group(at)), (at, Some(Group::Waiting)));
+        now(&mut s, Ci::Pass, Fits::Yes);
+        assert_eq!(s.since(at), [changed]);
+    }
+}
+
+#[test]
+fn a_list_asked_for_before_the_request_does_not_solve_it() {
+    let fake = Fake::new("in-flight");
+    let mut s = opened(&fake);
+    reads(&fake, &mut s, "FAILURE", "MERGEABLE", SHA);
+    // This one is on its way, with passing checks, when the person asks.
+    let (before, passing) = (asked(&fake.0), fake.inbox());
+    let at = ask_fix(&mut s, "");
+    let passing = Inbox { pulls: passing.pulls.into_iter().map(|p| Pull { ci: Ci::Pass, ..p }).collect(), ..passing };
+    take_solved(&fake.0, &before, &passing);
+    s.hear(News::Inbox(passing.clone()));
+    assert_eq!((s.group(at), reply_4(&fake).0), (Some(Group::Waiting), 0));
+    // The next one says the same, and now it counts.
+    take_solved(&fake.0, &asked(&fake.0), &passing);
+    s.hear(News::Inbox(passing));
+    assert_eq!((s.group(at), s.since(at), reply_4(&fake).0), (Some(Group::Decide), vec!["Checks pass now".to_owned()], 2));
+}
+
+#[test]
+fn a_newer_answer_from_another_window_is_never_taken_back() {
+    let fake = Fake::new("another-window");
+    let mut s = opened(&fake);
+    reads(&fake, &mut s, "FAILURE", "MERGEABLE", SHA);
+    ask_fix(&mut s, "");
+    let dir = inbox::folder(&fake.0, "SebastianV75/twoup", 4);
+    let old: Decision = read(&dir.join("decision.json")).unwrap();
+    let newer = Decision { requests: vec!["Rename the button.".into()], only: Vec::new(), ..old.clone() };
+    // The other window is in the middle of writing it.
+    let turn = inbox::lock(&fake.0, "answers.lock").unwrap();
+    thread::scope(|t| {
+        let taken = t.spawn(|| inbox::retire(&dir, &old));
+        thread::sleep(Duration::from_millis(100));
+        assert!(!taken.is_finished() && dir.join("decision.json").exists());
+        keep(&dir, "decision.json", &newer).unwrap();
+        drop(turn);
+        taken.join().unwrap().unwrap();
+    });
+    assert_eq!(reply_4(&fake), (0, "changes\nRename the button.".into()));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_solved_request_that_cannot_be_taken_back_waits_until_it_can() {
+    use std::os::unix::fs::PermissionsExt;
+    let fake = Fake::new("kept-back");
+    let mut s = opened(&fake);
+    reads(&fake, &mut s, "FAILURE", "MERGEABLE", SHA);
+    let at = ask_fix(&mut s, "");
+    let dir = inbox::folder(&fake.0, "SebastianV75/twoup", 4);
+    let lock = |mode| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+    lock(0o500);
+    // The window and the agent say the same all along, also when the checks fail again.
+    for ci in ["SUCCESS", "FAILURE"] {
+        reads(&fake, &mut s, ci, "MERGEABLE", SHA);
+        assert_eq!((s.group(at), reply_4(&fake).0), (Some(Group::Waiting), 0), "{ci}");
+    }
+    lock(0o700);
+    reads(&fake, &mut s, "SUCCESS", "MERGEABLE", SHA);
+    assert_eq!((s.group(at), reply_4(&fake).0), (Some(Group::Decide), 2));
+}

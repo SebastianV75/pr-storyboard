@@ -104,7 +104,7 @@ fn story(root: &Path, repo: &str, pr: u32, revision: u32) -> Story {
 }
 
 fn answer(repo: &str, pr: u32, revision: u32) -> Order {
-    let decision = Decision { revision, verdict: Verdict::Changes, requests: vec!["Make it blue".into()], head: None, repo: None, merged: false };
+    let decision = Decision { revision, verdict: Verdict::Changes, requests: vec!["Make it blue".into()], head: None, repo: None, merged: false, only: Vec::new() };
     Order::Answer { repo: repo.into(), pr, revision, decision: Some(decision) }
 }
 

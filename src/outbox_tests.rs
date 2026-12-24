@@ -638,7 +638,7 @@ fn an_answer_that_comes_late_decides_nothing_newer() {
     // New evidence, answered in another window, while the first review is on its way.
     add("B");
     let story = inbox::load_all(&f.0).remove(0);
-    let newer = Decision { revision: story.revision, verdict: Verdict::Changes, requests: vec!["No".into()], head: None, repo: None, merged: false };
+    let newer = Decision { revision: story.revision, verdict: Verdict::Changes, requests: vec!["No".into()], head: None, repo: None, merged: false, only: Vec::new() };
     let dir = inbox::folder(&f.0, "shop", 7);
     let all = inbox::load_all(&f.0);
     rt.update(move |s, _| {
@@ -818,7 +818,7 @@ fn one_that_was_merged_does_not_hide_another_with_its_number() {
     let f = Fake::new("o-same");
     crate::cli::add(&["--repo", "twoup", "--pr", "4", "--title", "T", "--ask", "A", "--agent", "G", "--metric", "Load,2,1,ms"].map(String::from), &f.0).unwrap();
     let story = inbox::load_all(&f.0).remove(0);
-    let d = Decision { revision: story.revision, verdict: Verdict::Approved, requests: Vec::new(), head: Some("abc123".into()), repo: None, merged: true };
+    let d = Decision { revision: story.revision, verdict: Verdict::Approved, requests: Vec::new(), head: Some("abc123".into()), repo: None, merged: true, only: Vec::new() };
     inbox::answer(&inbox::folder(&f.0, "twoup", 4), Some(&d)).unwrap();
     let mut s = f.app();
     s.receive(inbox::load_all(&f.0));
@@ -1005,4 +1005,68 @@ fn the_countdown_waits_while_the_shortcuts_cover_it() {
     press(&mut rt, "?");
     send_all(&mut rt);
     assert_eq!(sent(&f).len(), 1);
+}
+
+#[test]
+fn a_request_sent_to_github_also_knows_what_solves_it() {
+    use crate::flow::Fault;
+    let fake = Fake::new("faults");
+    for (more, only) in [("", vec![Fault::Checks]), (" Rename the button.", vec![])] {
+        let mut s = fake.app();
+        s.hear(News::Inbox(fake.inbox()));
+        let at = row(&s, 7);
+        s.open(at);
+        s.start_request();
+        let said = format!("{}{more}", s.note.text);
+        s.note = rune::TextEdit::new(said);
+        s.send();
+        assert_eq!(s.outbox.orders[0].job.answer.only, only);
+    }
+}
+
+#[test]
+fn a_request_for_what_a_refused_merge_found_reaches_the_agent() {
+    let f = Fake::new("o-older-list");
+    // The list kept on disk says that the checks pass.
+    let kept = f.0.join("github");
+    crate::github::private(&kept).unwrap();
+    inbox::keep(&kept, "inbox.json", &f.inbox()).unwrap();
+    let mut rt = open(&f, 4);
+    let at = rt.state.sel;
+    press(&mut rt, "m");
+    there(&f, 4, "\"SUCCESS\"", "\"FAILURE\"");
+    send_all(&mut rt);
+    assert!(why(&rt, at).contains("Checks fail now"));
+    rt.update(move |s, _| {
+        s.open(at);
+        s.start_request();
+        s.send();
+    });
+    assert_eq!(rt.state.group(at), Some(Group::Waiting));
+    let send = || crate::cli::add(&["--repo", "SebastianV75/twoup", "--pr", "4", "--title", "T", "--metric", "Load,2,1,ms"].map(String::from), &f.0);
+    assert!(send().is_err(), "new evidence would drop a request the agent has not read");
+    assert_eq!(reply(&f, "SebastianV75/twoup", "4"), "changes\nFix the failing checks.");
+}
+
+#[test]
+fn a_request_solved_during_the_countdown_is_not_sent() {
+    for more in ["", " Rename the button."] {
+        let f = Fake::new(&format!("o-solved-{}", more.len()));
+        let mut rt = open(&f, 7);
+        let at = rt.state.sel;
+        rt.update(move |s, _| {
+            s.start_request();
+            let said = format!("{}{more}", s.note.text);
+            s.note = rune::TextEdit::new(said);
+            s.send();
+        });
+        assert_eq!(rt.state.outbox.orders.len(), 1);
+        there(&f, 7, "\"FAILURE\"", "\"SUCCESS\"");
+        send_all(&mut rt);
+        assert_eq!(sent(&f).len(), usize::from(!more.is_empty()), "{more}");
+        if more.is_empty() {
+            assert!(why(&rt, at).contains("Request not sent. GitHub says that is solved already"), "{}", why(&rt, at));
+            assert_eq!((rt.state.group(at), rt.state.since(at)), (Some(Group::Decide), vec!["Checks pass now".to_owned()]));
+        }
+    }
 }

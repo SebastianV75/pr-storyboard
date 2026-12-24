@@ -53,7 +53,7 @@ impl Box5 {
 
     fn ask(&self, words: &str) -> Decision {
         let revision = Story::load(self.root(), "Ana/shop", 5).unwrap().revision;
-        let d = Decision { revision, verdict: Verdict::Changes, requests: vec![words.into()], head: None, repo: None, merged: false };
+        let d = Decision { revision, verdict: Verdict::Changes, requests: vec![words.into()], head: None, repo: None, merged: false, only: Vec::new() };
         inbox::answer(&self.dir(), Some(&d)).unwrap();
         d
     }
@@ -456,7 +456,7 @@ fn a_name_without_its_owner_reaches_nobody_elses_thread() {
     let ask = || {
         cli::add(&["--repo", "shop", "--pr", "5", "--title", "Pay", "--metric", "Load,8,3,ms"].map(String::from), b.root()).unwrap();
         let revision = Story::load(b.root(), "shop", 5).unwrap().revision;
-        let d = Decision { revision, verdict: Verdict::Changes, requests: vec!["Bigger".into()], head: None, repo: None, merged: false };
+        let d = Decision { revision, verdict: Verdict::Changes, requests: vec!["Bigger".into()], head: None, repo: None, merged: false, only: Vec::new() };
         let dir = inbox::folder(b.root(), "shop", 5);
         inbox::answer(&dir, Some(&d)).unwrap();
         later(WAIT);
@@ -474,7 +474,7 @@ fn a_name_without_its_owner_reaches_nobody_elses_thread() {
     git(&there, &["init"]);
     git(&there, &["remote", "add", "origin", "git@github.com:Ana/shop.git"]);
     learn(b.root(), "shop", &there).unwrap();
-    let d = Decision { revision: 1, verdict: Verdict::Changes, requests: Vec::new(), head: None, repo: None, merged: false };
+    let d = Decision { revision: 1, verdict: Verdict::Changes, requests: Vec::new(), head: None, repo: None, merged: false, only: Vec::new() };
     let known = |head: Option<&str>| whole(b.root(), "shop", 5, &Decision { head: head.map(String::from), ..d.clone() });
     assert_eq!(known(None).as_deref(), Some("ana/shop"));
     // Someone else's of the same name and number is the one in the list of GitHub.
@@ -622,4 +622,26 @@ fn undo_leaves_alone_what_another_window_answered() {
     press(&mut rt, "z");
     assert!(words(&mut rt).contains("answered again somewhere else"));
     assert_eq!((b.state(&d), b.reply().as_str()), (Some(State::Waiting), "changes\nSmaller"));
+}
+
+#[test]
+fn a_request_solved_before_it_was_told_wakes_nobody() {
+    for solved in [false, true] {
+        let b = Box5::new(&format!("solved-{solved}"));
+        let github = b.root().join("github");
+        fs::create_dir_all(&github).unwrap();
+        // The list there is from before the request, so it can't say that it is solved.
+        let pull = github::Pull { repo: "Ana/shop".into(), number: 5, head_sha: "abc".into(), ci: github::Ci::Pass, ..b.0.inbox().pulls[0].clone() };
+        keep(&github, "inbox.json", &github::Inbox { read: now(), pulls: vec![pull], ..Default::default() }).unwrap();
+        let d = Decision { revision: 1, verdict: Verdict::Changes, requests: vec!["Fix the failing checks.".into()], head: Some("abc".into()), repo: None, merged: false, only: vec![crate::flow::Fault::Checks] };
+        inbox::answer(&b.dir(), Some(&d)).unwrap();
+        if solved {
+            inbox::retire(&b.dir(), &d).unwrap();
+        }
+        later(WAIT);
+        b.round();
+        let (times, state) = if solved { (0, None) } else { (1, Some(State::Sent)) };
+        assert_eq!((b.times(), b.state(&d)), (times, state));
+        assert_eq!(b.reply(), if solved { "waiting" } else { "changes\nFix the failing checks." });
+    }
 }

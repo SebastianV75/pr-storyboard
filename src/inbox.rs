@@ -3,8 +3,8 @@
 //! written once GitHub has it.
 
 use crate::data::{Capture, Evidence, Mark, Metric, Perf, Pr, Shots, Spot};
-use crate::flow::Seen;
-use crate::github::State;
+use crate::flow::{Fault, Seen};
+use crate::github::{Pull, State};
 use crate::wake;
 use crate::wire::Inbox;
 use serde::{Deserialize, Serialize};
@@ -94,6 +94,17 @@ pub struct Decision {
     /// It was merged on GitHub from here. The list there may take a while to say so.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub merged: bool,
+    /// All that was asked for is that these are gone, so GitHub can tell when it is done. Empty when the
+    /// person asked for anything else, and for answers from before Twoup wrote this down.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub only: Vec<Fault>,
+}
+
+impl Decision {
+    /// GitHub says that all it asked for is done, on the same commit. A push is told apart elsewhere.
+    pub fn solved(&self, g: &Pull) -> bool {
+        self.verdict == Verdict::Changes && self.head.as_ref() == Some(&g.head_sha) && !self.only.is_empty() && self.only.iter().all(|f| f.gone(g))
+    }
 }
 
 /// What GitHub says about a pull request that isn't in the list there, kept in its folder.
@@ -123,7 +134,20 @@ pub fn ended(dir: &Path) -> Option<There> {
 
 /// Records an answer in a pull request's folder, or takes it back.
 pub fn answer(dir: &Path, d: Option<&Decision>) -> io::Result<()> {
+    // An answer is worth more than its turn: it is written also where the disk can't lock.
+    let _turn = answering(dir);
     write_answer(dir, d, wake::WAIT)
+}
+
+/// Takes back `d` because what it asked for is done, unless there is another answer by now.
+pub fn retire(dir: &Path, d: &Decision) -> io::Result<()> {
+    let _turn = answering(dir)?;
+    if read::<Decision>(&dir.join("decision.json")).as_ref() == Some(d) { write_answer(dir, None, wake::WAIT) } else { Ok(()) }
+}
+
+/// Waits until no other window is writing an answer.
+fn answering(dir: &Path) -> io::Result<fs::File> {
+    lock(dir.parent().unwrap_or(dir), "answers.lock")
 }
 
 fn write_answer(dir: &Path, d: Option<&Decision>, wait: u64) -> io::Result<()> {
@@ -162,6 +186,7 @@ fn put_answer(dir: &Path, d: Option<&Decision>) -> io::Result<()> {
 
 /// The same for one that comes back from GitHub: it may be late, and then a newer answer stays.
 pub fn answer_late(dir: &Path, d: &Decision) -> io::Result<()> {
+    let _turn = answering(dir);
     if read::<Decision>(&dir.join("decision.json")).is_some_and(|now| now.revision > d.revision) { Ok(()) } else { write_answer(dir, Some(d), 2) }
 }
 

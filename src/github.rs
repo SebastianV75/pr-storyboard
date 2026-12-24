@@ -5,7 +5,7 @@
 //! What was read is kept next to the inbox, so the window opens with it and works without network.
 
 use crate::data::{Evidence, Pr};
-use crate::inbox::{self, There, Verdict, keep, now, read};
+use crate::inbox::{self, Decision, There, Verdict, keep, now, read};
 use rune::Waker;
 use rune_kit::diff::{FileDiff, FileStatus, parse};
 use serde::de::DeserializeOwned;
@@ -1128,6 +1128,30 @@ pub fn head(root: &Path, repo: &str, number: u32) -> Result<Option<String>, ()> 
     }
 }
 
+/// A request that GitHub can tell is done, and whose it is.
+type Asked = (String, u32, Decision);
+
+/// The requests there are now that GitHub can tell are done.
+fn asked(root: &Path) -> Vec<Asked> {
+    let all = inbox::everything(root);
+    let stories = all.stories.into_iter().filter_map(|(s, d)| Some((s.repo, s.pr, d?)));
+    let bare = all.asked.into_iter().filter_map(|(pr, d)| Some((d.repo.clone()?, pr, d)));
+    stories.chain(bare).filter(|(.., d)| !d.only.is_empty()).collect()
+}
+
+/// Takes back the ones among `before` that are done by this list. They are from before it was read: a
+/// list can't say that something asked later is done. One that can't be taken back still counts, for
+/// the window and for the agent, until the next list.
+fn take_solved(root: &Path, before: &[Asked], i: &Inbox) {
+    for (repo, pr, d) in before {
+        let mut found = i.pulls.iter().filter(|p| p.named(repo, *pr));
+        // Two could be meant when the owner was left out.
+        if found.next().is_some_and(|g| d.solved(g)) && found.next().is_none() {
+            let _ = inbox::retire(&inbox::folder(root, repo, *pr), d);
+        }
+    }
+}
+
 const NEVER: Duration = Duration::from_secs(86_400);
 
 /// When to read the list next.
@@ -1208,10 +1232,15 @@ pub fn watch_list(dir: &Path, gh: impl Fn() -> Option<Gh>, looks: &Receiver<Look
         if pace.look == Look::Away {
             continue;
         }
+        let before = dir.parent().map(asked).unwrap_or_default();
         let got = gh().ok_or(Trouble::Missing).and_then(|gh| gh.inbox());
         (pace.tried, pace.failed) = (now(), got.is_err());
         let news = match got {
             Ok((mut i, until)) => {
+                if let Some(root) = dir.parent() {
+                    // By what GitHub says now, without what it said before.
+                    take_solved(root, &before, &i);
+                }
                 settle(&mut i, last.as_ref());
                 let same = last.as_ref().is_some_and(|l| (&l.pulls, &l.login) == (&i.pulls, &i.login));
                 pace.quiet = if same { pace.quiet + 1 } else { 0 };
