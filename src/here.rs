@@ -40,20 +40,29 @@ fn path_of(url: &str) -> Option<&str> {
     }
 }
 
+/// Whether an owner or a repository can be called that.
+fn part(s: &str) -> bool {
+    !matches!(s, "" | "." | "..") && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+}
+
+/// Whether a repository can be called that: `owner/name`, or only its name.
+pub fn possible(repo: &str) -> bool {
+    let (owner, name) = repo.split_once('/').map_or((None, repo), |(o, n)| (Some(o), n));
+    owner.is_none_or(part) && part(name)
+}
+
+/// Whether it is the address of a repository instead of its name.
+pub fn address(repo: &str) -> bool {
+    repo.contains("://") || repo.starts_with("git@")
+}
+
 /// `owner/name` out of the address of a repository, or of anything in it.
 pub fn name(url: &str) -> Option<String> {
     let path = path_of(url)?;
     let mut parts = path.split(['/', '?', '#']).filter(|p| !p.is_empty());
     let (owner, name) = (parts.next()?, parts.next()?);
     let name = name.strip_suffix(".git").unwrap_or(name);
-    let fine = |s: &str| {
-        !s.is_empty()
-            && s != "."
-            && s != ".."
-            && !s.starts_with('-')
-            && s.chars()
-                .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
-    };
+    let fine = |s: &str| part(s) && !s.starts_with('-');
     (fine(owner) && fine(name)).then(|| format!("{owner}/{name}"))
 }
 
