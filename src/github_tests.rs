@@ -1614,18 +1614,20 @@ fn a_script_just_written_starts_while_other_tests_start_programs() {
     let f = Fake::new("starts");
     let over = std::sync::atomic::AtomicBool::new(false);
     thread::scope(|t| {
-        for _ in 0..4 {
+        for _ in 0..8 {
             t.spawn(|| {
                 while !over.load(std::sync::atomic::Ordering::Relaxed) {
                     Command::new("true").status().unwrap();
                 }
             });
         }
+        // A long one takes longer to write, so more programs start meanwhile.
+        let script = format!("#!/bin/sh\nexit\n#{}\n", "x".repeat(100_000));
         // Every one is tried before saying which failed, or the others would never end.
         let started: Vec<_> = (0..200)
             .map(|i| {
                 let bin = f.0.join(format!("script-{i}"));
-                write_program(&bin, "#!/bin/sh\n");
+                write_program(&bin, &script);
                 Command::new(&bin).status().map(|s| s.success()).map_err(|e| e.to_string())
             })
             .collect();
