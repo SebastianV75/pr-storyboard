@@ -422,6 +422,9 @@ impl App {
         let to = story.map_or_else(|| (g.repo.clone(), g.number), |s| (s.repo.clone(), s.pr));
         self.outbox.next += 1;
         let job = Job { id: self.outbox.next, pull: g.clone(), login, act, warned, accepted, before: self.outbox.returned.get(&at).cloned(), to, answer };
+        if matches!(job.act, Act::Request(_)) {
+            self.compare_from_now();
+        }
         self.resume(at);
         self.leave(|s| {
             // `z` is for this one now, not for something decided before it.

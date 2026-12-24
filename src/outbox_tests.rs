@@ -1070,3 +1070,45 @@ fn a_request_solved_during_the_countdown_is_not_sent() {
         }
     }
 }
+
+#[test]
+fn a_request_that_is_not_accepted_keeps_what_changed() {
+    let f = Fake::new("o-still-changed");
+    let mut i = f.inbox();
+    let mine = i.pulls.iter().position(|p| p.number == 4).unwrap();
+    // Four more, for as many decisions as can be on their way.
+    let more: Vec<_> = (0..4).map(|n| crate::github::Pull { number: 100 + n, ..i.pulls[mine].clone() }).collect();
+    i.pulls.extend(more);
+    let mut s = f.app();
+    s.hear(News::Inbox(i.clone()));
+    let row = |s: &App, number: u32| (0..s.prs.len()).find(|&at| s.on_github(at).is_some_and(|g| g.number == number)).unwrap();
+    for n in 0..4 {
+        let at = row(&s, 100 + n);
+        s.open(at);
+        s.queue(Act::Request(vec!["Smaller".into()]), Vec::new(), Vec::new());
+    }
+    assert_eq!(s.outbox.orders.iter().filter(|o| o.active()).count(), MOST);
+    let at = row(&s, 4);
+    s.mark(at).unwrap();
+    s.open(at);
+    i.pulls[mine].head_sha = "abc1".into();
+    s.hear(News::Inbox(i));
+    let changed = vec!["New commits".to_owned()];
+    assert_eq!(s.since(at), changed);
+    s.start_request();
+    s.note = rune::TextEdit::new("Change the title");
+    // No room for another one.
+    s.outbox.rules.own_requests_there = true;
+    s.send();
+    assert_eq!((s.composing, s.outbox.of(at).is_some(), s.since(at)), (true, false, changed.clone()));
+    // Nowhere to write it.
+    s.outbox.rules.own_requests_there = false;
+    let root = std::mem::replace(&mut s.root, f.0.join("inbox.json"));
+    s.send();
+    assert!(s.composing && s.problem.is_some());
+    assert_eq!(s.since(at), changed);
+    // Once it is on its way, what counts is what changes from here.
+    s.root = root;
+    s.send();
+    assert_eq!((s.composing, s.since(at)), (false, Vec::new()));
+}

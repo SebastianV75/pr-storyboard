@@ -798,6 +798,13 @@ impl App {
         }
     }
 
+    /// The open PR was asked for changes. It may come back without a push, and has to say what changed
+    /// since now, also if it stays open.
+    fn compare_from_now(&mut self) {
+        self.base = None;
+        let _ = self.mark(self.sel);
+    }
+
     /// Keeps a row put away if it still is the same work, or takes it back.
     fn put_off(&mut self, at: usize) {
         self.later.remove(&at);
@@ -1751,9 +1758,6 @@ impl App {
             self.news = Some("This changed while you were writing. Look at it first, or send again".into());
             return;
         }
-        // It may come back without a push, and has to say what changed since now, also if it stays open.
-        self.base = None;
-        let _ = self.mark(self.sel);
         let pr = self.pr();
         let mut said: Vec<String> =
             pr.findings.iter().zip(&self.include).filter(|(_, on)| **on).map(|(f, _)| f.request.to_owned()).collect();
@@ -1770,6 +1774,7 @@ impl App {
             return;
         }
         self.asked[self.sel] = said;
+        self.compare_from_now();
         self.resume(self.sel);
         let to = if pr.added.is_some() { "Ready for" } else { "Sent to" };
         let only = if self.on_github(self.sel).is_some() { ", not on GitHub" } else { "" };
