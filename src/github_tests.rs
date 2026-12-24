@@ -1873,7 +1873,8 @@ fn a_request_reaches_the_agent_whatever_was_pushed_before_it_was_read() {
         // It has it now. Without evidence, a push is what answers it.
         let then = if pushed && !evidence { (2, "waiting".into()) } else { (0, ASKED.into()) };
         assert_eq!(hand_4(&fake), then, "{case}");
-        look(&fake, &mut s);
+        // The window hears it from the folder, without reading GitHub again.
+        s.hear_told(crate::wake::told(&fake.0));
         assert_eq!(s.group(at), Some(if pushed { Group::Decide } else { Group::Waiting }), "{case}");
         assert!(add_4(&fake).is_ok(), "{case}");
     }

@@ -485,7 +485,7 @@ fn turn(root: &Path, repo: &str, pr: u32) -> io::Result<fs::File> {
 fn pending(root: &Path, repo: &str, pr: u32) -> Option<Decision> {
     // An error only says that nobody asked for anything.
     let d = answer(root, repo, pr).ok().flatten();
-    d.filter(|d| wake::owed(&inbox::folder(root, d.repo.as_deref().unwrap_or(repo), pr), d))
+    d.filter(|d| d.verdict == Verdict::Changes && !d.merged && !wake::has(&inbox::folder(root, d.repo.as_deref().unwrap_or(repo), pr), d))
 }
 
 /// Whether `new` says and shows the same as `old`.

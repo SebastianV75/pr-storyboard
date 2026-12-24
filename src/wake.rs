@@ -88,14 +88,21 @@ struct Note {
     #[serde(default)]
     since: u64,
     state: State,
-    /// An agent read it with `twoup reply`, whatever came of telling it.
+    /// An agent read it with `twoup reply`, whatever came of telling it. Nothing in a note of 0.1.0,
+    /// which had no place for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    read: Option<bool>,
+    /// The person copied it, to give it to the agent by hand.
     #[serde(default)]
-    read: bool,
+    copied: bool,
 }
 
 /// The notes about one pull request, oldest first.
 fn notes(dir: &Path) -> Vec<Note> {
-    read(&dir.join(FILE)).unwrap_or_default()
+    let mut v: Vec<Note> = read(&dir.join(FILE)).unwrap_or_default();
+    // Also in 0.1.0, one that was read no longer waited.
+    v.iter_mut().filter(|n| n.state == State::Waiting && n.read.is_none()).for_each(|n| n.read = Some(false));
+    v
 }
 
 /// Changes the notes of a pull request, one at a time among all windows and agents.
@@ -125,7 +132,7 @@ pub fn expect(dir: &Path, d: &Decision, wait: u64) -> io::Result<()> {
 
 fn push(v: &mut Vec<Note>, d: &Decision, wait: u64) {
     if d.verdict == Verdict::Changes && !v.iter().any(|n| n.answer == *d) {
-        v.push(Note { answer: d.clone(), due: now() + wait, since: 0, state: State::Waiting, read: false });
+        v.push(Note { answer: d.clone(), due: now() + wait, since: 0, state: State::Waiting, read: Some(false), copied: false });
         v.drain(..v.len().saturating_sub(ANSWERS));
     }
 }
@@ -182,27 +189,37 @@ pub fn heard(dir: &Path, d: &Decision) {
     }
     let _ = edit(dir, |v| match v.iter_mut().find(|n| n.answer == *d) {
         Some(n) => {
-            n.read = true;
+            n.read = Some(true);
             // What came of telling it stays, for the person to see.
             if n.state == State::Waiting {
                 n.state = State::Read;
             }
         }
         None => {
-            v.push(Note { answer: d.clone(), due: 0, since: 0, state: State::Read, read: true });
+            v.push(Note { answer: d.clone(), due: 0, since: 0, state: State::Read, read: Some(true), copied: false });
             v.drain(..v.len().saturating_sub(ANSWERS));
         }
     });
 }
 
-/// Whether the agent has this answer: it read it, or it was sent to it.
-pub fn has(dir: &Path, d: &Decision) -> bool {
-    notes(dir).iter().any(|n| n.answer == *d && (n.read || matches!(n.state, State::Read | State::Sent)))
+/// The person copied a request to give it to the agent. It doesn't change what is told, nor when.
+pub fn copied(dir: &Path, d: &Decision) {
+    let _ = edit(dir, |v| match v.iter_mut().find(|n| n.answer == *d) {
+        Some(n) => n.copied = true,
+        None => v.push(Note { answer: d.clone(), due: 0, since: 0, state: State::Nowhere, read: Some(false), copied: true }),
+    });
 }
 
-/// A request the agent doesn't have yet. A push can't have answered it.
+/// Whether the agent has this answer: it read it, or it was sent to it.
+pub fn has(dir: &Path, d: &Decision) -> bool {
+    notes(dir).iter().any(|n| n.answer == *d && (n.read == Some(true) || matches!(n.state, State::Read | State::Sent)))
+}
+
+/// A request that new commits didn't answer: the agent doesn't have it, and nobody gave it to it by
+/// hand. One that can't say whether it was read is taken for read, as 0.1.0 did.
 pub fn owed(dir: &Path, d: &Decision) -> bool {
-    d.verdict == Verdict::Changes && !d.merged && !has(dir, d)
+    let given = |n: Note| n.copied || n.read != Some(false) || matches!(n.state, State::Read | State::Sent);
+    d.verdict == Verdict::Changes && !d.merged && !notes(dir).into_iter().any(|n| n.answer == *d && given(n))
 }
 
 /// What came of telling this answer. Nothing if it was given before there was anyone to tell.
@@ -557,7 +574,7 @@ fn round(root: &Path, find: &impl Fn() -> Option<T3>, began: u64) {
                 let _ = edit(&dir, |v| set(v, &n.answer, &State::Waiting, State::Failed("Twoup could not find it on GitHub to see if it is still open".into())));
                 continue;
             }
-            let Some(pr) = about.filter(|(repo, pr)| counts(root, repo, *pr, &n.answer)) else {
+            let Some(pr) = about.filter(|(repo, pr)| counts(root, &dir, repo, *pr, &n.answer)) else {
                 drop_stale(root, &dir, &n.answer);
                 continue;
             };
@@ -572,7 +589,7 @@ fn round(root: &Path, find: &impl Fn() -> Option<T3>, began: u64) {
             };
             // Taken back, held, read, replaced or done since it was looked at.
             let mine = edit(&dir, |v| {
-                v.iter().any(|o| o.answer == n.answer && o.due <= now()) && counts(root, &pr.0, pr.1, &n.answer) && set(v, &n.answer, &State::Waiting, State::Sending)
+                v.iter().any(|o| o.answer == n.answer && o.due <= now()) && counts(root, &dir, &pr.0, pr.1, &n.answer) && set(v, &n.answer, &State::Waiting, State::Sending)
             });
             // Without having written it down it could go out again.
             let Ok(true) = mine else { continue };
@@ -585,27 +602,42 @@ fn round(root: &Path, find: &impl Fn() -> Option<T3>, began: u64) {
 /// Drops a waiting note that no longer counts, checking again under the lock in case its answer just landed.
 fn drop_stale(root: &Path, dir: &Path, d: &Decision) {
     let _ = edit(dir, |v| {
-        if !about(dir, d).is_some_and(|(repo, pr)| counts(root, &repo, pr, d)) {
-            v.retain(|o| o.answer != *d || o.state != State::Waiting);
+        if !about(dir, d).is_some_and(|(repo, pr)| counts(root, dir, &repo, pr, d)) {
+            // Without its note, one that was given by hand would look like nobody had it.
+            v.retain(|o| o.answer != *d || o.state != State::Waiting || o.copied);
+            set(v, d, &State::Waiting, State::Nowhere);
         }
     });
 }
 
-/// It still is the answer `reply` gives. One that waits here was not read, so a push doesn't end it.
-fn counts(root: &Path, repo: &str, pr: u32, d: &Decision) -> bool {
-    let gone = d.head.is_some() && github::head(root, repo, pr) == Ok(None);
-    !gone && cli::answer(root, repo, pr).is_ok_and(|now| now.as_ref() == Some(d))
+/// It still is the answer `reply` gives, and new commits didn't answer it.
+fn counts(root: &Path, dir: &Path, repo: &str, pr: u32, d: &Decision) -> bool {
+    let done = d.head.is_some() && github::head(root, repo, pr).is_ok_and(|head| head.is_none() || head != d.head && !owed(dir, d));
+    !done && cli::answer(root, repo, pr).is_ok_and(|now| now.as_ref() == Some(d))
 }
 
-/// What came of each answer that still is in its folder, by the folder, and when it was due.
-pub type Told = HashMap<PathBuf, (State, u64)>;
+/// What came of an answer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Came {
+    pub state: State,
+    /// When it was due.
+    pub due: u64,
+    /// New commits don't answer it: see [`owed`].
+    pub owed: bool,
+    /// The commit it was about.
+    pub head: Option<String>,
+}
 
-fn told(root: &Path) -> Told {
+/// The same for each answer that still is in its folder, by the folder.
+pub type Told = HashMap<PathBuf, Came>;
+
+pub fn told(root: &Path) -> Told {
     folders_in(root).filter_map(|dir| {
         let all = notes(&dir);
         let d: Decision = read(&dir.join("decision.json")).filter(|_| !all.is_empty())?;
         let n = all.into_iter().find(|n| n.answer == d)?;
-        Some((dir, (n.state, n.due)))
+        let owed = owed(&dir, &d);
+        Some((dir, Came { state: n.state, due: n.due, owed, head: d.head }))
     })
     .collect()
 }

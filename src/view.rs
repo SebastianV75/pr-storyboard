@@ -273,6 +273,7 @@ fn copy_request(s: &mut App, tx: &mut Tx) {
     let there = p.github.map(|g| format!("\n{}", g.url)).unwrap_or_default();
     let asked: Vec<String> = s.asked[s.sel].iter().map(|a| format!("- {}", a.replace('\n', "\n  "))).collect();
     tx.copy(format!("{} #{}: {}{there}\n\n{}\n", p.repo, p.id, p.title, asked.join("\n")));
+    s.copied();
     s.news = Some("Request copied".into());
 }
 
@@ -683,6 +684,9 @@ fn waits(s: &App, i: usize) -> Option<String> {
         return Some(if o.stage == Stage::Waiting { "Decided. You can still undo it".into() } else { "On its way to GitHub".into() });
     }
     let who = s.worker(i);
+    if s.unread(i) {
+        return Some("New commits, request still unread".into());
+    }
     if let Some(told) = s.told(i).filter(|_| s.status[i] == Status::Agent).and_then(|t| t.short(who)) {
         return Some(told);
     }
