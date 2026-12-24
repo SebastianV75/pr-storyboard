@@ -120,6 +120,7 @@ pub struct Details {
     /// The commit the checks are about.
     pub checked: String,
     pub notes: Vec<github::Note>,
+    pub unseen: github::Unseen,
     pub trouble: Option<Trouble>,
     /// The issues it comes from. Nothing until they are read.
     pub request: Option<Request>,
@@ -1083,7 +1084,7 @@ impl App {
                 let same = !asked && d.trouble == trouble && detail.is_none();
                 d.trouble = trouble;
                 if let Some(new) = detail {
-                    (d.checks, d.checked, d.notes) = (new.checks, new.checked, new.notes);
+                    (d.checks, d.checked, d.notes, d.unseen) = (new.checks, new.checked, new.notes, new.unseen);
                     d.head = Some(new.head).filter(|h| !h.is_empty());
                     // Setting the same code again would scroll it back to the start.
                     if self.diffs[at].files() != new.files {

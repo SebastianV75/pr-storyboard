@@ -314,6 +314,19 @@ fn a_long_conversation_is_only_read_again_when_there_is_something_new() {
 }
 
 #[test]
+fn newest_comments_that_cant_be_read_are_said() {
+    let fake = Fake::new("many-cut");
+    conversation(&fake, 250);
+    fake.set("newest.json", r#"{"data":null,"errors":[{"message":"Something went wrong"}]}"#);
+    let (mut s, i) = with(&fake, 4, |_| ());
+    s.hear(read_pull(&fake, &i.pulls[0]));
+    let tab = s.tabs().into_iter().find(|&t| s.pr().evidence[t].name() == "Comments").unwrap();
+    s.show(tab);
+    let mut rt = window(s, (960.0, 600.0));
+    assert!(words(&mut rt).contains("Twoup couldn't read the newest comments"));
+}
+
+#[test]
 fn an_early_security_warning_stays_when_the_conversation_grows() {
     let fake = Fake::new("many-alarm");
     conversation(&fake, 250);
@@ -755,6 +768,7 @@ fn the_checks_that_fail_are_named_and_say_why() {
             files: Vec::new(),
             checks: vec![check("build", Some(true), None), check("lint", Some(false), Some("https://github.com/a/b/runs/1")), check("types", Some(false), None), check("e2e", Some(false), None), check("deploy", Some(false), None)],
             notes: Vec::new(),
+            unseen: Unseen::Nothing,
         }),
         trouble: None,
     });
