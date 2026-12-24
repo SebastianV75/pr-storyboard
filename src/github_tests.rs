@@ -550,7 +550,9 @@ fn a_check_that_passed_when_it_ran_again_does_not_fail() {
     let (s, _) = red(&fake);
     assert_eq!(s.failed(s.sel), ["again"]);
 
-    // With nothing left that fails, the tab says why GitHub still does.
+    // With nothing left that fails, the tab says why GitHub still does, also if nothing is left to list.
+    let failed: Vec<_> = (1..=100).map(|i| run(i, &format!("again {i}"), "failure")).collect();
+    fake.set("check-runs.json", &json!({ "total_count": 200, "check_runs": failed }).to_string());
     failing_is(&fake, &[suite(Some(1), &[(50, "again", "FAILURE")]), suite(Some(1), &[(60, "again", "SUCCESS")])], &[]);
     let (mut s, _) = red(&fake);
     assert!(s.failed(s.sel).is_empty());
@@ -602,9 +604,33 @@ fn failing_checks_that_cant_be_read_are_said() {
         *cut.pointer_mut(&format!("/data/repository/object{at}")).unwrap() = v;
         fake.set("failing.json", &cut.to_string());
         let mut k = Kept::default();
-        assert_eq!(k.refresh(&fake.gh(), &p).2, None);
-        assert_eq!((k.detail().missed, names(&k)[0].as_str()), (Missed::Unread, "broken 2"), "{at}");
+        // A null is something GitHub could not work out this time, so it is asked again.
+        let again = at.ends_with("nodes/1");
+        assert_eq!(k.refresh(&fake.gh(), &p).2.is_some(), again, "{at}");
+        assert_eq!((k.detail().missed, names(&k)[0].as_str(), k.old(&p).1), (Missed::Unread, "broken 2", again), "{at}");
     }
+
+    // What was known stays when it can't be read again, next to what the first page says now.
+    fake.set("failing.json", &good);
+    let mut k = Kept::default();
+    assert_eq!(k.refresh(&fake.gh(), &p).2, None);
+    many_runs(&fake, 150, &[2, 5]);
+    fake.set("failing.json", wrong);
+    k.ci = None;
+    assert!(k.refresh(&fake.gh(), &p).2.is_some());
+    assert_eq!((k.detail().missed, names(&k)), (Missed::Unread, vec!["broken 5".into(), "broken 2".into(), "broken 120".into()]));
+
+    // Half an answer: a run it left null, one that ran again, and another job with the name of one that fails.
+    let page: Vec<_> = (1..=97).map(|i| run(9000 - i, &format!("fine {i}"), "success")).chain([run(50, "again", "failure"), run(51, "build", "failure"), run(52, "build", "failure")]).collect();
+    fake.set("check-runs.json", &json!({ "total_count": 150, "check_runs": page }).to_string());
+    let mut half = suite(Some(1), &[(50, "again", "FAILURE"), (51, "build", "FAILURE")]);
+    half["bad"] = json!({ "totalCount": 3, "nodes": [half["bad"]["nodes"][0], half["bad"]["nodes"][1], null] });
+    failing_is(&fake, &[half, suite(Some(1), &[(60, "again", "SUCCESS")])], &[]);
+    let (s, _) = red(&fake);
+    assert_eq!(s.failed(s.sel), ["build", "build"]);
+    let mut rt = window(s, (960.0, 600.0));
+    assert!(words(&mut rt).contains(UNREAD) && rt.presented("checks-again").is_some());
+
     many_statuses(&fake, 150, &[2]);
     let mut cut: Value = serde_json::from_str(&fs::read_to_string(fake.0.join("failing.json")).unwrap()).unwrap();
     cut["data"]["repository"]["object"]["status"]["contexts"].as_array_mut().unwrap().truncate(100);

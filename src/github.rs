@@ -588,13 +588,15 @@ impl Gh {
     }
 
     /// The checks that fail on the commit of `p`, and until when to leave GitHub alone.
-    fn failing(&self, p: &Pull) -> Result<(Failing, Option<u64>), Trouble> {
+    /// Also why some of them are missing, if asking again may bring them.
+    fn failing(&self, p: &Pull) -> Result<(Failing, Option<Trouble>, Option<u64>), Trouble> {
         p.api().ok_or_else(odd_name)?;
         let (owner, name) = p.repo.split_once('/').ok_or_else(odd_name)?;
         let vars = [format!("query={FAILING}"), format!("owner={owner}"), format!("name={name}"), format!("sha={}", p.head_sha)];
         let [query, owner, name, sha] = &vars;
         let a = self.api(&["graphql", "--raw-field", query, "--raw-field", owner, "--raw-field", name, "--raw-field", sha])?;
-        Ok((failing(&a.body)?, a.until))
+        let (f, trouble) = failing(&a.body)?;
+        Ok((f, trouble, a.until))
     }
 
     /// The pull request as it is now. `me` is whose reviews matter.
@@ -773,12 +775,13 @@ fn newest(body: &str) -> Result<Newest, Trouble> {
     all().ok_or_else(|| left_out(&v["errors"][0], "the newest comments were not in the answer"))
 }
 
-fn failing(body: &str) -> Result<Failing, Trouble> {
+fn failing(body: &str) -> Result<(Failing, Option<Trouble>), Trouble> {
     let v: Value = serde_json::from_str(body).map_err(|_| Trouble::Other("the answer could not be read".into()))?;
     let commit = &v["data"]["repository"]["object"];
     let suites = &commit["checkSuites"];
     let Some(all) = suites["nodes"].as_array() else { return Err(left_out(&v["errors"][0], "the failing checks were not in the answer")) };
-    let nodes = |v: &'_ Value| v["nodes"].as_array().cloned().unwrap_or_default();
+    // What GitHub could not work out is null.
+    let nodes = |v: &Value| v["nodes"].as_array().into_iter().flatten().filter(|n| !n.is_null()).cloned().collect::<Vec<_>>();
     let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
     // Names repeat between workflows, so a run only takes the place of another of the same one.
     let same = |s: &Value, name: &Value| {
@@ -796,22 +799,27 @@ fn failing(body: &str) -> Result<Failing, Trouble> {
         }
     }
     let count = |v: &Value| v["totalCount"].as_u64().unwrap_or(u64::MAX);
-    let mut f = Failing { cut: !v["errors"].is_null() || count(suites) > all.len() as u64, ..Failing::default() };
+    let mut f = Failing { cut: count(suites) > all.len() as u64, ..Failing::default() };
+    let mut broken = !v["errors"].is_null() || all.iter().any(Value::is_null);
     for (i, s) in all.iter().enumerate() {
         let bad = nodes(&s["bad"]);
+        broken |= s["bad"]["nodes"].as_array().is_none_or(|n| n.len() > bad.len());
         f.cut |= count(&s["bad"]) > bad.len() as u64;
         for r in bad {
+            let id = r["databaseId"].as_u64();
+            f.seen.extend(id);
             if same(s, &r["name"]).is_some_and(|k| newest[&k].1 != i) {
                 f.replaced = true;
                 continue;
             }
-            f.runs.push(RawRun { name: text(&r["name"]), conclusion: Some(text(&r["conclusion"]).to_lowercase()), html_url: r["url"].as_str().map(str::to_owned) });
+            f.runs.push(RawRun { id, name: text(&r["name"]), conclusion: Some(text(&r["conclusion"]).to_lowercase()), html_url: r["url"].as_str().map(str::to_owned) });
         }
     }
     let contexts = commit["status"]["contexts"].as_array().map_or(&[][..], Vec::as_slice);
     f.of = contexts.len();
     f.statuses = contexts.iter().map(|s| RawStatus { context: text(&s["context"]), state: text(&s["state"]).to_lowercase() }).filter(|s| s.passed() == Some(false)).collect();
-    Ok(f)
+    f.cut |= broken;
+    Ok((f, broken.then(|| left_out(&v["errors"][0], "some failing checks were not in the answer"))))
 }
 
 fn state(p: &Value) -> Option<State> {
@@ -933,6 +941,9 @@ struct RawRuns {
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 struct RawRun {
+    /// Missing in what an older version kept.
+    #[serde(default)]
+    id: Option<u64>,
     name: String,
     conclusion: Option<String>,
     /// Missing in what an older version kept.
@@ -974,7 +985,9 @@ struct Failing {
     statuses: Vec<RawStatus>,
     /// How many statuses these were taken from.
     of: usize,
-    /// GitHub had more to say than fits in its answer.
+    /// Every run that failed, also the ones left out.
+    seen: HashSet<u64>,
+    /// GitHub had more to say than it did.
     cut: bool,
     /// Some that failed are left out, because they ran again.
     replaced: bool,
@@ -1147,11 +1160,12 @@ impl Kept {
         let named = if !checks || ran.iter().any(Result::is_err) {
             Ok((false, None))
         } else if p.ci == Ci::Fail && self.crowded() {
-            let was = self.failing.take();
-            gh.failing(p).map(|(new, until)| {
-                let changed = was.as_ref() != Some(&new);
-                self.failing = Some(new);
-                (changed, until)
+            gh.failing(p).and_then(|(new, trouble, until)| {
+                let new = Some(new);
+                let differs = self.failing != new;
+                changed |= differs;
+                self.failing = new;
+                trouble.map_or(Ok((differs, until)), Err)
             })
         } else {
             Ok((self.failing.take().is_some(), None))
@@ -1198,9 +1212,10 @@ impl Kept {
     pub fn detail(&self) -> Detail {
         let (runs, statuses) = (&self.runs.body.check_runs, &self.statuses.body);
         let f = self.failing.as_ref();
-        let cut = f.is_some_and(|f| f.cut || f.of < statuses.total_count);
+        let cut = f.is_some_and(|f| self.unnamed || f.cut || f.of < statuses.total_count);
         // What fails was asked for on its own. If not all of it came, the pages may have more.
-        let ran = runs.iter().filter(|r| r.passed() != Some(false) || f.is_none_or(|f| cut && !f.runs.iter().any(|o| o.name == r.name)));
+        let known = |f: &Failing, r: &RawRun| r.id.map_or_else(|| f.runs.iter().any(|o| o.name == r.name), |id| f.seen.contains(&id));
+        let ran = runs.iter().filter(|r| r.passed() != Some(false) || f.is_none_or(|f| cut && !known(f, r)));
         let told = statuses.statuses.iter().filter(|s| s.passed() != Some(false) || f.is_none_or(|f| cut && !f.statuses.iter().any(|o| o.context == s.context)));
         let mut checks: Vec<Check> = ran
             .chain(f.iter().flat_map(|f| &f.runs))
