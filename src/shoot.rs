@@ -260,18 +260,21 @@ fn gone(a: &Pixels, kept: [u32; 2], cell: usize, cols: usize, hit: &mut [bool]) 
             }
         }
     }
-    // Below, corner included.
-    let edge = row(h - 1);
-    let mut goes_on = vec![true; aw];
+    // Below, corner included. How far each column gets from its edge, byte by byte, which is what
+    // the compiler makes fast.
+    let edge = row(h - 1).as_flattened();
+    let mut far = vec![0u8; edge.len()];
     for y in h..ah {
-        for ((on, p), e) in goes_on.iter_mut().zip(row(y)).zip(edge) {
-            *on &= same(p, e);
+        for ((far, v), e) in far.iter_mut().zip(row(y).as_flattened()).zip(edge) {
+            *far = (*far).max(v.abs_diff(*e));
         }
     }
+    let ends: Vec<usize> = (0..aw).filter(|x| far[x * 4..x * 4 + 3].iter().any(|&d| d > 24)).collect();
     for y in h..ah {
-        for (x, (p, on)) in row(y).iter().zip(&goes_on).enumerate() {
-            if !on && !same(p, &page) {
-                hit[y / cell * cols + x / cell] = true;
+        let (row, hit) = (row(y), &mut hit[y / cell * cols..][..cols]);
+        for &x in &ends {
+            if !same(&row[x], &page) {
+                hit[x / cell] = true;
             }
         }
     }
