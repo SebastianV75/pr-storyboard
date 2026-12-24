@@ -1358,7 +1358,7 @@ fn checks(s: &App, t: &Theme) -> El {
     let said = said.or(missed);
     let stuck = said.is_some() && d.is_some_and(|d| retry(d.trouble.as_ref()));
     let mut e = col().w_full().children(said.map(|w| text(w).key("checks-note").role("status").live_region(LiveRegion::Polite).font(BODY).color(t.text_2).wrap().pb(10.0)));
-    e = e.children(stuck.then(|| again(s, t, "checks-again", "Try again").mb(10.0)));
+    e = e.children(stuck.then(|| row().mb(10.0).child(again(s, t, "checks-again", "Try again"))));
     for (name, said, passed, url) in all {
         let mark = match passed {
             Some(true) => icon(CHECK, 16.0, t.green),
