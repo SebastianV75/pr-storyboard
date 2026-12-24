@@ -613,7 +613,7 @@ impl App {
             let pr = n.to_pr(&self.root);
             let pr = if let Some(g) = on_github { g.dress(pr) } else { pr };
             let pr: &'static Pr = Box::leak(Box::new(if let Some(at) = row { self.with_published(at, pr) } else { pr }));
-            let decision = n.decision(&self.root).filter(|d| !stale(d, on_github));
+            let decision = self.answered(Some(&n), on_github);
             let status = standing(true, decision.as_ref(), on_github);
             let asked = decision.map(|d| d.requests).unwrap_or_default();
             if let Some(at) = row {
@@ -799,6 +799,13 @@ impl App {
         }
     }
 
+    /// The open PR was asked for changes. It may come back without a push, and has to say what changed
+    /// since now, also if it stays open.
+    fn compare_from_now(&mut self) {
+        self.base = None;
+        let _ = self.mark(self.sel);
+    }
+
     /// Keeps a row put away if it still is the same work, or takes it back.
     fn put_off(&mut self, at: usize) {
         self.later.remove(&at);
@@ -880,6 +887,8 @@ impl App {
             self.drafts.remove(&at);
             self.undo.take_if(|u| u.at == at);
         }
+        // New commits didn't answer it, so it still goes out and can still be taken back.
+        let stands = self.undo.as_ref().is_some_and(|u| u.at == at && !u.later && u.gave == decision && self.status[at] == Status::Agent);
         let open = self.open_tab();
         let named = self.prs[at].evidence.get(self.tab).map(Evidence::name);
         let kinds = |p: &Pr| p.evidence.iter().map(|e| (e.name(), e.on_demand())).collect::<Vec<_>>();
@@ -893,7 +902,7 @@ impl App {
         self.put_off(at);
         if was.1 != g.map(|g| &g.head_sha) {
             // What could be taken back was about something else, and so was what came back.
-            self.undo.take_if(|u| u.at == at);
+            self.undo.take_if(|u| u.at == at && !stands);
             // One that may have arrived is still not known.
             self.outbox.returned.retain(|i, f| *i != at || f.unsure());
             if self.sel == at {
@@ -934,7 +943,15 @@ impl App {
             (None, Some(g)) => inbox::asked(&self.root, &g.repo, g.number),
             _ => None,
         };
-        d.filter(|d| !stale(d, g))
+        d.filter(|d| !stale(d, g) || self.owed(story, g, d))
+    }
+
+    /// The agent doesn't have this request yet, so new commits didn't answer it. What was asked on
+    /// somebody else's PR is on GitHub, and its author may never read it here.
+    fn owed(&self, story: Option<&Story>, g: Option<&Pull>, d: &Decision) -> bool {
+        let Some(g) = g.filter(|g| g.mine) else { return false };
+        let (repo, pr) = story.map_or((&g.repo, g.number), |s| (&s.repo, s.pr));
+        wake::owed(&inbox::folder(&self.root, repo, pr), d)
     }
 
     /// The kind of evidence being read. Code or checks that opened by themselves, because there was
@@ -1744,9 +1761,6 @@ impl App {
             self.news = Some("This changed while you were writing. Look at it first, or send again".into());
             return;
         }
-        // It may come back without a push, and has to say what changed since now, also if it stays open.
-        self.base = None;
-        let _ = self.mark(self.sel);
         let pr = self.pr();
         let mut said: Vec<String> =
             pr.findings.iter().zip(&self.include).filter(|(_, on)| **on).map(|(f, _)| f.request.to_owned()).collect();
@@ -1763,6 +1777,7 @@ impl App {
             return;
         }
         self.asked[self.sel] = said;
+        self.compare_from_now();
         self.resume(self.sel);
         let to = if pr.added.is_some() { "Ready for" } else { "Sent to" };
         let only = if self.on_github(self.sel).is_some() { ", not on GitHub" } else { "" };
@@ -1804,8 +1819,9 @@ impl App {
             return;
         }
         // GitHub may say something else by now than when it was answered.
-        self.status[i] = if self.snapshot(i).is_some() { standing(self.story(i).is_some(), u.was.as_ref(), self.on_github(i)) } else { u.status };
-        self.asked[i] = u.was.map(|d| d.requests).unwrap_or_default();
+        let now = self.answer_to(i);
+        self.status[i] = if self.snapshot(i).is_some() { standing(self.story(i).is_some(), now.as_ref(), self.on_github(i)) } else { u.status };
+        self.asked[i] = now.map(|d| d.requests).unwrap_or_default();
         self.come_back(i);
         if matches!(told, Some(State::Sending | State::Sent | State::Read | State::Unsure)) {
             self.news = Some(format!("Undone here, but {} may already have the request. Tell it if it should stop", self.worker(i)));
@@ -1816,16 +1832,22 @@ impl App {
     /// a request that didn't arrive has to say so by itself.
     pub fn hear_told(&mut self, new: wake::Told) {
         self.told = new;
-        let wrong = self.told.iter().filter(|(_, (state, _))| matches!(state, State::Failed(_) | State::Unsure));
-        let wrong: HashSet<_> = wrong.map(|(dir, came)| (dir.clone(), came.clone())).collect();
+        let wrong = self.told.iter().filter(|(_, came)| matches!(came.state, State::Failed(_) | State::Unsure));
+        let wrong: HashSet<_> = wrong.map(|(dir, came)| (dir.clone(), (came.state.clone(), came.due))).collect();
         // What went wrong before the window opened is on its page.
         let old = self.told_off.clone().unwrap_or_else(|| wrong.clone());
         self.told_off.get_or_insert_default().extend(wrong);
         self.github.version += 1;
+        for i in 0..self.prs.len() {
+            // The agent has the request by now, and there were new commits already.
+            if self.status[i] == Status::Agent && let g @ Some(_) = self.on_github(i) && self.outbox.of(i).is_none() && self.answer_to(i).is_none() {
+                self.place(i, g);
+            }
+        }
         let mut lost = Vec::new();
         for i in 0..self.prs.len() {
             let Some(now @ (State::Failed(_) | State::Unsure)) = self.told(i) else { continue };
-            if self.home(i).is_some_and(|dir| self.told.get(&dir).is_some_and(|came| old.contains(&(dir, came.clone())))) {
+            if self.home(i).is_some_and(|dir| self.told.get(&dir).is_some_and(|came| old.contains(&(dir, (came.state.clone(), came.due))))) {
                 continue;
             }
             let (who, id) = (self.worker(i), self.prs[i].id);
@@ -1841,7 +1863,20 @@ impl App {
 
     /// The same as the background said last. Nothing for an answer nobody had to be told.
     pub fn told(&self, at: usize) -> Option<&State> {
-        self.told.get(&self.home(at)?).map(|(state, _)| state)
+        self.told.get(&self.home(at)?).map(|came| &came.state)
+    }
+
+    /// There are new commits on a PR that waits for its agent, which doesn't have the request.
+    pub fn unread(&self, at: usize) -> bool {
+        let Some(g) = self.on_github(at).filter(|_| self.status[at] == Status::Agent) else { return false };
+        self.home(at).and_then(|dir| self.told.get(&dir)).is_some_and(|came| came.owed && came.head.as_ref().is_some_and(|h| *h != g.head_sha))
+    }
+
+    /// The person copied the request of the open PR for its agent, so the next push answers it.
+    pub fn copied(&self) {
+        if let Some((dir, d)) = self.home(self.sel).zip(self.answer_to(self.sel)) {
+            wake::copied(&dir, &d);
+        }
     }
 
     /// Where the answer to a PR is kept. Samples have nowhere.
@@ -1904,8 +1939,8 @@ fn standing(told: bool, d: Option<&Decision>, g: Option<&Pull>) -> Status {
     }
 }
 
-/// The answer was about another commit: what was asked may be done, and somebody else's work has to
-/// be looked at again.
+/// The answer was about another commit: what was asked may be done, if the agent had it, and somebody
+/// else's work has to be looked at again.
 fn stale(d: &Decision, g: Option<&Pull>) -> bool {
     let (Some(head), Some(g)) = (&d.head, g) else { return false };
     // One that was merged gets no more commits, so with others it is a different pull request.
@@ -2293,6 +2328,7 @@ fn on_github(s: &mut App, n: usize) {
     for news in github::kept(&s.root.clone(), n) {
         s.hear(news);
     }
+    s.hear_told(wake::told(&s.root));
     let pulls: Vec<Pull> = (0..s.prs.len()).filter_map(|at| s.on_github(at).cloned()).collect();
     for p in pulls {
         s.take_asked(request::kept(&s.root, &p));

@@ -429,7 +429,7 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
     };
     // A new revision would drop a request the agent doesn't have yet. Looked at last: the person may have
     // answered while the captures were taken.
-    if let Some(d) = pending(root, repo, pr, old.as_ref()) {
+    if let Some(d) = pending(root, repo, pr) {
         for s in story.before.iter().chain(&story.after) {
             let _ = fs::remove_file(dir.join(&s.file));
         }
@@ -490,12 +490,9 @@ fn turn(root: &Path, repo: &str, pr: u32) -> io::Result<fs::File> {
 }
 
 /// The request for changes that `reply` would give now and the agent doesn't have.
-fn pending(root: &Path, repo: &str, pr: u32, old: Option<&Story>) -> Option<Decision> {
-    let d = match old {
-        Some(s) => s.decision(root),
-        // Asked before anyone sent evidence. A push answers it, which `answer` knows.
-        None => inbox::asked(root, repo, pr).and_then(|_| answer(root, repo, pr).ok().flatten()),
-    };
+fn pending(root: &Path, repo: &str, pr: u32) -> Option<Decision> {
+    // An error only says that nobody asked for anything.
+    let d = answer(root, repo, pr).ok().flatten();
     d.filter(|d| d.verdict == Verdict::Changes && !d.merged && !wake::has(&inbox::folder(root, d.repo.as_deref().unwrap_or(repo), pr), d))
 }
 
@@ -542,7 +539,8 @@ fn metric(v: &str) -> Option<Number> {
 pub fn answer(root: &Path, repo: &str, pr: u32) -> Result<Option<Decision>, String> {
     // A person can also ask for a fix on a pull request nobody sent evidence for.
     if let Some(s) = Story::load(root, repo, pr) {
-        return Ok(s.decision(root));
+        let ended = inbox::ended(&inbox::folder(root, &s.repo, s.pr)).is_some();
+        return Ok(s.decision(root).filter(|d| !ended || d.merged || d.verdict != Verdict::Changes));
     }
     let asked = inbox::asked(root, repo, pr);
     // By its whole name: another repository could be called the same.
@@ -551,9 +549,11 @@ pub fn answer(root: &Path, repo: &str, pr: u32) -> Result<Option<Decision>, Stri
     if asked.is_none() && !matches!(now, Ok(Some(_))) {
         return Err(format!("{repo} #{pr} is not in the inbox{}", inbox::near(root, repo, pr)));
     }
-    // A push answers a request, and one that is closed asks for nothing.
-    let ended = inbox::ended(&inbox::folder(root, whole, pr)).is_some();
-    Ok(asked.filter(|d| d.merged || !ended && now.as_ref().map_or(true, |head| *head == d.head)))
+    // A push answers a request the agent had, and one that is closed asks for nothing.
+    let dir = inbox::folder(root, whole, pr);
+    let ended = inbox::ended(&dir).is_some();
+    let holds = |d: &Decision| now.as_ref().map_or(true, |head| *head == d.head || head.is_some() && wake::owed(&dir, d));
+    Ok(asked.filter(|d| d.merged || !ended && holds(d)))
 }
 
 #[cfg(test)]

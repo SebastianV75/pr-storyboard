@@ -244,7 +244,7 @@ fn only_one_window_sends_and_another_goes_on_when_it_closes() {
     let first = alone(b.root()).unwrap().unwrap();
     let bin = b.root().join("t3");
     let told = watch(b.root(), move || Some(T3::at(bin.clone())), Arc::new(|| {}));
-    assert_eq!(told.recv_timeout(LIMIT).unwrap()[&b.dir()], (State::Waiting, 0));
+    assert_eq!(told.recv_timeout(LIMIT).unwrap()[&b.dir()].state, State::Waiting);
     thread::sleep(LOOK * 10);
     assert_eq!(b.times(), 0);
     drop(first);
@@ -644,4 +644,270 @@ fn a_request_solved_before_it_was_told_wakes_nobody() {
         assert_eq!((b.times(), b.state(&d)), (times, state));
         assert_eq!(b.reply(), if solved { "waiting" } else { "changes\nFix the failing checks." });
     }
+}
+
+#[test]
+fn a_push_before_it_was_told_does_not_lose_the_request() {
+    for evidence in [false, true] {
+        for (head, times) in [(Some("abc1"), 1), (None, 0)] {
+            let b = Box5::new(&format!("pushed-{evidence}-{times}"));
+            if !evidence {
+                fs::remove_file(b.dir().join("story.json")).unwrap();
+            }
+            let github = b.root().join("github");
+            fs::create_dir_all(&github).unwrap();
+            let list = |head: Option<&str>| {
+                let pulls = head.map(|h| github::Pull { repo: "Ana/shop".into(), number: 5, head_sha: h.into(), ..b.0.inbox().pulls[0].clone() });
+                keep(&github, "inbox.json", &github::Inbox { read: now(), pulls: pulls.into_iter().collect(), ..Default::default() }).unwrap();
+            };
+            list(Some("abc"));
+            let repo = (!evidence).then(|| "Ana/shop".to_owned());
+            let d = Decision { revision: u32::from(evidence), verdict: Verdict::Changes, requests: vec!["Bigger".into()], head: Some("abc".into()), repo, merged: false, only: Vec::new() };
+            inbox::answer(&b.dir(), Some(&d)).unwrap();
+            // New commits, or it is no longer open.
+            list(head);
+            later(WAIT);
+            b.round();
+            assert_eq!((b.times(), b.state(&d)), (times, head.map(|_| State::Sent)), "evidence {evidence}, {head:?}");
+        }
+    }
+}
+
+/// PR 4 of the person, asked for changes in the window. Gives its row and its folder.
+fn asked_4(f: &Fake) -> (crate::App, github::Inbox, usize, PathBuf) {
+    let i = f.inbox();
+    let mut s = f.app();
+    listed_4(f, &mut s, &i);
+    let at = crate::github::tests::row(&s, 4);
+    s.open(at);
+    ask_4(&mut s, "Change the title");
+    (s, i, at, inbox::folder(&f.0, "SebastianV75/twoup", 4))
+}
+
+fn ask_4(s: &mut crate::App, words: &str) {
+    s.start_request();
+    s.note = rune::TextEdit::new(words);
+    s.send();
+}
+
+/// The list as the window and the commands read it.
+fn listed_4(f: &Fake, s: &mut crate::App, i: &github::Inbox) {
+    let i = github::Inbox { read: now(), ..i.clone() };
+    fs::create_dir_all(f.0.join("github")).unwrap();
+    keep(&f.0.join("github"), "inbox.json", &i).unwrap();
+    s.hear(github::News::Inbox(i));
+}
+
+fn push_4(f: &Fake, s: &mut crate::App, i: &mut github::Inbox) {
+    i.pulls.iter_mut().find(|p| p.number == 4).unwrap().head_sha = "abc1".into();
+    listed_4(f, s, i);
+}
+
+fn reply_4(f: &Fake) -> String {
+    let mut out = Vec::new();
+    cli::hand_over(&["--repo", "SebastianV75/twoup", "--pr", "4"].map(String::from), &f.0, &mut out).unwrap();
+    String::from_utf8(out).unwrap().trim_end().to_owned()
+}
+
+fn add_4(f: &Fake) -> Result<String, String> {
+    cli::add(&["--repo", "SebastianV75/twoup", "--pr", "4", "--title", "T", "--metric", "Load,2,1,s"].map(String::from), &f.0)
+}
+
+const ENDS: [State; 3] = [State::Nowhere, State::Unsure, State::Waiting];
+
+#[test]
+fn a_request_copied_by_hand_is_answered_by_a_push() {
+    for (n, end) in ENDS.into_iter().chain([State::Failed("no".into())]).enumerate() {
+        let f = Fake::new(&format!("copied-{n}"));
+        let (s, mut i, at, dir) = asked_4(&f);
+        edit(&dir, |v| v[0].state = end.clone()).unwrap();
+        let mut rt = window(s, (1440.0, 900.0));
+        rt.update(move |s, _| s.open(at));
+        settled(&mut rt);
+        rt.click("copy");
+        assert_eq!(rt.state.news.as_deref(), Some("Request copied"));
+        // It says nothing new about T3 Code, and `reply` still has it.
+        let d: Decision = read(&dir.join("decision.json")).unwrap();
+        assert_eq!((state(&dir, &d), cli::reply(&["--repo", "SebastianV75/twoup", "--pr", "4"].map(String::from), &f.0).unwrap().0), (Some(end.clone()), 0));
+        push_4(&f, &mut rt.state, &mut i);
+        for _ in 0..2 {
+            assert_eq!(rt.state.group(at), Some(crate::flow::Group::Decide), "{end:?}");
+            assert_eq!(reply_4(&f), "waiting", "{end:?}");
+            // Also once its turn to be told has passed, and it wasn't.
+            later(WAIT);
+            round(&f.0, &|| panic!("told after a push"), now());
+            rt.state.hear_told(told(&f.0));
+            listed_4(&f, &mut rt.state, &i);
+        }
+        assert!(add_4(&f).is_ok(), "{end:?}");
+    }
+}
+
+#[test]
+fn copying_a_request_neither_stops_it_nor_sends_it_twice() {
+    for copies in [1, 2] {
+        let f = Fake::new(&format!("copied-sent-{copies}"));
+        std::os::unix::fs::symlink(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/fixtures/t3/t3"), f.0.join("t3")).unwrap();
+        f.set("threads.json", &MADE.replace("ana/shop", "SebastianV75/twoup").replace("Ana/shop", "SebastianV75/twoup").replace("\"number\":5", "\"number\":4").replace("pull/5", "pull/4"));
+        learn(&f.0, "SebastianV75/twoup", &f.0).unwrap();
+        let (s, _, at, dir) = asked_4(&f);
+        let mut rt = window(s, (1440.0, 900.0));
+        rt.update(move |s, _| s.open(at));
+        settled(&mut rt);
+        for _ in 0..copies {
+            rt.click("copy");
+        }
+        for _ in 0..3 {
+            later(WAIT);
+            round(&f.0, &|| Some(T3::at(f.0.join("t3"))), now());
+        }
+        let sent = fs::read_to_string(f.0.join("sent")).unwrap_or_default();
+        let d: Decision = read(&dir.join("decision.json")).unwrap();
+        assert_eq!((sent.lines().filter(|l| l.starts_with("to ")).count(), state(&dir, &d)), (1, Some(State::Sent)));
+    }
+}
+
+/// `wake.json` as each version writes it. The first one had nowhere to say that it was read later.
+#[test]
+fn an_old_note_that_cannot_say_if_it_was_read_is_answered_by_a_push() {
+    let states = [r#""nowhere""#, r#"{"failed":"no"}"#, r#""unsure""#];
+    // What it has about reading, and whether the request is still owed after a push.
+    for (n, (read, owed)) in [("", false), (r#","read":true"#, false), (r#","read":false"#, true)].into_iter().enumerate() {
+        for (m, end) in states.iter().enumerate() {
+            for evidence in [false, true] {
+                let f = Fake::new(&format!("old-{n}-{m}-{evidence}"));
+                if evidence {
+                    add_4(&f).unwrap();
+                }
+                let mut i = f.inbox();
+                let mut s = f.app();
+                s.receive(inbox::load_all(&f.0));
+                listed_4(&f, &mut s, &i);
+                let dir = inbox::folder(&f.0, "SebastianV75/twoup", 4);
+                fs::create_dir_all(&dir).unwrap();
+                let head = &i.pulls.iter().find(|p| p.number == 4).unwrap().head_sha;
+                let repo = if evidence { "" } else { r#","repo":"SebastianV75/twoup""# };
+                let d = format!(r#"{{"revision":{},"verdict":"changes","requests":["Change the title"],"head":"{head}"{repo}}}"#, u32::from(evidence));
+                fs::write(dir.join("decision.json"), &d).unwrap();
+                fs::write(dir.join(FILE), format!(r#"[{{"answer":{d},"due":1,"since":0,"state":{end}{read}}}]"#)).unwrap();
+                let case = format!("{read:?} {end} evidence {evidence}");
+                push_4(&f, &mut s, &mut i);
+                let mut s = f.app();
+                s.receive(inbox::load_all(&f.0));
+                listed_4(&f, &mut s, &i);
+                let at = crate::github::tests::row(&s, 4);
+                assert_eq!(s.group(at), Some(if owed { crate::flow::Group::Waiting } else { crate::flow::Group::Decide }), "{case}");
+                if !evidence {
+                    assert_eq!(add_4(&f).is_err(), owed, "{case}");
+                }
+                // With evidence a push alone never ended it for `reply`.
+                assert_eq!(reply_4(&f), if owed || evidence { "changes\nChange the title" } else { "waiting" }, "{case}");
+                assert!(add_4(&f).is_ok(), "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_old_note_that_still_waits_was_not_read() {
+    let f = Fake::new("old-waits");
+    let (mut s, mut i, at, dir) = asked_4(&f);
+    let old = fs::read_to_string(dir.join(FILE)).unwrap();
+    let mut v: serde_json::Value = serde_json::from_str(&old).unwrap();
+    v[0].as_object_mut().unwrap().remove("read");
+    fs::write(dir.join(FILE), v.to_string()).unwrap();
+    // Nobody to tell: that is written down by this version.
+    later(WAIT);
+    round(&f.0, &|| None, now());
+    push_4(&f, &mut s, &mut i);
+    assert_eq!((s.group(at), reply_4(&f).as_str()), (Some(crate::flow::Group::Waiting), "changes\nChange the title"));
+}
+
+#[test]
+fn the_window_hears_that_a_request_was_read_without_reading_github() {
+    for (n, end) in ENDS.into_iter().chain([State::Failed("no".into())]).enumerate() {
+        let f = Fake::new(&format!("heard-{n}"));
+        let (mut s, mut i, at, dir) = asked_4(&f);
+        edit(&dir, |v| v[0].state = end.clone()).unwrap();
+        push_4(&f, &mut s, &mut i);
+        let was = told(&f.0);
+        s.hear_told(was.clone());
+        assert_eq!(s.group(at), Some(crate::flow::Group::Waiting), "{end:?}");
+        s.news = None;
+        assert_eq!(reply_4(&f), "changes\nChange the title");
+        let is = told(&f.0);
+        assert!(was != is, "{end:?}: the window is only told what is new");
+        s.hear_told(is);
+        assert_eq!((s.group(at), s.news.as_deref()), (Some(crate::flow::Group::Decide), None), "{end:?}");
+    }
+}
+
+#[test]
+fn a_request_with_new_commits_nobody_read_says_so() {
+    let f = Fake::new("says-unread");
+    let (s, mut i, at, dir) = asked_4(&f);
+    edit(&dir, |v| v[0].state = State::Nowhere).unwrap();
+    let mut rt = window(s, (1440.0, 900.0));
+    rt.update(move |s, _| s.open(at));
+    let hear = |rt: &mut crate::github::tests::Rt| {
+        let now = told(&f.0);
+        rt.update(move |s, _| s.hear_told(now.clone()));
+        words(rt)
+    };
+    const SAID: &str = "New commits, request still unread";
+    assert!(!hear(&mut rt).contains(SAID));
+    push_4(&f, &mut rt.state, &mut i);
+    let all = hear(&mut rt);
+    assert!(all.contains(SAID) && all.contains("Decide again"), "{all}");
+    // The person fixed it, and says so.
+    rt.click("again");
+    assert_eq!(rt.state.group(at), Some(crate::flow::Group::Decide));
+    assert!(!hear(&mut rt).contains(SAID));
+    assert_eq!(reply_4(&f), "waiting");
+}
+
+#[test]
+fn a_push_leaves_the_undo_of_a_request_that_was_not_sent() {
+    for evidence in [false, true] {
+        let f = Fake::new(&format!("undo-pushed-{evidence}"));
+        if evidence {
+            add_4(&f).unwrap();
+        }
+        let mut i = f.inbox();
+        let mut s = f.app();
+        s.receive(inbox::load_all(&f.0));
+        listed_4(&f, &mut s, &i);
+        let at = crate::github::tests::row(&s, 4);
+        s.open(at);
+        ask_4(&mut s, "Change the title");
+        let dir = inbox::folder(&f.0, "SebastianV75/twoup", 4);
+        let d: Decision = read(&dir.join("decision.json")).unwrap();
+        push_4(&f, &mut s, &mut i);
+        assert!(s.undo.is_some(), "evidence {evidence}: it still goes out, so it still can be undone");
+        s.undo();
+        assert_eq!((state(&dir, &d), s.group(at), reply_4(&f).as_str()), (None, Some(crate::flow::Group::Decide), "waiting"));
+
+        // Once the agent has it there is nothing to take back.
+        ask_4(&mut s, "Change the title again");
+        i.pulls.iter_mut().find(|p| p.number == 4).unwrap().head_sha = "abc2".into();
+        listed_4(&f, &mut s, &i);
+        assert!(s.undo.is_some());
+        reply_4(&f);
+        s.hear_told(told(&f.0));
+        assert!(s.undo.is_none());
+    }
+}
+
+#[test]
+fn undoing_a_second_request_after_a_push_does_not_bring_back_one_that_was_answered() {
+    let f = Fake::new("undo-second");
+    let (mut s, mut i, at, _) = asked_4(&f);
+    reply_4(&f);
+    s.open(at);
+    // Changed on disk by the same window: a second request over the first one, which was read.
+    s.status[at] = crate::data::Status::New;
+    ask_4(&mut s, "Another title");
+    push_4(&f, &mut s, &mut i);
+    s.undo();
+    assert_eq!((s.group(at), s.asked[at].len(), reply_4(&f).as_str()), (Some(crate::flow::Group::Decide), 0, "waiting"));
 }

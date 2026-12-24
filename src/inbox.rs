@@ -101,9 +101,9 @@ pub struct Decision {
 }
 
 impl Decision {
-    /// GitHub says that all it asked for is done, on the same commit. A push is told apart elsewhere.
+    /// GitHub says that all it asked for is done, on that commit or on a later one.
     pub fn solved(&self, g: &Pull) -> bool {
-        self.verdict == Verdict::Changes && self.head.as_ref() == Some(&g.head_sha) && !self.only.is_empty() && self.only.iter().all(|f| f.gone(g))
+        self.verdict == Verdict::Changes && self.head.is_some() && !self.only.is_empty() && self.only.iter().all(|f| f.gone(g))
     }
 }
 

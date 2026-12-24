@@ -1286,7 +1286,8 @@ fn a_fix_is_asked_for_here_and_a_push_answers_it() {
     assert_eq!((again.status[at], again.asked[at].len()), (Status::Agent, 1));
     again.open(at);
     assert_eq!(again.steps(), (Step::Copy, None));
-    // A push may have done it.
+    // The agent reads it, and then a push may have done it.
+    assert_eq!(hand_4(&fake), (0, said.into()));
     i.pulls[0].head_sha = "abc1".into();
     again.hear(News::Inbox(i.clone()));
     assert_eq!((again.group(at), again.asked[at].len()), (Some(Group::Decide), 0));
@@ -1521,6 +1522,7 @@ fn a_request_can_be_waited_for_and_ends_with_a_push() {
     s.start_request();
     assert_eq!(s.note.text.to_string(), "My words");
     s.send();
+    assert_eq!(hand_4(&fake).1, "changes\nMy words");
     i.pulls[0].head_sha = "abc1".into();
     list(&i);
     assert_eq!(reply("4").unwrap(), (2, "waiting".into()));
@@ -1834,10 +1836,21 @@ fn reply_4(fake: &Fake) -> (i32, String) {
     crate::cli::reply(&["--repo", "SebastianV75/twoup", "--pr", "4"].map(String::from), &fake.0).unwrap()
 }
 
+/// The same as an agent runs it: from here on it has the answer.
+fn hand_4(fake: &Fake) -> (i32, String) {
+    let mut out = Vec::new();
+    let code = crate::cli::hand_over(&["--repo", "SebastianV75/twoup", "--pr", "4"].map(String::from), &fake.0, &mut out).unwrap();
+    (code, String::from_utf8(out).unwrap().trim_end().to_owned())
+}
+
 /// Evidence for #4 from an agent.
 fn evidence_4(fake: &Fake) {
+    add_4(fake).unwrap();
+}
+
+fn add_4(fake: &Fake) -> Result<String, String> {
     let args = ["--repo", "SebastianV75/twoup", "--pr", "4", "--title", "Zoom", "--metric", "Load,8,3,ms"];
-    crate::cli::add(&args.map(String::from), &fake.0).unwrap();
+    crate::cli::add(&args.map(String::from), &fake.0)
 }
 
 #[test]
@@ -1922,7 +1935,8 @@ fn a_request_for_anything_else_waits_for_a_push() {
         let mut again = opened(&fake);
         look(&fake, &mut again);
         assert_eq!(again.group(numbered(&again, 4)), Some(Group::Waiting));
-        // New commits bring it back, as always.
+        // Once the agent has it, new commits bring it back.
+        assert_eq!(hand_4(&fake).0, 0);
         reads(&fake, &mut s, "SUCCESS", "MERGEABLE", "abc1");
         assert_eq!((s.group(at), s.since(at)), (Some(Group::Decide), vec!["New commits".to_owned(), "Checks pass now".into()]));
     }
@@ -1939,7 +1953,7 @@ fn an_answer_from_an_older_twoup_waits_for_a_push() {
     let mut s = opened(&fake);
     reads(&fake, &mut s, "SUCCESS", "MERGEABLE", SHA);
     let at = numbered(&s, 4);
-    assert_eq!((s.group(at), reply_4(&fake).1.as_str()), (Some(Group::Waiting), "changes\nFix the failing checks."));
+    assert_eq!((s.group(at), hand_4(&fake).1.as_str()), (Some(Group::Waiting), "changes\nFix the failing checks."));
     reads(&fake, &mut s, "SUCCESS", "MERGEABLE", "abc1");
     assert_eq!(s.group(at), Some(Group::Decide));
 }
@@ -2048,4 +2062,93 @@ fn a_solved_request_that_cannot_be_taken_back_waits_until_it_can() {
     lock(0o700);
     reads(&fake, &mut s, "SUCCESS", "MERGEABLE", SHA);
     assert_eq!((s.group(at), reply_4(&fake).0), (Some(Group::Decide), 2));
+}
+
+/// Every way a request can meet a push: with and without evidence, read or not, open or not.
+#[test]
+fn a_request_reaches_the_agent_whatever_was_pushed_before_it_was_read() {
+    const ASKED: &str = "changes\nChange the title";
+    for n in 0..24 {
+        let (evidence, pushed, read, state) = (n & 1 > 0, n & 2 > 0, n & 4 > 0, ["OPEN", "CLOSED", "MERGED"][n / 8]);
+        let case = format!("evidence {evidence}, pushed {pushed}, read {read}, {state}");
+        let fake = Fake::new(&format!("table-{n}"));
+        if evidence {
+            evidence_4(&fake);
+        }
+        let mut s = opened(&fake);
+        reads(&fake, &mut s, "SUCCESS", "MERGEABLE", SHA);
+        let at = numbered(&s, 4);
+        s.open(at);
+        s.start_request();
+        s.note = rune::TextEdit::new("Change the title".to_owned());
+        s.send();
+        if read {
+            hand_4(&fake);
+        }
+        if pushed {
+            reads(&fake, &mut s, "SUCCESS", "MERGEABLE", "abc1");
+        }
+        if state != "OPEN" {
+            gone(&fake, &mut s, state);
+            assert_eq!(hand_4(&fake), (0, state.to_lowercase()), "{case}");
+            continue;
+        }
+        let waits = if pushed && read { Group::Decide } else { Group::Waiting };
+        assert_eq!((s.group(at), s.asked[at].len()), (Some(waits), usize::from(waits == Group::Waiting)), "{case}");
+        // One that opens now says the same.
+        let mut again = opened(&fake);
+        look(&fake, &mut again);
+        assert_eq!(again.group(numbered(&again, 4)), Some(waits), "{case}");
+        if !read {
+            let refused = add_4(&fake).unwrap_err();
+            assert!(refused.contains("Change the title") && refused.contains("twoup reply --repo SebastianV75/twoup --pr 4"), "{case}: {refused}");
+            assert_eq!(hand_4(&fake), (0, ASKED.into()), "{case}");
+        }
+        // It has it now. Without evidence, a push is what answers it.
+        let then = if pushed && !evidence { (2, "waiting".into()) } else { (0, ASKED.into()) };
+        assert_eq!(hand_4(&fake), then, "{case}");
+        // The window hears it from the folder, without reading GitHub again.
+        s.hear_told(crate::wake::told(&fake.0));
+        assert_eq!(s.group(at), Some(if pushed { Group::Decide } else { Group::Waiting }), "{case}");
+        assert!(add_4(&fake).is_ok(), "{case}");
+    }
+}
+
+#[test]
+fn a_push_that_solves_a_request_nobody_read_ends_it_for_good() {
+    for evidence in [false, true] {
+        let fake = Fake::new(&format!("solved-by-push-{evidence}"));
+        if evidence {
+            evidence_4(&fake);
+        }
+        let mut s = opened(&fake);
+        reads(&fake, &mut s, "FAILURE", "MERGEABLE", SHA);
+        let at = ask_fix(&mut s, "");
+        // Pushed, and its checks still run: nobody knows yet.
+        reads(&fake, &mut s, "PENDING", "MERGEABLE", "abc1");
+        assert_eq!((s.group(at), reply_4(&fake).0), (Some(Group::Waiting), 0));
+        reads(&fake, &mut s, "SUCCESS", "MERGEABLE", "abc1");
+        assert_eq!((s.group(at), reply_4(&fake)), (Some(Group::Decide), (2, "waiting".into())));
+        // They fail again later: that is not what was asked for.
+        reads(&fake, &mut s, "FAILURE", "MERGEABLE", "abc2");
+        assert_eq!((s.group(at), reply_4(&fake)), (Some(Group::Decide), (2, "waiting".into())));
+        assert!(add_4(&fake).is_ok());
+    }
+}
+
+#[test]
+fn a_review_of_somebody_elses_pr_comes_back_with_a_push() {
+    let fake = Fake::new("theirs-pushed");
+    let mut i = fake.inbox();
+    let at = i.pulls.iter().position(|p| !p.mine).unwrap();
+    let p = i.pulls[at].clone();
+    let d = Decision { revision: 0, verdict: Verdict::Changes, requests: vec!["Smaller".into()], head: Some(p.head_sha.clone()), repo: Some(p.repo.clone()), merged: false, only: Vec::new() };
+    inbox::answer(&inbox::folder(&fake.0, &p.repo, p.number), Some(&d)).unwrap();
+    let mut s = fake.app();
+    s.hear(News::Inbox(i.clone()));
+    assert_eq!(s.status[numbered(&s, p.number)], Status::Agent);
+    // The request is on GitHub. Its author never runs `twoup reply` here.
+    i.pulls[at].head_sha = "abc1".into();
+    s.hear(News::Inbox(i));
+    assert_eq!(s.status[numbered(&s, p.number)], Status::New);
 }
