@@ -877,6 +877,7 @@ impl App {
         if decision.is_none() && self.status[at] == Status::Agent {
             // That request was answered.
             self.drafts.remove(&at);
+            self.undo.take_if(|u| u.at == at);
         }
         let open = self.open_tab();
         let named = self.prs[at].evidence.get(self.tab).map(Evidence::name);
@@ -1244,7 +1245,10 @@ impl App {
             (None, Some(g)) => (inbox::folder(&self.root, &g.repo, g.number), 0, Some(g.repo.clone())),
             (None, None) => return true,
         };
-        let d = answer.map(|(verdict, requests)| Decision { revision, verdict, requests, head: g.map(|g| g.head_sha.clone()), repo, merged: false });
+        let d = answer.map(|(verdict, requests)| {
+            let only = g.map(|g| flow::only(g, &self.failed(i), &requests)).unwrap_or_default();
+            Decision { revision, verdict, requests, head: g.map(|g| g.head_sha.clone()), repo, merged: false, only }
+        });
         self.write(&dir, d)
     }
 
@@ -1737,6 +1741,8 @@ impl App {
             self.news = Some("This changed while you were writing. Look at it first, or send again".into());
             return;
         }
+        // It may come back without a push, and has to say what changed since now.
+        let _ = self.mark(self.sel);
         let pr = self.pr();
         let mut said: Vec<String> =
             pr.findings.iter().zip(&self.include).filter(|(_, on)| **on).map(|(f, _)| f.request.to_owned()).collect();
@@ -1894,10 +1900,13 @@ fn standing(told: bool, d: Option<&Decision>, g: Option<&Pull>) -> Status {
     }
 }
 
-/// The answer was about another commit: what was asked may be done, and somebody else's work has to
-/// be looked at again.
+/// What was asked is done, or the answer was about another commit: what was asked may be done, and
+/// somebody else's work has to be looked at again.
 fn stale(d: &Decision, g: Option<&Pull>) -> bool {
     let (Some(head), Some(g)) = (&d.head, g) else { return false };
+    if d.solved(g) {
+        return true;
+    }
     // One that was merged gets no more commits, so with others it is a different pull request.
     *head != g.head_sha && (d.merged || d.verdict == Verdict::Changes || !g.mine)
 }

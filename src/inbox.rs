@@ -3,8 +3,8 @@
 //! written once GitHub has it.
 
 use crate::data::{Capture, Evidence, Mark, Metric, Perf, Pr, Shots, Spot};
-use crate::flow::Seen;
-use crate::github::State;
+use crate::flow::{Fault, Seen};
+use crate::github::{Pull, State};
 use crate::wake;
 use crate::wire::Inbox;
 use serde::{Deserialize, Serialize};
@@ -94,6 +94,17 @@ pub struct Decision {
     /// It was merged on GitHub from here. The list there may take a while to say so.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub merged: bool,
+    /// All that was asked for is that these are gone, so GitHub can tell when it is done. Empty when the
+    /// person asked for anything else, and for answers from before Twoup wrote this down.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub only: Vec<Fault>,
+}
+
+impl Decision {
+    /// GitHub says that all it asked for is done, on the same commit. A push is told apart elsewhere.
+    pub fn solved(&self, g: &Pull) -> bool {
+        self.verdict == Verdict::Changes && self.head.as_ref() == Some(&g.head_sha) && !self.only.is_empty() && self.only.iter().all(|f| f.gone(g))
+    }
 }
 
 /// What GitHub says about a pull request that isn't in the list there, kept in its folder.

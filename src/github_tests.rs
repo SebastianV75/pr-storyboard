@@ -1638,7 +1638,7 @@ fn a_request_solved_without_a_push_comes_back_and_says_so() {
             assert_eq!(again.group(row), Some(Group::Decide));
             // It breaks again: that is news, and not the old request coming back.
             reads(&fake, &mut again, ci, fits, SHA);
-            assert_eq!((again.group(row), again.steps().0, reply_4(&fake).0), (Some(Group::Decide), if again.sel == row { Step::Fix } else { again.steps().0 }, 2));
+            assert_eq!((again.group(row), reply_4(&fake).0), (Some(Group::Decide), 2));
             // Asking for the same again counts.
             ask_fix(&mut again, "");
             assert_eq!(reply_4(&fake).0, 0);
@@ -1646,4 +1646,88 @@ fn a_request_solved_without_a_push_comes_back_and_says_so() {
             assert!(words(&mut rt).contains(changed));
         }
     }
+}
+
+#[test]
+fn a_request_waits_until_github_says_it_is_solved() {
+    let fake = Fake::new("unsolved");
+    let mut s = opened(&fake);
+    reads(&fake, &mut s, "FAILURE", "CONFLICTING", SHA);
+    let at = ask_fix(&mut s, "");
+    // Half of it, still running, or not known yet.
+    for (ci, fits) in [("SUCCESS", "CONFLICTING"), ("FAILURE", "MERGEABLE"), ("PENDING", "MERGEABLE"), ("EXPECTED", "MERGEABLE"), ("SUCCESS", "UNKNOWN")] {
+        // What was known about the same two commits would stand for what isn't.
+        fake.set("github/inbox.json", &std::fs::read_to_string(fake.0.join("github/inbox.json")).unwrap().replace("\"base_sha\": \"\"", "\"base_sha\": \"old\""));
+        reads(&fake, &mut s, ci, fits, SHA);
+        assert_eq!((s.group(at), reply_4(&fake).0), (Some(Group::Waiting), 0), "{ci} {fits}");
+    }
+    // No checks at all is not that they pass, and GitHub out of reach says nothing.
+    let mut g = s.on_github(at).unwrap().clone();
+    (g.ci, g.fits) = (Ci::None, Fits::Yes);
+    s.place(at, Some(&g));
+    assert_eq!(s.group(at), Some(Group::Waiting));
+    fake.set("mode", "offline");
+    look(&fake, &mut s);
+    assert!(s.github.trouble.is_some());
+    assert_eq!((s.group(at), reply_4(&fake).0), (Some(Group::Waiting), 0));
+    fake.set("mode", "");
+    reads(&fake, &mut s, "SUCCESS", "MERGEABLE", SHA);
+    assert_eq!((s.group(at), reply_4(&fake).0), (Some(Group::Decide), 2));
+}
+
+#[test]
+fn a_request_for_anything_else_waits_for_a_push() {
+    for evidence in [false, true] {
+        let fake = Fake::new(&format!("words-{evidence}"));
+        if evidence {
+            evidence_4(&fake);
+        }
+        let mut s = opened(&fake);
+        reads(&fake, &mut s, "FAILURE", "MERGEABLE", SHA);
+        let at = ask_fix(&mut s, " Rename the button.");
+        reads(&fake, &mut s, "SUCCESS", "MERGEABLE", SHA);
+        assert_eq!((s.group(at), s.asked[at].len(), reply_4(&fake).0), (Some(Group::Waiting), 1, 0));
+        let mut again = opened(&fake);
+        look(&fake, &mut again);
+        assert_eq!(again.group(numbered(&again, 4)), Some(Group::Waiting));
+        // New commits bring it back, as always.
+        reads(&fake, &mut s, "SUCCESS", "MERGEABLE", "abc1");
+        assert_eq!((s.group(at), s.since(at)), (Some(Group::Decide), vec!["New commits".to_owned(), "Checks pass now".into()]));
+    }
+}
+
+#[test]
+fn an_answer_from_an_older_twoup_waits_for_a_push() {
+    let fake = Fake::new("older");
+    let dir = inbox::folder(&fake.0, "SebastianV75/twoup", 4);
+    std::fs::create_dir_all(&dir).unwrap();
+    // As 0.1.0 wrote it.
+    let old = format!(r#"{{"revision":0,"verdict":"changes","requests":["Fix the failing checks."],"head":"{SHA}","repo":"SebastianV75/twoup"}}"#);
+    std::fs::write(dir.join("decision.json"), old).unwrap();
+    let mut s = opened(&fake);
+    reads(&fake, &mut s, "SUCCESS", "MERGEABLE", SHA);
+    let at = numbered(&s, 4);
+    assert_eq!((s.group(at), reply_4(&fake).1.as_str()), (Some(Group::Waiting), "changes\nFix the failing checks."));
+    reads(&fake, &mut s, "SUCCESS", "MERGEABLE", "abc1");
+    assert_eq!(s.group(at), Some(Group::Decide));
+}
+
+#[test]
+fn only_the_words_twoup_offers_can_be_solved_by_github() {
+    use flow::Fault::{Checks, Conflicts};
+    let fake = Fake::new("only");
+    let g = Pull { ci: Ci::Fail, fits: Fits::Conflicts, ..fake.inbox().pulls[0].clone() };
+    let only = |g: &Pull, said: &[&str]| flow::only(g, &["lint", "test"], &said.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+    let (fits, checks) = ("Resolve the conflicts with the base branch.", "Fix the failing checks: lint, test.");
+    assert_eq!(only(&g, &[&format!("{fits} {checks}")]), [Conflicts, Checks]);
+    // One of the two was erased, or the names came later than the words.
+    assert_eq!((only(&g, &[fits]), only(&g, &[checks]), only(&g, &["Fix the failing checks."])), (vec![Conflicts], vec![Checks], vec![Checks]));
+    // Anything else is for a person to judge.
+    for said in ["Fix the failing checks: lint.", "Fix the failing checks: lint, test. Rename the button.", "Fix the failing checks, and rename the button.", "Rename the button."] {
+        assert_eq!(only(&g, &[said]), [], "{said}");
+    }
+    assert_eq!(only(&g, &["The label is cut.", checks]), []);
+    let g = Pull { review: Review::Changes, ..g };
+    assert_eq!(only(&g, &[&flow::fix(&g, &["lint", "test"])]), [], "GitHub can't tell that a review was attended");
+    assert_eq!(only(&Pull { ci: Ci::Running, ..g }, &[checks]), []);
 }

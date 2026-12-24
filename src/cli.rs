@@ -484,7 +484,7 @@ fn turn(root: &Path, repo: &str, pr: u32) -> io::Result<fs::File> {
 /// The request for changes that `reply` would give now and the agent doesn't have.
 fn pending(root: &Path, repo: &str, pr: u32, old: Option<&Story>) -> Option<Decision> {
     let d = match old {
-        Some(s) => s.decision(root),
+        Some(s) => s.decision(root).filter(|d| !solved(root, repo, pr, d)),
         // Asked before anyone sent evidence. A push answers it, which `answer` knows.
         None => inbox::asked(root, repo, pr).and_then(|_| answer(root, repo, pr).ok().flatten()),
     };
@@ -530,11 +530,16 @@ fn metric(v: &str) -> Option<Number> {
     (!name.is_empty() && !shifted).then(|| Number { name: name.into(), before, after, unit, up: false })
 }
 
+/// What was asked is done, by the list GitHub gave last. The window says so by the same rule.
+fn solved(root: &Path, repo: &str, pr: u32, d: &Decision) -> bool {
+    github::listed_as(root, repo, pr).is_some_and(|g| d.solved(&g))
+}
+
 /// The answer that counts now, if there is one.
 pub fn answer(root: &Path, repo: &str, pr: u32) -> Result<Option<Decision>, String> {
     // A person can also ask for a fix on a pull request nobody sent evidence for.
     if let Some(s) = Story::load(root, repo, pr) {
-        return Ok(s.decision(root));
+        return Ok(s.decision(root).filter(|d| !solved(root, repo, pr, d)));
     }
     let asked = inbox::asked(root, repo, pr);
     // By its whole name: another repository could be called the same.
@@ -543,9 +548,10 @@ pub fn answer(root: &Path, repo: &str, pr: u32) -> Result<Option<Decision>, Stri
     if asked.is_none() && !matches!(now, Ok(Some(_))) {
         return Err(format!("{repo} #{pr} is not in the inbox{}", inbox::near(root, repo, pr)));
     }
+    let done = asked.as_ref().is_some_and(|d| solved(root, whole, pr, d));
     // A push answers a request, and one that is closed asks for nothing.
     let ended = inbox::ended(&inbox::folder(root, whole, pr)).is_some();
-    Ok(asked.filter(|d| d.merged || !ended && now.as_ref().map_or(true, |head| *head == d.head)))
+    Ok(asked.filter(|d| d.merged || !ended && !done && now.as_ref().map_or(true, |head| *head == d.head)))
 }
 
 #[cfg(test)]

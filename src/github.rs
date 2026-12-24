@@ -5,7 +5,7 @@
 //! What was read is kept next to the inbox, so the window opens with it and works without network.
 
 use crate::data::{Evidence, Pr};
-use crate::inbox::{self, There, Verdict, keep, now, read};
+use crate::inbox::{self, Decision, There, Verdict, keep, now, read};
 use rune::Waker;
 use rune_kit::diff::{FileDiff, FileStatus, parse};
 use serde::de::DeserializeOwned;
@@ -1128,6 +1128,33 @@ pub fn head(root: &Path, repo: &str, number: u32) -> Result<Option<String>, ()> 
     }
 }
 
+/// The pull request as the list said last, if only one can be meant.
+pub fn listed_as(root: &Path, repo: &str, number: u32) -> Option<Pull> {
+    let i: Inbox = read(&root.join("github/inbox.json"))?;
+    only_one(&i, repo, number).cloned()
+}
+
+fn only_one<'a>(i: &'a Inbox, repo: &str, number: u32) -> Option<&'a Pull> {
+    let mut found = i.pulls.iter().filter(|p| p.named(repo, number));
+    found.next().filter(|_| found.next().is_none())
+}
+
+/// Takes back the requests that are done, so none comes back if the same thing breaks again. It would
+/// look as if the agent had been asked about it.
+fn take_solved(root: &Path, i: &Inbox) {
+    let all = inbox::everything(root);
+    let stories = all.stories.iter().filter_map(|(s, d)| Some((s.repo.as_str(), s.pr, d.as_ref()?)));
+    let asked = all.asked.iter().filter_map(|(pr, d)| Some((d.repo.as_deref()?, *pr, d)));
+    for (repo, pr, d) in stories.chain(asked) {
+        let dir = inbox::folder(root, repo, pr);
+        // Another window may have answered since.
+        if only_one(i, repo, pr).is_some_and(|g| d.solved(g)) && read::<Decision>(&dir.join("decision.json")).as_ref() == Some(d) {
+            // If it can't be, it still doesn't count while GitHub says it is done.
+            let _ = inbox::answer(&dir, None);
+        }
+    }
+}
+
 const NEVER: Duration = Duration::from_secs(86_400);
 
 /// When to read the list next.
@@ -1224,6 +1251,9 @@ pub fn watch_list(dir: &Path, gh: impl Fn() -> Option<Gh>, looks: &Receiver<Look
                     let _ = keep(dir, "inbox.json", &i);
                 }
                 forget(dir, &i);
+                if let Some(root) = dir.parent() {
+                    take_solved(root, &i);
+                }
                 if let (None, Some(gh), Some(root)) = (until, gh(), dir.parent()) {
                     pace.until = follow(root, &gh, &i, last.as_ref());
                 }

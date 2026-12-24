@@ -902,7 +902,7 @@ fn a_mistyped_command_is_refused_and_a_long_wait_is_fine() {
     let dir = Dir::new("wait");
     dir.add(&["--metric", "Load,900,300,ms"]).unwrap();
     let s = inbox::load_all(&dir.0).remove(0);
-    let d = Decision { revision: s.revision, verdict: Verdict::Changes, requests: vec!["One\ntwo".into(), "Three".into()], head: None, repo: None, merged: false };
+    let d = Decision { revision: s.revision, verdict: Verdict::Changes, requests: vec!["One\ntwo".into(), "Three".into()], head: None, repo: None, merged: false, only: Vec::new() };
     inbox::answer(&inbox::folder(&dir.0, &s.repo, s.pr), Some(&d)).unwrap();
     let said = cli::reply(&strings(&["--repo", "acme/shop", "--pr", "7", "--wait", &u64::MAX.to_string()]), &dir.0).unwrap();
     assert_eq!(said.1, "changes\nOne\n  two\nThree");
@@ -951,7 +951,7 @@ fn sending_the_same_twice_asks_once_until_it_is_answered() {
     assert!(said.contains("already has this, as revision 1"), "{said}");
     assert_eq!((inbox::load_all(&dir.0)[0].revision, files()), (1, had));
     // After an answer it is a new question: the fix may be somewhere the captures don't show.
-    let d = Decision { revision: 1, verdict: Verdict::Changes, requests: vec!["Fix it".into()], head: None, repo: None, merged: false };
+    let d = Decision { revision: 1, verdict: Verdict::Changes, requests: vec!["Fix it".into()], head: None, repo: None, merged: false, only: Vec::new() };
     inbox::answer(&inbox::folder(&dir.0, "acme/shop", 7), Some(&d)).unwrap();
     assert_eq!(dir.reply().0, 0);
     assert!(dir.add(&args).unwrap().contains("revision 2."));
@@ -1022,7 +1022,7 @@ fn a_request_nobody_read_is_not_replaced_by_a_new_revision() {
 #[test]
 fn a_request_made_before_any_evidence_is_not_replaced_either() {
     let dir = Dir::new("unread-asked");
-    let d = Decision { revision: 0, verdict: Verdict::Changes, requests: vec!["Fix the checks".into()], head: None, repo: Some("acme/shop".into()), merged: false };
+    let d = Decision { revision: 0, verdict: Verdict::Changes, requests: vec!["Fix the checks".into()], head: None, repo: Some("acme/shop".into()), merged: false, only: Vec::new() };
     inbox::answer(&inbox::folder(&dir.0, "acme/shop", 7), Some(&d)).unwrap();
     let refused = dir.add(&["--metric", "Load,2,1,ms"]).unwrap_err();
     assert!(refused.contains("Fix the checks"), "{refused}");
@@ -1066,7 +1066,7 @@ fn an_answer_is_found_by_the_short_name_only_if_it_is_clear() {
     send("other/shop");
     let e = reply(&["--repo", "shop", "--pr", "7"]).unwrap_err();
     assert!(e.contains("acme/shop or other/shop"), "{e}");
-    let d = Decision { revision: 1, verdict: Verdict::Changes, requests: vec!["One\ntwo".into()], head: None, repo: None, merged: false };
+    let d = Decision { revision: 1, verdict: Verdict::Changes, requests: vec!["One\ntwo".into()], head: None, repo: None, merged: false, only: Vec::new() };
     inbox::answer(&inbox::folder(&dir.0, "acme/shop", 7), Some(&d)).unwrap();
     let (code, said) = reply(&["--json", "--repo", "acme/shop", "--pr", "7"]).unwrap();
     let v: serde_json::Value = serde_json::from_str(&said).unwrap();
@@ -1105,7 +1105,7 @@ fn an_option_without_its_value_does_not_take_the_next_one() {
     // Wait resolves canonical repo when a decision arrives mid-wait.
     let dir2 = Dir::new("wait-case");
     let d_dir = inbox::folder(&dir2.0, "Acme/Shop", 9);
-    let d = Decision { revision: 0, verdict: Verdict::Approved, requests: vec![], head: None, repo: Some("Acme/Shop".into()), merged: false };
+    let d = Decision { revision: 0, verdict: Verdict::Approved, requests: vec![], head: None, repo: Some("Acme/Shop".into()), merged: false, only: Vec::new() };
     inbox::answer(&d_dir, Some(&d)).unwrap();
     let (code, said) = cli::reply(&strings(&["--repo", "shop", "--pr", "9", "--json"]), &dir2.0).unwrap();
     let v: serde_json::Value = serde_json::from_str(&said).unwrap();
@@ -1133,7 +1133,7 @@ fn a_folder_in_other_capitals_keeps_its_story_and_its_answer() {
         let args = |asked: &str| strings(&["--repo", asked, "--pr", "7", "--title", "T", "--metric", "Load,2,1,ms"]);
         let away = || std::fs::rename(inbox::folder(&dir.0, repo, 7), inbox::folder(&dir.0, other, 7)).unwrap();
         cli::add(&args(repo), &dir.0).unwrap();
-        let d = Decision { revision: 1, verdict: Verdict::Approved, requests: vec![], head: None, repo: None, merged: false };
+        let d = Decision { revision: 1, verdict: Verdict::Approved, requests: vec![], head: None, repo: None, merged: false, only: Vec::new() };
         inbox::answer(&inbox::folder(&dir.0, repo, 7), Some(&d)).unwrap();
         away();
         assert_eq!(cli::reply(&strings(&["--repo", asked, "--pr", "7"]), &dir.0), Ok((0, "approved".into())), "{asked}");

@@ -638,7 +638,7 @@ fn an_answer_that_comes_late_decides_nothing_newer() {
     // New evidence, answered in another window, while the first review is on its way.
     add("B");
     let story = inbox::load_all(&f.0).remove(0);
-    let newer = Decision { revision: story.revision, verdict: Verdict::Changes, requests: vec!["No".into()], head: None, repo: None, merged: false };
+    let newer = Decision { revision: story.revision, verdict: Verdict::Changes, requests: vec!["No".into()], head: None, repo: None, merged: false, only: Vec::new() };
     let dir = inbox::folder(&f.0, "shop", 7);
     let all = inbox::load_all(&f.0);
     rt.update(move |s, _| {
@@ -818,7 +818,7 @@ fn one_that_was_merged_does_not_hide_another_with_its_number() {
     let f = Fake::new("o-same");
     crate::cli::add(&["--repo", "twoup", "--pr", "4", "--title", "T", "--ask", "A", "--agent", "G", "--metric", "Load,2,1,ms"].map(String::from), &f.0).unwrap();
     let story = inbox::load_all(&f.0).remove(0);
-    let d = Decision { revision: story.revision, verdict: Verdict::Approved, requests: Vec::new(), head: Some("abc123".into()), repo: None, merged: true };
+    let d = Decision { revision: story.revision, verdict: Verdict::Approved, requests: Vec::new(), head: Some("abc123".into()), repo: None, merged: true, only: Vec::new() };
     inbox::answer(&inbox::folder(&f.0, "twoup", 4), Some(&d)).unwrap();
     let mut s = f.app();
     s.receive(inbox::load_all(&f.0));
