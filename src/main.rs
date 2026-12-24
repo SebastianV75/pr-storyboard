@@ -120,6 +120,7 @@ pub struct Details {
     /// The commit the checks are about.
     pub checked: String,
     pub notes: Vec<github::Note>,
+    pub unseen: github::Unseen,
     pub trouble: Option<Trouble>,
     /// The issues it comes from. Nothing until they are read.
     pub request: Option<Request>,
@@ -984,7 +985,7 @@ impl App {
         let any = |e: &Evidence| match e {
             // They fail, so there are some, even if their names aren't here.
             Evidence::Checks => p.github.is_some_and(|g| g.ci == Ci::Fail) || !p.checks.is_empty() || d.is_some_and(|d| !d.checks.is_empty()),
-            Evidence::Comments => d.is_some_and(|d| !d.notes.is_empty()),
+            Evidence::Comments => d.is_some_and(|d| !d.notes.is_empty() || d.unseen != github::Unseen::Nothing),
             _ => true,
         };
         (0..p.evidence.len()).filter(|&i| any(&p.evidence[i]) || i == self.tab && !self.shut).collect()
@@ -1100,7 +1101,7 @@ impl App {
                 let same = !asked && d.trouble == trouble && detail.is_none();
                 d.trouble = trouble;
                 if let Some(new) = detail {
-                    (d.checks, d.checked, d.notes) = (new.checks, new.checked, new.notes);
+                    (d.checks, d.checked, d.notes, d.unseen) = (new.checks, new.checked, new.notes, new.unseen);
                     d.head = Some(new.head).filter(|h| !h.is_empty());
                     // Setting the same code again would scroll it back to the start.
                     if self.diffs[at].files() != new.files {

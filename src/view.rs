@@ -3,7 +3,7 @@
 use crate::capture;
 use crate::data::{Capture, Evidence, Met, Status};
 use crate::flow::{self, Group, Step};
-use crate::github::{self, Trouble};
+use crate::github::{self, Trouble, Unseen};
 use crate::outbox::{Failure, Stage};
 use crate::theme::*;
 use crate::ui::*;
@@ -1390,11 +1390,11 @@ fn checks(s: &App, t: &Theme) -> El {
 /// What people and bots wrote about it on GitHub, newest first.
 fn notes(s: &App, t: &Theme) -> El {
     const MOST: usize = 8;
-    let all = s.github.details.get(&s.sel).map_or(&[][..], |d| &d.notes);
+    let (all, unseen) = s.github.details.get(&s.sel).map_or((&[][..], Unseen::Nothing), |d| (&d.notes, d.unseen));
     let mut e = col().w_full();
     // The page sends people here for the warnings it has no room for.
     let shown: Vec<_> = all.iter().enumerate().filter(|(i, n)| *i < MOST || n.alarm).map(|(_, n)| n).collect();
-    let more = all.len() - shown.len();
+    let more = all.len() - shown.len() + if let Unseen::Older(n) = unseen { n } else { 0 };
     for n in shown {
         e = e.child(
             row()
@@ -1408,7 +1408,14 @@ fn notes(s: &App, t: &Theme) -> El {
                 .children((!n.place.is_empty()).then(|| text(n.place.clone()).font(MONO.lh(19.0)).color(t.text_3).truncate().max_w(240.0))),
         );
     }
-    e.children((more > 0).then(|| text(format!("{more} more on GitHub")).font(SMALL).color(t.text_3).pt(10.0)))
+    e = e.children((more > 0).then(|| text(format!("{more} more on GitHub")).font(SMALL).color(t.text_3).pt(10.0)));
+    let unread = match unseen {
+        Unseen::Nothing => None,
+        // A warning among those would not be on this page.
+        Unseen::Older(n) => Some(format!("Twoup didn't read {n} of them, so look there for security warnings")),
+        Unseen::Newest => Some("Twoup couldn't read the newest comments. Look for them on GitHub".into()),
+    };
+    e.children(unread.map(|said| text(said).key("notes-unseen").font(BODY).color(t.text_2).wrap().pt(4.0)))
 }
 
 /// Whether asking again may help.

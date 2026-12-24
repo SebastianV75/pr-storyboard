@@ -57,6 +57,8 @@ case "$*" in
   ;;
 *closingIssuesReferences*) name=request ;;
 *"query states"*) name=states ;;
+# Only asked about a long conversation, and a test that has one says what is in it.
+*"query newest"*) name=newest ;;
 *graphql*number=*)
   name=one-$(printf '%s' "$*" | sed 's/.*number=\([0-9]*\).*/\1/' | tail -n 1)
   one=$(cat "$dir/$name.json" 2>/dev/null || cat "$recorded/$name.json")
