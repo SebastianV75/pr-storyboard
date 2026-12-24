@@ -84,6 +84,7 @@ One controller owns the position, `x`, as a percentage of the window's width. Se
 - Dragging adds an offset that fades with the scroll, as on wide screens. Vertical scrolling always wins over a drag (`touch-action: pan-y`).
 - Paired headings stack, left half first. In the hero, the "In this sample…" sentence goes right under the stage. In Answer, the request goes above the terminal.
 - Captures are drawn for a narrow page (client and amount columns, both export buttons, the filters and the count). They are not a slice of the wide one.
+- With large text (a window narrower than 17 of the person's own letters), what stands side by side takes more rows: the menu, the sample buttons, and the number and its unit, which start under the handle. The sides of the page stay at 16px. The letters keep the size the person chose.
 - Queue rests at 4%, so the sorted list can be read whole. Numbers rests at 58%, so 310 fits.
 
 ### Reduced motion or no scripts

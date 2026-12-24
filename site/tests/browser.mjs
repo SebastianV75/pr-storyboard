@@ -54,3 +54,10 @@ export async function open(options, command) {
     throw e;
   }
 }
+
+/** The size of letter that a person sets in the browser. It is not zoom: the window stays as wide. */
+export async function setLetters(page, size) {
+  const session = await page.context().newCDPSession(page);
+  await session.send("Page.enable");
+  await session.send("Page.setFontSizes", { fontSizes: { standard: size, fixed: Math.round((size * 13) / 16) } });
+}

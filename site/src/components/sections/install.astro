@@ -34,8 +34,8 @@ const setup = "twoup setup";
         files ? (
           <>
             <div class="flex flex-wrap gap-2">
-              <a href={files.linux} class={buttonVariants({ size: "lg", className: "pointer-coarse:h-11" })}>Linux .tar.gz</a>
-              <a href={files.macos} class={buttonVariants({ size: "lg", className: "pointer-coarse:h-11" })}>macOS .dmg</a>
+              <a href={files.linux} class={buttonVariants({ size: "lg", className: "pointer-coarse:min-h-11" })}>Linux .tar.gz</a>
+              <a href={files.macos} class={buttonVariants({ size: "lg", className: "pointer-coarse:min-h-11" })}>macOS .dmg</a>
             </div>
             <p class="text-pretty text-soft">
               On Linux, unpack it and run <code class="type-data whitespace-nowrap">./install.sh</code>. The macOS app isn’t notarized, so the first time you have to allow it in System Settings, and the <code class="type-data">twoup</code> command takes one more step. <TextLink href={`${repo}#install`}>Install steps</TextLink>
