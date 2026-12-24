@@ -43,6 +43,7 @@ pub fn too_much(e: &Trouble, took: Duration) -> bool {
 }
 /// The description is cut here, in characters, so the evidence stays in the window.
 const LONG: usize = 320;
+/// Why GitHub said no is cut here, in characters: room for every rule of a branch, not for an endless answer.
 const REASON: usize = 2000;
 
 /// What a [`Pull`] is made of.
@@ -151,14 +152,15 @@ pub enum Trouble {
 }
 
 impl Trouble {
+    /// In one line. The whole reason of a decision that came back is on its page.
     pub fn say(&self) -> String {
         match self {
             Trouble::Missing => "Install GitHub CLI (gh) to see your pull requests".into(),
             Trouble::SignedOut => "Run gh auth login to see your pull requests".into(),
             Trouble::Offline => "Can't reach GitHub".into(),
             Trouble::Limited(until) => format!("GitHub's hourly limit is close. Trying again in {} min", until.saturating_sub(now()).div_ceil(60).max(1)),
-            Trouble::Refused(status, why) => format!("GitHub: {why} ({status})"),
-            Trouble::Other(why) => format!("GitHub: {why}"),
+            Trouble::Refused(status, why) => format!("GitHub: {} ({status})", brief(why)),
+            Trouble::Other(why) => format!("GitHub: {}", brief(why)),
         }
     }
 }
@@ -652,14 +654,14 @@ fn judge(code: Option<i32>, out: &str, err: &str) -> Result<Answer, Trouble> {
     let said = || {
         let v: Value = serde_json::from_str(&a.body).unwrap_or_default();
         // Some answers keep the reason in a list, under a message that only says it failed.
-        let e = &v["errors"][0];
-        let why = e.as_str().or(e["message"].as_str()).or(v["message"].as_str()).unwrap_or("no reason given");
-        short(why, 160)
+        let list: Vec<&str> = v["errors"].as_array().into_iter().flatten().filter_map(|e| e.as_str().or(e["message"].as_str())).collect();
+        let why = if list.is_empty() { v["message"].as_str().unwrap_or("no reason given").to_owned() } else { list.join("\n") };
+        reason(&why)
     };
     match a.status {
         200..300 | 304 => Ok(a),
         401 => Err(Trouble::SignedOut),
-        403 | 429 if a.spent || said().to_lowercase().contains("rate limit") => Err(Trouble::Limited(a.until.unwrap_or(now() + SOON))),
+        403 | 429 if a.spent || brief(&said()).to_lowercase().contains("rate limit") => Err(Trouble::Limited(a.until.unwrap_or(now() + SOON))),
         500.. => Err(Trouble::Other(format!("it is having problems ({})", a.status))),
         s => Err(Trouble::Refused(s, said())),
     }
@@ -724,7 +726,7 @@ fn listed(body: &str) -> Result<Inbox, Trouble> {
 
 /// Why something is not in an answer, from the error that came with it.
 pub fn left_out(error: &Value, or: &str) -> Trouble {
-    let said = short(error["message"].as_str().unwrap_or(or), 160);
+    let said = reason(error["message"].as_str().unwrap_or(or));
     match error["type"].as_str() {
         Some("RATE_LIMITED" | "RATE_LIMIT") => Trouble::Limited(now() + LATE),
         Some("NOT_FOUND") => Trouble::Refused(404, said),
@@ -891,6 +893,16 @@ fn pull(v: &Value, login: &str) -> Option<Pull> {
             _ => Review::None,
         },
     })
+}
+
+/// Why GitHub said no, whole, with each of its reasons on a line.
+fn reason(s: &str) -> String {
+    short(&s.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n"), REASON)
+}
+
+/// The start of a reason, for where only a line fits.
+pub fn brief(s: &str) -> String {
+    short(&s.split_whitespace().collect::<Vec<_>>().join(" "), 160)
 }
 
 fn short(s: &str, most: usize) -> String {
