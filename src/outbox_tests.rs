@@ -1343,6 +1343,31 @@ fn deciding_again_offers_what_arrived_without_writing_it_down() {
 }
 
 #[test]
+fn approving_after_a_request_that_arrived_does_not_make_it_a_draft() {
+    // The approval still waits when the window closes, or was undone.
+    for undone in [false, true] {
+        let f = Fake::new(&format!("o-arrived-approved-{undone}"));
+        let mut rt = open(&f, 7);
+        let at = rt.state.sel;
+        write_and_send(&mut rt, "Say why");
+        send_all(&mut rt);
+        rt.update(move |s, _| {
+            s.open(at);
+            s.decide_again();
+        });
+        press(&mut rt, "a");
+        assert!(rt.state.outbox.last_waiting().is_some());
+        if undone {
+            press(&mut rt, "z");
+            assert!(rt.state.outbox.last_waiting().is_none());
+        }
+        rt.update(|s, _| s.closing());
+        assert!(!f.0.join("drafts.json").exists(), "undone: {undone}");
+        assert_eq!(sent(&f).len(), 1);
+    }
+}
+
+#[test]
 fn a_request_nobody_could_confirm_goes_again_in_the_same_words() {
     // The connection is lost, or the app closes before the answer comes.
     for closes in [false, true] {

@@ -424,7 +424,8 @@ impl App {
         let to = story.map_or_else(|| (g.repo.clone(), g.number), |s| (s.repo.clone(), s.pr));
         self.outbox.next += 1;
         let job = Job { id: self.outbox.next, pull: g.clone(), login, act, warned, accepted, before: self.outbox.returned.get(&at).cloned(), to, answer };
-        if matches!(job.act, Act::Request(_)) {
+        let request = matches!(job.act, Act::Request(_));
+        if request {
             self.compare_from_now();
         }
         self.resume(at);
@@ -445,7 +446,9 @@ impl App {
             s.outbox.orders.push(Order { at, job, stage: Stage::Waiting, left: WAIT, seen: None });
         });
         // Also if it is the same as one that arrived before: this one hasn't.
-        self.drafts.entry(at).and_modify(|d| d.arrived = false);
+        if request {
+            self.drafts.entry(at).and_modify(|d| d.arrived = false);
+        }
     }
 
     /// Takes a decision back before it is sent. Returns whether it was in time.
