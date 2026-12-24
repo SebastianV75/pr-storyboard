@@ -43,6 +43,7 @@ pub fn too_much(e: &Trouble, took: Duration) -> bool {
 }
 /// The description is cut here, in characters, so the evidence stays in the window.
 const LONG: usize = 320;
+const REASON: usize = 2000;
 
 /// What a [`Pull`] is made of.
 macro_rules! fields {
