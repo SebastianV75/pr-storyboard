@@ -42,7 +42,9 @@ add
 
 It needs --after, a --metric, or both. Twoup keeps its own copy of the captures. Sending again makes a
 new revision, which asks the person again: what you leave out of --title, --ask, --agent and --before
-stays as it was (--before \"\" removes it). Sending the same twice before an answer changes nothing.
+stays as it was (--before \"\" removes it). --after, --metric and --mark are not kept, since a new commit
+may have changed them: send again those that still count, in one add. It says which ones it left out.
+Sending the same twice before an answer changes nothing.
 While a request for changes is unread, add sends nothing and prints it: read it with reply first.
 ";
 
@@ -90,7 +92,8 @@ branch of the pull request, after opening it:
    If it prints a warning, fix that and run it again.
 2. twoup reply --wait 600
    If your tool stops commands sooner, wait less and run it again while it says \"waiting\".
-   \"changes\": make them, push, and run add with --after; it remembers the rest.
+   \"changes\": make them, push, and run add with --after and any --metric, measured again; it keeps
+   --ask and --before, and says what else it left out.
    \"approved\": it is still open; merging is up to the person. \"merged\": they merged it.
    \"closed\": it was closed without merging; stop there.
 
@@ -351,9 +354,12 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
 
     let dir = inbox::folder(root, repo, pr);
     fs::create_dir_all(&dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
-    let was = old.as_ref().and_then(|s| s.before.as_ref()).filter(|_| after.is_some() && !p.iter().any(|(n, _)| *n == "before"));
-    let was = was.map(|s| dir.join(Path::new(&s.file).file_name().unwrap_or_default()).display().to_string()).filter(|f| Path::new(f).is_file());
-    let before = before.or(was.as_deref());
+    let removed = before.is_none() && p.iter().any(|(n, _)| *n == "before");
+    let had = old.as_ref().and_then(|s| s.before.as_ref()).filter(|_| before.is_none() && !removed);
+    let was = had.map(|s| (dir.join(Path::new(&s.file).file_name().unwrap_or_default()), s.size)).filter(|(f, _)| f.is_file());
+    let from = was.as_ref().map(|(f, _)| f.display().to_string());
+    // Without a capture to compare it with, it is only kept for the next one.
+    let before = before.or(from.as_deref()).filter(|_| after.is_some());
     let revision = old.as_ref().map_or(1, |s| s.revision + 1);
     // New names each time, so the window never shows a file while it is being replaced.
     let take = |from: Option<&str>, side: &str| -> Result<Option<(Shot, shoot::Pixels, f32)>, String> {
@@ -374,6 +380,12 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
         (b.join().unwrap_or_else(|_| Err("the capture failed".into())), a)
     });
     let (b, a) = (b?, a?);
+    let mut kept = b.as_ref().map(|b| b.0.clone());
+    if let Some((from, size)) = was.as_ref().filter(|_| after.is_none()) {
+        let file = format!("before-{revision}.png");
+        fs::copy(from, dir.join(&file)).map_err(|e| format!("can't keep the capture from before: {e}"))?;
+        kept = Some(Shot { file, size: *size });
+    }
 
     let named = !regions.is_empty();
     let mut notes = Vec::new();
@@ -422,7 +434,7 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
         agent,
         revision,
         added: inbox::now(),
-        before: b.map(|b| b.0),
+        before: kept,
         after: a.map(|a| a.0),
         regions,
         named,
@@ -438,6 +450,7 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
         let requests = d.requests.iter().map(|r| format!("\n  {}", r.replace('\n', "\n  "))).collect::<String>();
         return Err(format!("{repo} #{pr} has a request you haven't read, so nothing was sent:{requests}\nRead it with: twoup reply --repo {repo} --pr {pr}\nThen make the changes and run add again"));
     }
+    let left = old.as_ref().and_then(|o| left_out(o, &story, removed));
     // Sent again because the first time seemed to fail, perhaps. The person is not asked twice.
     let again = old.filter(|o| o.decision(root).is_none() && repeats(&dir, o, &story));
     let revision = again.as_ref().map_or(revision, |o| o.revision);
@@ -456,8 +469,10 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
             let _ = fs::remove_file(dir.join(format!("{side}-{}.png", revision.saturating_sub(2))));
         }
         if was.is_some() {
-            notes.insert(0, "Before is still the page from the first time you sent it.".to_owned());
+            let said = if after.is_some() { "Before is still the page from the first time you sent it." } else { "The capture from before is kept for the next --after." };
+            notes.insert(0, said.to_owned());
         }
+        notes.extend(left);
     }
     // It only helps to find the agent again, so sending doesn't fail for it.
     let _ = env::current_dir().and_then(|at| wake::learn(root, repo, &at));
@@ -480,6 +495,38 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
         said += &format!("\n{n}");
     }
     Ok(format!("{said}\nRead the answer with: twoup reply --repo {repo} --pr {pr} --wait 600"))
+}
+
+/// What `old` showed and `new` doesn't, and how to send it. Only what the agent sent, not what was found
+/// by comparing. `removed` is that it took the capture from before out itself.
+fn left_out(old: &Story, new: &Story, removed: bool) -> Option<String> {
+    let (mut what, mut with) = (Vec::new(), Vec::new());
+    let mut lost = |name: String, option: &'static str| {
+        what.push(name);
+        if !with.contains(&option) {
+            with.push(option);
+        }
+    };
+    if old.before.is_some() && new.before.is_none() && !removed {
+        lost("the capture from before, whose file is gone".into(), "--before");
+    }
+    if old.after.is_some() && new.after.is_none() {
+        lost("the capture from after".into(), "--after");
+    }
+    for m in old.metrics.iter().filter(|m| !new.metrics.iter().any(|n| n.name == m.name)) {
+        lost(format!("the measurement \"{}\"", m.name), if m.up { "--metric-up" } else { "--metric" });
+    }
+    for r in old.regions.iter().filter(|r| old.named && !new.regions.iter().any(|n| n.label == r.label)) {
+        lost(format!("the mark \"{}\"", r.label), "--mark");
+    }
+    (!what.is_empty()).then(|| {
+        format!(
+            "Left out from revision {}, since it may no longer be true: {}. To show it, take it again and run add with {} and all you sent now.",
+            old.revision,
+            what.join(", "),
+            with.join(", ")
+        )
+    })
 }
 
 /// Waits until no other `add` is working on this pull request. The lock is next to its folder, which may

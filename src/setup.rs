@@ -16,6 +16,9 @@ const OPEN: &str = "<!-- twoup:start";
 const END: &str = "<!-- twoup:end -->";
 /// The heading of the text that `twoup guide` prints, for those who pasted it by hand.
 const HEADING: &str = "## Show visual changes in Twoup";
+/// The texts of `twoup guide` that were handed out before, for those who pasted them. When `GUIDE`
+/// changes after a release, the released one is added here.
+const OLDER: [&str; 2] = [include_str!("guides/0.1.0.md"), include_str!("guides/before-0.2.0.md")];
 const FILES: [&str; 3] = ["AGENTS.md", "CLAUDE.md", ".claude/CLAUDE.md"];
 /// Temporary name of a file being written.
 const PART: &str = "twoup-part";
@@ -351,19 +354,20 @@ fn bare(line: &str) -> &str {
     l.strip_suffix('\r').unwrap_or(l)
 }
 
-/// Where the text of `twoup guide` was pasted, however its lines end. Without the end of the last one.
+/// Where the text of `twoup guide`, of this version or an older one, was pasted, however its lines end. Without the end of the last one.
 fn copies(s: &str) -> Vec<(usize, usize)> {
     let starts = prose(s).into_iter().filter(|(_, l)| bare(l) == HEADING);
-    starts.filter_map(|(a, _)| {
+    let copy = |a: usize, guide: &str| {
         let (mut b, mut lines) = (a, s[a..].split_inclusive('\n'));
         let mut end = a;
-        for g in GUIDE.lines() {
+        for g in guide.lines() {
             let l = lines.next().filter(|l| bare(l) == g)?;
             end = b + g.len();
             b += l.len();
         }
         Some((a, end))
-    }).collect()
+    };
+    starts.filter_map(|(a, _)| [GUIDE].iter().chain(&OLDER).find_map(|g| copy(a, g))).collect()
 }
 
 /// Without the end of a line it starts with.
