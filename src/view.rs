@@ -3,7 +3,7 @@
 use crate::capture;
 use crate::data::{Capture, Evidence, Met, Status};
 use crate::flow::{self, Group, Step};
-use crate::github::{self, Trouble, Unseen};
+use crate::github::{self, Missed, Trouble, Unseen};
 use crate::outbox::{Failure, Stage};
 use crate::theme::*;
 use crate::ui::*;
@@ -1349,6 +1349,13 @@ fn checks(s: &App, t: &Theme) -> El {
             None => "GitHub didn't say which checks there are".into(),
         }),
     };
+    let missed = match d.map(|d| d.missed) {
+        _ if old || all.is_empty() => None,
+        Some(Missed::Unread) => Some("Twoup couldn't read all the checks that fail. Look for the rest on GitHub".to_owned()),
+        Some(Missed::Replaced) => Some("GitHub still counts a check that failed before and was run again. None fails in its last run".into()),
+        _ => None,
+    };
+    let said = said.or(missed);
     let stuck = said.is_some() && d.is_some_and(|d| retry(d.trouble.as_ref()));
     let mut e = col().w_full().children(said.map(|w| text(w).key("checks-note").role("status").live_region(LiveRegion::Polite).font(BODY).color(t.text_2).wrap().pb(10.0)));
     e = e.children(stuck.then(|| again(s, t, "checks-again", "Try again").mb(10.0)));

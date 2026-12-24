@@ -441,6 +441,179 @@ fn an_early_security_warning_stays_when_the_conversation_grows() {
     assert!(rt.presented("alarms").is_some() && words(&mut rt).contains("it logs the token"));
 }
 
+/// A run of a check as REST tells about it.
+fn run(id: usize, name: &str, conclusion: &str) -> Value {
+    json!({ "id": id, "name": name, "conclusion": conclusion, "html_url": format!("https://github.com/a/b/actions/runs/1/job/{id}") })
+}
+
+/// The runs of one time a workflow ran, as GraphQL tells about them: which ones fail, and the last ones.
+fn suite(workflow: Option<u32>, runs: &[(usize, &str, &str)]) -> Value {
+    let node = |&(id, name, conclusion): &(usize, &str, &str)| json!({ "databaseId": id, "name": name, "conclusion": conclusion, "url": format!("https://github.com/a/b/runs/{id}") });
+    let bad: Vec<_> = runs.iter().filter(|r| !["SUCCESS", "NEUTRAL", "SKIPPED", ""].contains(&r.2)).map(node).collect();
+    json!({
+        "app": { "databaseId": 15368 },
+        "workflowRun": workflow.map(|w| json!({ "event": "pull_request", "workflow": { "databaseId": w } })),
+        "bad": { "totalCount": bad.len(), "nodes": bad },
+        "last": { "nodes": runs.iter().map(node).collect::<Vec<_>>() },
+    })
+}
+
+/// What GitHub answers when asked for the checks that fail.
+fn failing_is(fake: &Fake, suites: &[Value], statuses: &[(String, &str)]) {
+    let contexts: Vec<_> = statuses.iter().map(|(context, state)| json!({ "context": context, "state": state.to_uppercase() })).collect();
+    let commit = json!({ "checkSuites": { "totalCount": suites.len(), "nodes": suites }, "status": { "contexts": contexts } });
+    fake.set("failing.json", &json!({ "data": { "repository": { "object": commit } } }).to_string());
+}
+
+/// `n` check runs, newest first as GitHub gives them. The ones at these places fail, counted from 1.
+fn many_runs(fake: &Fake, n: usize, bad: &[usize]) {
+    let name = |i: usize| if bad.contains(&i) { format!("broken {i}") } else { format!("fine {i}") };
+    let ends = |i: usize| if bad.contains(&i) { "failure" } else { "success" };
+    let all: Vec<_> = (1..=n).map(|i| run(9000 - i, &name(i), ends(i))).collect();
+    fake.set("check-runs.json", &json!({ "total_count": n, "check_runs": all[..n.min(100)] }).to_string());
+    let suites: Vec<_> = bad.iter().map(|&i| suite(Some(i as u32), &[(9000 - i, &name(i), "FAILURE")])).collect();
+    failing_is(fake, &suites, &[]);
+}
+
+/// `n` statuses, where the ones at these places fail.
+fn many_statuses(fake: &Fake, n: usize, bad: &[usize]) {
+    let all: Vec<_> = (1..=n).map(|i| if bad.contains(&i) { (format!("broken {i}"), "error") } else { (format!("fine {i}"), "success") }).collect();
+    let page: Vec<_> = all.iter().take(100).map(|(context, state)| json!({ "context": context, "state": state })).collect();
+    fake.set("status.json", &json!({ "total_count": n, "statuses": page }).to_string());
+    failing_is(fake, &[], &all);
+}
+
+/// Opens #4 with its checks failing. Returns the window's state on the tab of the checks, and how many calls that took.
+fn red(fake: &Fake) -> (App, usize) {
+    let (mut s, i) = with(fake, 4, |p| p.ci = Ci::Fail);
+    let before = fake.calls().len();
+    s.hear(read_pull(fake, i.pulls.iter().find(|p| p.number == 4).unwrap()));
+    let calls = fake.calls().len() - before;
+    let tab = s.tabs().into_iter().find(|&t| s.pr().evidence[t].name() == "Checks").unwrap();
+    s.show(tab);
+    (s, calls)
+}
+
+const UNREAD: &str = "Twoup couldn't read all the checks that fail";
+
+#[test]
+fn every_check_that_fails_is_named_however_many_there_are() {
+    // How many there are, which ones fail, and the calls that takes.
+    let cases: [(usize, &[usize], usize); 5] = [(99, &[99], 6), (100, &[100], 7), (101, &[101], 7), (288, &[3, 100, 101, 250], 7), (100, &[1], 7)];
+    for (kind, fill) in [("runs", many_runs as fn(&Fake, usize, &[usize])), ("statuses", many_statuses as fn(&Fake, usize, &[usize]))] {
+        for (n, bad, calls) in cases {
+            let fake = Fake::new(&format!("checks-{kind}-{n}-{}", bad[0]));
+            fake.set("check-runs.json", r#"{"total_count":0,"check_runs":[]}"#);
+            fill(&fake, n, bad);
+            let (mut s, asked) = red(&fake);
+            let names: Vec<_> = bad.iter().map(|i| format!("broken {i}")).collect();
+            assert_eq!(s.failed(s.sel), names, "{kind} {n}");
+            assert_eq!(asked, calls, "{kind} {n}");
+            s.start_request();
+            assert_eq!(s.note.text.to_string(), format!("Fix the failing checks: {}.", names.join(", ")));
+            s.composing = false;
+            let mut rt = window(s, (1440.0, 900.0));
+            let said = words(&mut rt);
+            assert!(!said.contains(UNREAD), "{said}");
+            for name in names {
+                assert!(rt.presented(&format!("why-{name}")).is_some(), "{kind} {n}: {name}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_check_that_passed_when_it_ran_again_does_not_fail() {
+    let fake = Fake::new("checks-again");
+    // The first page has the failure too: GitHub counts it while the commit is the same.
+    let mut page: Vec<_> = (1..=99).map(|i| run(9000 - i, &format!("fine {i}"), "success")).collect();
+    page.push(run(50, "again", "failure"));
+    fake.set("check-runs.json", &json!({ "total_count": 104, "check_runs": page }).to_string());
+    let again = suite(Some(1), &[(60, "again", "SUCCESS"), (61, "still", "FAILURE"), (62, "runs now", "")]);
+    let first = suite(Some(1), &[(50, "again", "FAILURE"), (51, "still", "FAILURE"), (52, "runs now", "FAILURE"), (53, "only then", "CANCELLED")]);
+    // Another workflow may use the same name, and so may two jobs of one.
+    let other = suite(Some(2), &[(40, "again", "FAILURE")]);
+    let twins = suite(Some(3), &[(30, "twin", "FAILURE"), (31, "twin", "SKIPPED")]);
+    // Without a workflow there is no telling whether it is the same check.
+    let (app, app_later) = (suite(None, &[(20, "app", "FAILURE")]), suite(None, &[(21, "app", "SUCCESS")]));
+    failing_is(&fake, &[first.clone(), again, other, twins, app, app_later], &[]);
+    let (s, _) = red(&fake);
+    let mut failed = s.failed(s.sel);
+    failed.sort_unstable();
+    assert_eq!(failed, ["again", "app", "only then", "still", "twin"]);
+    let d = &s.github.details[&s.sel];
+    assert_eq!(d.checks.iter().find(|c| c.name == "again" && c.passed == Some(false)).unwrap().url.as_deref(), Some("https://github.com/a/b/runs/40"));
+
+    // Run again after the newer one, the older one is the last.
+    let late = suite(Some(1), &[(70, "again", "FAILURE")]);
+    failing_is(&fake, &[late, suite(Some(1), &[(60, "again", "SUCCESS")])], &[]);
+    let (s, _) = red(&fake);
+    assert_eq!(s.failed(s.sel), ["again"]);
+
+    // With nothing left that fails, the tab says why GitHub still does.
+    failing_is(&fake, &[suite(Some(1), &[(50, "again", "FAILURE")]), suite(Some(1), &[(60, "again", "SUCCESS")])], &[]);
+    let (mut s, _) = red(&fake);
+    assert!(s.failed(s.sel).is_empty());
+    s.start_request();
+    assert_eq!(s.note.text.to_string(), "Fix the failing checks.");
+    s.composing = false;
+    assert!(words(&mut window(s, (960.0, 600.0))).contains("GitHub still counts a check that failed before and was run again"));
+}
+
+#[test]
+fn failing_checks_that_cant_be_read_are_said() {
+    let wrong = r#"{"data":{"repository":null},"errors":[{"message":"Something went wrong"}]}"#;
+    let fake = Fake::new("checks-cut");
+    many_runs(&fake, 150, &[2, 120]);
+    let good = fs::read_to_string(fake.0.join("failing.json")).unwrap();
+    fake.set("failing.json", wrong);
+    let (s, _) = red(&fake);
+    assert_eq!(s.failed(s.sel), ["broken 2"], "what the first page has");
+    assert!(words(&mut window(s, (960.0, 600.0))).contains(UNREAD));
+
+    // It is asked for again, and what an older version kept is completed without waiting for a change.
+    let p = Pull { ci: Ci::Fail, ..fake.inbox().pulls.remove(0) };
+    let names = |k: &Kept| k.detail().checks.iter().filter(|c| c.passed == Some(false)).map(|c| c.name.clone()).collect::<Vec<_>>();
+    let mut k = Kept::default();
+    fake.files_of(&p.head_sha);
+    assert_eq!(k.refresh(&fake.gh(), &p).2, Some(Trouble::Other("Something went wrong".into())));
+    assert_eq!((k.old(&p), k.detail().missed), ((false, true), Missed::Unread));
+    fake.set("failing.json", &good);
+    assert_eq!(k.refresh(&fake.gh(), &p), (true, None, None));
+    assert_eq!((k.old(&p), k.detail().missed, names(&k)), ((false, false), Missed::Nothing, vec!["broken 2".into(), "broken 120".into()]));
+    let mut old = serde_json::to_value(&k).unwrap();
+    old.as_object_mut().unwrap().retain(|k, _| k != "failing" && k != "unnamed");
+    old["statuses"]["body"].as_object_mut().unwrap().remove("total_count");
+    let mut k: Kept = serde_json::from_value(old).unwrap();
+    assert_eq!((k.old(&p), k.detail().missed), ((false, true), Missed::Unread));
+    assert_eq!(k.refresh(&fake.gh(), &p), (true, None, None));
+    assert_eq!((k.old(&p), names(&k).len()), ((false, false), 2));
+
+    // Nothing is asked without a reason: they pass now, or it is another commit.
+    let before = fake.calls().len();
+    assert_eq!(k.refresh(&fake.gh(), &Pull { ci: Ci::Pass, ..p.clone() }).2, None);
+    assert!(fake.calls()[before..].iter().all(|c| !c.contains("query failing")));
+    assert_eq!(k.detail().missed, Missed::Nothing);
+
+    // More than one answer holds: of one workflow, of workflows, or of statuses.
+    let whole: Value = serde_json::from_str(&good).unwrap();
+    for (at, v) in [("/checkSuites/totalCount", json!(101)), ("/checkSuites/nodes/0/bad/totalCount", json!(101)), ("/checkSuites/nodes/1", Value::Null)] {
+        let mut cut = whole.clone();
+        *cut.pointer_mut(&format!("/data/repository/object{at}")).unwrap() = v;
+        fake.set("failing.json", &cut.to_string());
+        let mut k = Kept::default();
+        assert_eq!(k.refresh(&fake.gh(), &p).2, None);
+        assert_eq!((k.detail().missed, names(&k)[0].as_str()), (Missed::Unread, "broken 2"), "{at}");
+    }
+    many_statuses(&fake, 150, &[2]);
+    let mut cut: Value = serde_json::from_str(&fs::read_to_string(fake.0.join("failing.json")).unwrap()).unwrap();
+    cut["data"]["repository"]["object"]["status"]["contexts"].as_array_mut().unwrap().truncate(100);
+    fake.set("failing.json", &cut.to_string());
+    let mut k = Kept::default();
+    assert_eq!(k.refresh(&fake.gh(), &p).2, None);
+    assert_eq!(k.detail().missed, Missed::Unread);
+}
+
 #[test]
 fn looking_never_writes() {
     let fake = Fake::new("reads");
@@ -872,6 +1045,7 @@ fn the_checks_that_fail_are_named_and_say_why() {
             checks: vec![check("build", Some(true), None), check("lint", Some(false), Some("https://github.com/a/b/runs/1")), check("types", Some(false), None), check("e2e", Some(false), None), check("deploy", Some(false), None)],
             notes: Vec::new(),
             unseen: Unseen::Nothing,
+            missed: Missed::Nothing,
         }),
         trouble: None,
     });
