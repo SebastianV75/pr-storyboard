@@ -1,7 +1,7 @@
 //! Takes the captures: a page address or an HTML file is opened in Chromium without a window, an
 //! image is used as it is. Then the two are compared to find what changed.
 
-use rune::ImageCache;
+use rune::{ImageCache, ImageLimits, RasterFormat};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -115,6 +115,33 @@ pub fn open(path: &Path) -> Result<Pixels, String> {
     let img = ImageCache::new(Arc::new(|| {})).load(bytes);
     img.wait().map_err(|e| format!("{} is not an image: {e}", path.display()))?;
     img.with_mip(0, |w, h, px| Pixels { size: [w, h], rgba: px.to_vec() }).ok_or_else(|| "empty image".into())
+}
+
+/// Why a picture that `open` didn't take is too large, if that is why. It says how large it is and the
+/// most it can be, which are the limits of Rune: the memory a PNG takes, and the sides of the others.
+pub fn too_large(path: &Path) -> Option<String> {
+    const MEMORY: u64 = 256 << 20;
+    let bytes = fs::read(path).ok()?;
+    // Without limits, to learn the size of what is over them.
+    let any = ImageLimits::new().with_max_source_side(u32::MAX).with_max_source_pixels(u64::MAX).with_max_source_alloc(u64::MAX);
+    let (info, format) = rune::probe_raster_with_format(&bytes, any).ok()?;
+    let [w, h] = info.encoded_size;
+    let is = format!("it is {w}x{h}, and the most is");
+    if format != RasterFormat::Png {
+        let side = ImageLimits::new().max_side();
+        return (w.max(h) > side).then(|| format!("{is} {side} pixels on each side. Make it smaller, or pass a PNG, which can be longer"));
+    }
+    let (bits, kind) = (*bytes.get(24)?, *bytes.get(25)?);
+    let colors = match kind {
+        2 => 3,
+        4 => 2,
+        6 => 4,
+        _ => 1,
+    };
+    // It is drawn with four bytes for each pixel, and read with those it has.
+    let most = MEMORY / (u64::from(bits) * colors / 8).max(4);
+    let side = most.isqrt();
+    (u64::from(w) * u64::from(h) > most).then(|| format!("{is} {most} pixels in all, such as {side}x{side}. Make it smaller, or capture only the part that changed"))
 }
 
 /// The parts that differ, as `[x, y, w, h]` in pixels. Nearby changes count as one part, and `unit`

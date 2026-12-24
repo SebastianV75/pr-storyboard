@@ -261,7 +261,7 @@ fn one<'a>(p: &[(&str, &'a str)], name: &str) -> Option<&'a str> {
 /// The repository and number that were given, each if it was.
 fn given(p: &[(&str, &str)]) -> Result<(Option<String>, Option<u32>), String> {
     let repo = match one(p, "repo") {
-        Some(r) if r.contains("://") || r.starts_with("git@") => Some(here::name(r).ok_or("--repo takes OWNER/NAME, such as --repo acme/shop")?),
+        Some(r) if here::address(r) => Some(here::name(r).ok_or("--repo takes OWNER/NAME, such as --repo acme/shop")?),
         r => r.map(str::to_owned),
     };
     let Some(v) = one(p, "pr") else { return Ok((repo, None)) };
@@ -322,6 +322,9 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
     if after.is_none() && (before.is_some() || metrics.is_empty()) {
         return Err("--after is missing: a PNG, an HTML file or a page address. Without captures, send a --metric".into());
     }
+    if let Some(r) = one(&p, "repo").filter(|r| !here::address(r) && !here::possible(r)) {
+        return Err(format!("--repo takes OWNER/NAME, such as --repo acme/shop, not {r}"));
+    }
     let (repo, pr, found) = which(&p)?;
     if let Some(f) = found.as_ref().filter(|f| !f.open) {
         return Err(format!("{} #{}, the pull request of this branch, is closed. Open another one, or say which with --pr NUMBER", f.repo, f.pr));
@@ -360,7 +363,10 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
         let Some(from) = from else { return Ok(None) };
         let file = format!("{side}-{revision}.png");
         let to = dir.join(&file);
-        match shoot::capture(from, &to, size).and_then(|scale| Ok((shoot::open(&to).map_err(|_| format!("{from} is not an image; pass a PNG, an .html file or an http(s) address"))?, scale))) {
+        match shoot::capture(from, &to, size).and_then(|scale| Ok((shoot::open(&to).map_err(|_| match shoot::too_large(&to) {
+            Some(why) => format!("{from} is too large: {why}"),
+            None => format!("{from} is not an image; pass a PNG, an .html file or an http(s) address"),
+        })?, scale))) {
             Ok((px, scale)) => Ok(Some((Shot { file, size: px.size }, px, scale))),
             Err(e) => {
                 let _ = fs::remove_file(&to);
