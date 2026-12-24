@@ -968,7 +968,7 @@ impl App {
         let any = |e: &Evidence| match e {
             // They fail, so there are some, even if their names aren't here.
             Evidence::Checks => p.github.is_some_and(|g| g.ci == Ci::Fail) || !p.checks.is_empty() || d.is_some_and(|d| !d.checks.is_empty()),
-            Evidence::Comments => d.is_some_and(|d| !d.notes.is_empty()),
+            Evidence::Comments => d.is_some_and(|d| !d.notes.is_empty() || d.unseen != github::Unseen::Nothing),
             _ => true,
         };
         (0..p.evidence.len()).filter(|&i| any(&p.evidence[i]) || i == self.tab && !self.shut).collect()

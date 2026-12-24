@@ -937,6 +937,9 @@ pub struct Kept {
     /// Nothing if the pages above have all of it.
     #[serde(default)]
     newest: Option<Newest>,
+    /// The end of a long conversation could not be read the last time.
+    #[serde(default)]
+    late: bool,
 }
 
 impl Kept {
@@ -958,7 +961,7 @@ impl Kept {
         let mut changed = false;
         for page in [&mut self.reviews, &mut self.comments] {
             // Without numbers there is no telling which ones the newest repeat.
-            page.etag.take_if(|_| page.body.len() >= PAGE && page.body.iter().any(|n| n.id.is_none()));
+            page.etag.take_if(|_| page.body.iter().any(|n| n.id.is_none()));
         }
         if self.checked != p.head_sha {
             self.checked.clone_from(&p.head_sha);
@@ -1012,6 +1015,10 @@ impl Kept {
         } else {
             Ok((self.newest.take().is_some(), None))
         };
+        if talk {
+            let late = self.long() && said.iter().chain([&end]).any(Result::is_err);
+            changed |= std::mem::replace(&mut self.late, late) != late;
+        }
         if files.is_ok() {
             // A push since the list was read makes these the files of another commit.
             let of = self.files.body.first().and_then(|f| f.contents_url.rsplit_once("?ref=")).map_or(p.head_sha.as_str(), |(_, sha)| sha);
@@ -1052,7 +1059,7 @@ impl Kept {
             .collect();
         checks.extend(self.statuses.body.statuses.iter().map(|s| Check { name: s.context.clone(), url: None, passed: (s.state != "pending").then_some(s.state == "success") }));
         let (mut reviews, mut comments): (Vec<_>, Vec<_>) = (self.reviews.body.iter().collect(), self.comments.body.iter().collect());
-        let mut unseen = if self.long() { Unseen::Newest } else { Unseen::Nothing };
+        let mut unseen = Unseen::Nothing;
         if let Some(n) = &self.newest {
             reviews.extend(n.reviews.after(&self.reviews.body));
             comments.extend(n.comments.after(&self.comments.body));
@@ -1060,6 +1067,9 @@ impl Kept {
             // GitHub leaves reviews without words out of its total, so those are counted on their own.
             let silent = n.reviews.total.saturating_sub(reviews.len()) + n.comments.total.saturating_sub(comments.len());
             unseen = Some(n.total.saturating_sub(words).max(silent)).filter(|&n| n > 0).map_or(Unseen::Nothing, Unseen::Older);
+        }
+        if self.late || self.newest.is_none() && self.long() {
+            unseen = Unseen::Newest;
         }
         let mut notes: Vec<Note> = reviews.into_iter().chain(&self.lines.body).chain(comments).filter_map(note).collect();
         notes.sort_by_key(|n| std::cmp::Reverse(n.at));

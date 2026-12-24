@@ -294,11 +294,13 @@ fn a_long_conversation_is_only_read_again_when_there_is_something_new() {
     let good = fs::read_to_string(fake.0.join("newest.json")).unwrap();
     fake.set("newest.json", r#"{"data":{"repository":{"pullRequest":null}},"errors":[{"message":"Something went wrong"}]}"#);
     let p = Pull { updated: p.updated + 1, ..p };
-    assert_eq!(asked(&mut k, &p), (false, 5, Some(Trouble::Other("Something went wrong".into()))));
-    assert!(k.detail().notes.iter().any(|n| n.said == "Comment 101 of 101") && k.old(&p).0);
+    assert_eq!(asked(&mut k, &p), (true, 5, Some(Trouble::Other("Something went wrong".into()))));
+    let d = k.detail();
+    assert!(d.notes.iter().any(|n| n.said == "Comment 101 of 101") && d.unseen == Unseen::Newest && k.old(&p).0);
+    assert_eq!(asked(&mut k, &p), (false, 5, Some(Trouble::Other("Something went wrong".into()))), "it is only told once");
     fake.set("newest.json", &good);
-    assert_eq!(asked(&mut k, &p), (false, 5, None));
-    assert_eq!(k.old(&p), (false, false));
+    assert_eq!(asked(&mut k, &p), (true, 5, None));
+    assert_eq!((k.old(&p), k.detail().unseen), ((false, false), Unseen::Older(1)));
 
     // An older version kept no number to tell them apart by: the page is read again, once.
     let mut old = serde_json::to_value(&k).unwrap();
@@ -311,6 +313,47 @@ fn a_long_conversation_is_only_read_again_when_there_is_something_new() {
     assert_eq!(k.refresh(&fake.gh(), &p).2, None);
     assert_eq!(fake.calls()[before..].iter().filter(|c| c.contains("/issues/") && !c.contains("If-None-Match")).count(), 1);
     assert_eq!(k.detail().notes.len(), 302);
+}
+
+#[test]
+fn a_short_page_an_older_version_kept_is_not_repeated() {
+    let fake = Fake::new("many-old");
+    conversation(&fake, 100);
+    // Forty comments next to a hundred reviews.
+    let part = |name: &str, at: &str| {
+        let mut v: Value = serde_json::from_str(&fs::read_to_string(fake.0.join(name)).unwrap()).unwrap();
+        v.pointer_mut(at).unwrap().as_array_mut().unwrap().truncate(40);
+        fake.set(name, &v.to_string());
+    };
+    part("issue-comments.json", "");
+    part("newest.json", "/data/repository/pullRequest/comments/nodes");
+    let p = fake.inbox().pulls.remove(0);
+    let mut k = Kept::default();
+    k.refresh(&fake.gh(), &p);
+    let mut old = serde_json::to_value(&k).unwrap();
+    old.as_object_mut().unwrap().remove("newest");
+    for page in ["reviews", "comments"] {
+        for n in old[page]["body"].as_array_mut().unwrap() {
+            n.as_object_mut().unwrap().remove("id");
+        }
+    }
+    let mut k: Kept = serde_json::from_value(old).unwrap();
+    k.refresh(&fake.gh(), &Pull { updated: p.updated + 1, ..p });
+    assert_eq!(k.detail().notes.len(), 240);
+}
+
+#[test]
+fn a_full_page_without_words_still_says_what_is_missing() {
+    let fake = Fake::new("many-silent");
+    conversation(&fake, 0);
+    let silent: Vec<_> = (1..=100).map(|i| json!({ "id": i, "user": { "login": "octocat" }, "body": "", "state": "COMMENTED", "submitted_at": "2026-12-22T00:00:00Z" })).collect();
+    fake.set("reviews.json", &json!(silent).to_string());
+    fake.set("newest.json", r#"{"data":null,"errors":[{"message":"Something went wrong"}]}"#);
+    let (mut s, i) = with(&fake, 4, |_| ());
+    s.hear(read_pull(&fake, &i.pulls[0]));
+    let tab = s.tabs().into_iter().find(|&t| s.pr().evidence[t].name() == "Comments").expect("the tab is there");
+    s.show(tab);
+    assert!(words(&mut window(s, (960.0, 600.0))).contains("Twoup couldn't read the newest comments"));
 }
 
 #[test]
