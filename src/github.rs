@@ -11,7 +11,7 @@ use rune_kit::diff::{FileDiff, FileStatus, parse};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, ErrorKind, Read, Seek, Write};
@@ -105,6 +105,28 @@ query newest($owner: String!, $name: String!, $number: Int!) {
       totalCommentsCount
       reviews(last: 100) { totalCount nodes { fullDatabaseId author { login } state body submittedAt } }
       comments(last: 100) { totalCount nodes { fullDatabaseId author { login } body createdAt } }
+    }
+  }
+}";
+/// The checks of a commit that fail, which REST can't be asked for: it gives every check, the newest
+/// first and a hundred at a time. GitHub keeps counting a run that failed after its workflow ran again
+/// for the same commit, so the names of the last runs come too.
+const FAILING: &str = "\
+query failing($owner: String!, $name: String!, $sha: GitObjectID!) {
+  repository(owner: $owner, name: $name) {
+    object(oid: $sha) {
+      ... on Commit {
+        checkSuites(first: 100) {
+          totalCount
+          nodes {
+            app { databaseId }
+            workflowRun { event workflow { databaseId } }
+            bad: checkRuns(first: 100, filterBy: { checkType: LATEST, conclusions: [ACTION_REQUIRED, TIMED_OUT, CANCELLED, FAILURE, STARTUP_FAILURE, STALE] }) { totalCount nodes { databaseId name conclusion url } }
+            last: checkRuns(first: 100, filterBy: { checkType: LATEST }) { nodes { databaseId name } }
+          }
+        }
+        status { contexts { context state } }
+      }
     }
   }
 }";
@@ -317,6 +339,18 @@ pub struct Detail {
     /// Newest first.
     pub notes: Vec<Note>,
     pub unseen: Unseen,
+    pub missed: Missed,
+}
+
+/// Why `checks` may not name what fails.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Missed {
+    #[default]
+    Nothing,
+    /// There may be more that fail: GitHub didn't give them all.
+    Unread,
+    /// GitHub says they fail, but only because of runs that others came after.
+    Replaced,
 }
 
 /// The reviews and comments there are on GitHub that were not read.
@@ -553,6 +587,18 @@ impl Gh {
         Ok((newest(&body)?, until))
     }
 
+    /// The checks that fail on the commit of `p`, and until when to leave GitHub alone.
+    /// Also why some of them are missing, if asking again may bring them.
+    fn failing(&self, p: &Pull) -> Result<(Failing, Option<Trouble>, Option<u64>), Trouble> {
+        p.api().ok_or_else(odd_name)?;
+        let (owner, name) = p.repo.split_once('/').ok_or_else(odd_name)?;
+        let vars = [format!("query={FAILING}"), format!("owner={owner}"), format!("name={name}"), format!("sha={}", p.head_sha)];
+        let [query, owner, name, sha] = &vars;
+        let a = self.api(&["graphql", "--raw-field", query, "--raw-field", owner, "--raw-field", name, "--raw-field", sha])?;
+        let (f, trouble) = failing(&a.body)?;
+        Ok((f, trouble, a.until))
+    }
+
     /// The pull request as it is now. `me` is whose reviews matter.
     pub fn now(&self, p: &Pull, me: &str) -> Result<Now, Trouble> {
         p.api().ok_or_else(odd_name)?;
@@ -729,6 +775,53 @@ fn newest(body: &str) -> Result<Newest, Trouble> {
     all().ok_or_else(|| left_out(&v["errors"][0], "the newest comments were not in the answer"))
 }
 
+fn failing(body: &str) -> Result<(Failing, Option<Trouble>), Trouble> {
+    let v: Value = serde_json::from_str(body).map_err(|_| Trouble::Other("the answer could not be read".into()))?;
+    let commit = &v["data"]["repository"]["object"];
+    let suites = &commit["checkSuites"];
+    let Some(all) = suites["nodes"].as_array() else { return Err(left_out(&v["errors"][0], "the failing checks were not in the answer")) };
+    // What GitHub could not work out is null.
+    let nodes = |v: &Value| v["nodes"].as_array().into_iter().flatten().filter(|n| !n.is_null()).cloned().collect::<Vec<_>>();
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+    // Names repeat between workflows, so a run only takes the place of another of the same one.
+    let same = |s: &Value, name: &Value| {
+        let w = &s["workflowRun"];
+        w["workflow"]["databaseId"].as_u64().map(|id| (id, text(&w["event"]), text(name)))
+    };
+    // The newest run of each, and the suite it is in: two jobs of one may share a name.
+    let mut newest = HashMap::new();
+    for (i, s) in all.iter().enumerate() {
+        for r in nodes(&s["last"]).iter().chain(&nodes(&s["bad"])) {
+            if let Some(k) = same(s, &r["name"]) {
+                let at = newest.entry(k).or_insert((0, i));
+                *at = (*at).max((r["databaseId"].as_u64().unwrap_or(0), i));
+            }
+        }
+    }
+    let count = |v: &Value| v["totalCount"].as_u64().unwrap_or(u64::MAX);
+    let mut f = Failing { cut: count(suites) > all.len() as u64, ..Failing::default() };
+    let mut broken = !v["errors"].is_null() || all.iter().any(Value::is_null);
+    for (i, s) in all.iter().enumerate() {
+        let bad = nodes(&s["bad"]);
+        broken |= s["bad"]["nodes"].as_array().is_none_or(|n| n.len() > bad.len());
+        f.cut |= count(&s["bad"]) > bad.len() as u64;
+        for r in bad {
+            let id = r["databaseId"].as_u64();
+            f.seen.extend(id);
+            if same(s, &r["name"]).is_some_and(|k| newest[&k].1 != i) {
+                f.replaced = true;
+                continue;
+            }
+            f.runs.push(RawRun { id, name: text(&r["name"]), conclusion: Some(text(&r["conclusion"]).to_lowercase()), html_url: r["url"].as_str().map(str::to_owned) });
+        }
+    }
+    let contexts = commit["status"]["contexts"].as_array().map_or(&[][..], Vec::as_slice);
+    f.of = contexts.len();
+    f.statuses = contexts.iter().map(|s| RawStatus { context: text(&s["context"]), state: text(&s["state"]).to_lowercase() }).filter(|s| s.passed() == Some(false)).collect();
+    f.cut |= broken;
+    Ok((f, broken.then(|| left_out(&v["errors"][0], "some failing checks were not in the answer"))))
+}
+
 fn state(p: &Value) -> Option<State> {
     match p["state"].as_str()? {
         "OPEN" => Some(State::Open),
@@ -846,8 +939,11 @@ struct RawRuns {
     check_runs: Vec<RawRun>,
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 struct RawRun {
+    /// Missing in what an older version kept.
+    #[serde(default)]
+    id: Option<u64>,
     name: String,
     conclusion: Option<String>,
     /// Missing in what an older version kept.
@@ -855,16 +951,46 @@ struct RawRun {
     html_url: Option<String>,
 }
 
+impl RawRun {
+    fn passed(&self) -> Option<bool> {
+        self.conclusion.as_deref().map(|c| matches!(c, "success" | "neutral" | "skipped"))
+    }
+}
+
 /// Results reported the older way, by services outside GitHub Actions.
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct RawStatuses {
+    /// Missing in what an older version kept.
+    #[serde(default)]
+    total_count: usize,
     statuses: Vec<RawStatus>,
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 struct RawStatus {
     context: String,
     state: String,
+}
+
+impl RawStatus {
+    fn passed(&self) -> Option<bool> {
+        (!matches!(self.state.as_str(), "pending" | "expected")).then_some(self.state == "success")
+    }
+}
+
+/// The checks that fail, when there are more checks than fit in a page.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+struct Failing {
+    runs: Vec<RawRun>,
+    statuses: Vec<RawStatus>,
+    /// How many statuses these were taken from.
+    of: usize,
+    /// Every run that failed, also the ones left out.
+    seen: HashSet<u64>,
+    /// GitHub had more to say than it did.
+    cut: bool,
+    /// Some that failed are left out, because they ran again.
+    replaced: bool,
 }
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -940,6 +1066,12 @@ pub struct Kept {
     /// The end of a long conversation could not be read the last time.
     #[serde(default)]
     late: bool,
+    /// Nothing if none fails or the pages above have all of them.
+    #[serde(default)]
+    failing: Option<Failing>,
+    /// The checks that fail could not be read the last time.
+    #[serde(default)]
+    unnamed: bool,
 }
 
 impl Kept {
@@ -952,7 +1084,9 @@ impl Kept {
         let pushed = self.checked != p.head_sha;
         // An older version kept the first page of a long conversation as if it were all of it.
         let cut = self.newest.is_none() && self.long();
-        (pushed || cut || self.updated != Some(p.updated), pushed || p.ci == Ci::Running || self.ci != Some(p.ci))
+        // And the first page of many checks.
+        let hidden = p.ci == Ci::Fail && self.failing.is_none() && self.crowded();
+        (pushed || cut || self.updated != Some(p.updated), pushed || hidden || p.ci == Ci::Running || self.ci != Some(p.ci))
     }
 
     /// Asks for what may have changed. Returns whether anything did, until when to stop, and what failed.
@@ -968,6 +1102,7 @@ impl Kept {
         if self.checked != p.head_sha {
             self.checked.clone_from(&p.head_sha);
             (self.runs, self.statuses) = (Page::default(), Page::default());
+            (self.failing, self.unnamed) = (None, false);
             changed = true;
         }
         let (n, sha) = (p.number, &p.head_sha);
@@ -1021,6 +1156,24 @@ impl Kept {
             let late = self.long() && said.iter().chain([&end]).any(Result::is_err);
             changed |= std::mem::replace(&mut self.late, late) != late;
         }
+        // A tag says nothing about the checks after the first page either.
+        let named = if !checks || ran.iter().any(Result::is_err) {
+            Ok((false, None))
+        } else if p.ci == Ci::Fail && self.crowded() {
+            gh.failing(p).and_then(|(new, trouble, until)| {
+                let new = Some(new);
+                let differs = self.failing != new;
+                changed |= differs;
+                self.failing = new;
+                trouble.map_or(Ok((differs, until)), Err)
+            })
+        } else {
+            Ok((self.failing.take().is_some(), None))
+        };
+        if checks {
+            let unnamed = self.crowded() && ran.iter().chain([&named]).any(Result::is_err);
+            changed |= std::mem::replace(&mut self.unnamed, unnamed) != unnamed;
+        }
         if files.is_ok() {
             // A push since the list was read makes these the files of another commit.
             let of = self.files.body.first().and_then(|f| f.contents_url.rsplit_once("?ref=")).map_or(p.head_sha.as_str(), |(_, sha)| sha);
@@ -1028,8 +1181,8 @@ impl Kept {
             self.head = of.to_owned();
         }
         self.updated = (files.is_ok() && self.head == p.head_sha && said.iter().chain([&end]).all(Result::is_ok)).then_some(p.updated);
-        self.ci = ran.iter().all(Result::is_ok).then_some(p.ci);
-        for r in [files].into_iter().chain(said).chain([end]).chain(ran) {
+        self.ci = ran.iter().chain([&named]).all(Result::is_ok).then_some(p.ci);
+        for r in [files].into_iter().chain(said).chain([end]).chain(ran).chain([named]) {
             match r {
                 Ok((c, u)) => {
                     changed |= c;
@@ -1051,15 +1204,31 @@ impl Kept {
         [&self.reviews, &self.lines, &self.comments].iter().any(|p| p.body.len() >= PAGE)
     }
 
+    /// Whether there may be more checks than were read.
+    fn crowded(&self) -> bool {
+        self.runs.body.check_runs.len() >= PAGE || self.statuses.body.statuses.len() >= PAGE
+    }
+
     pub fn detail(&self) -> Detail {
-        let mut checks: Vec<Check> = self
-            .runs
-            .body
-            .check_runs
-            .iter()
-            .map(|r| Check { name: r.name.clone(), url: r.html_url.clone().filter(|u| u.starts_with(SITE)), passed: r.conclusion.as_deref().map(|c| matches!(c, "success" | "neutral" | "skipped")) })
+        let (runs, statuses) = (&self.runs.body.check_runs, &self.statuses.body);
+        let f = self.failing.as_ref();
+        let cut = f.is_some_and(|f| self.unnamed || f.cut || f.of < statuses.total_count);
+        // What fails was asked for on its own. If not all of it came, the pages may have more.
+        let known = |f: &Failing, r: &RawRun| r.id.map_or_else(|| f.runs.iter().any(|o| o.name == r.name), |id| f.seen.contains(&id));
+        let ran = runs.iter().filter(|r| r.passed() != Some(false) || f.is_none_or(|f| cut && !known(f, r)));
+        let told = statuses.statuses.iter().filter(|s| s.passed() != Some(false) || f.is_none_or(|f| cut && !f.statuses.iter().any(|o| o.context == s.context)));
+        let mut checks: Vec<Check> = ran
+            .chain(f.iter().flat_map(|f| &f.runs))
+            .map(|r| Check { name: r.name.clone(), url: r.html_url.clone().filter(|u| u.starts_with(SITE)), passed: r.passed() })
             .collect();
-        checks.extend(self.statuses.body.statuses.iter().map(|s| Check { name: s.context.clone(), url: None, passed: (s.state != "pending").then_some(s.state == "success") }));
+        checks.extend(told.chain(f.iter().flat_map(|f| &f.statuses)).map(|s| Check { name: s.context.clone(), url: None, passed: s.passed() }));
+        let missed = if cut || self.unnamed || f.is_none() && self.ci == Some(Ci::Fail) && self.crowded() {
+            Missed::Unread
+        } else if f.is_some_and(|f| f.replaced) && checks.iter().all(|c| c.passed != Some(false)) {
+            Missed::Replaced
+        } else {
+            Missed::Nothing
+        };
         let (mut reviews, mut comments): (Vec<_>, Vec<_>) = (self.reviews.body.iter().collect(), self.comments.body.iter().collect());
         let mut unseen = Unseen::Nothing;
         if let Some(n) = &self.newest {
@@ -1075,7 +1244,7 @@ impl Kept {
         }
         let mut notes: Vec<Note> = reviews.into_iter().chain(&self.lines.body).chain(comments).filter_map(note).collect();
         notes.sort_by_key(|n| std::cmp::Reverse(n.at));
-        Detail { head: self.head.clone(), checked: self.checked.clone(), files: self.files.body.iter().map(file).collect(), checks, notes, unseen }
+        Detail { head: self.head.clone(), checked: self.checked.clone(), files: self.files.body.iter().map(file).collect(), checks, notes, unseen, missed }
     }
 }
 
