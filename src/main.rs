@@ -1741,7 +1741,8 @@ impl App {
             self.news = Some("This changed while you were writing. Look at it first, or send again".into());
             return;
         }
-        // It may come back without a push, and has to say what changed since now.
+        // It may come back without a push, and has to say what changed since now, also if it stays open.
+        self.base = None;
         let _ = self.mark(self.sel);
         let pr = self.pr();
         let mut said: Vec<String> =
