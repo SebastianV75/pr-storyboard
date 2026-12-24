@@ -1113,3 +1113,166 @@ fn a_request_that_is_not_accepted_keeps_what_changed() {
     s.send();
     assert_eq!((s.composing, s.since(at)), (false, Vec::new()));
 }
+
+/// Writes in the composer of the open PR, over whatever it offers.
+fn write(rt: &mut Rt, words: &str) {
+    press(rt, "r");
+    let words = words.to_owned();
+    rt.update(move |s, _| s.note = rune::TextEdit::new(words.clone()));
+}
+
+/// Closes the app and opens it again on the same PR.
+fn reopen(f: &Fake, mut rt: Rt, number: u32) -> Rt {
+    rt.update(|s, _| s.closing());
+    drop(rt);
+    open(f, number)
+}
+
+/// What the composer opens with.
+fn offered(rt: &mut Rt) -> String {
+    press(rt, "r");
+    assert!(rt.state.composing);
+    rt.state.note.text.to_string()
+}
+
+#[test]
+fn what_was_being_written_is_there_after_closing() {
+    // Somebody else's and your own, with Escape first and without.
+    for (number, escape) in [(7, false), (7, true), (4, false), (4, true)] {
+        let f = Fake::new(&format!("o-keep-{number}-{escape}"));
+        let mut rt = open(&f, number);
+        write(&mut rt, "Half a thought");
+        if escape {
+            rt.key(KeyEvent::from(Key::Escape));
+            settled(&mut rt);
+            assert!(!rt.state.composing);
+        }
+        let mut rt = reopen(&f, rt, number);
+        assert_eq!(offered(&mut rt), "Half a thought", "#{number}, Escape: {escape}");
+        assert!(sent(&f).is_empty());
+    }
+}
+
+#[test]
+fn a_request_that_waited_when_it_closed_is_only_words_again() {
+    let f = Fake::new("o-keep-waiting");
+    let mut rt = open(&f, 7);
+    write_and_send(&mut rt, "Say why");
+    assert_eq!(rt.state.outbox.orders[0].stage, Stage::Waiting);
+    let mut rt = reopen(&f, rt, 7);
+    wait(&mut rt);
+    assert!(sent(&f).is_empty() && rt.state.outbox.orders.is_empty());
+    assert_eq!(rt.state.group(rt.state.sel), Some(Group::Decide));
+    assert_eq!(offered(&mut rt), "Say why");
+    // Closing it a second time doesn't lose it either.
+    let mut rt = reopen(&f, rt, 7);
+    assert_eq!(offered(&mut rt), "Say why");
+}
+
+#[test]
+fn a_request_that_was_made_does_not_come_back_as_a_draft() {
+    // On GitHub, and only for the agent.
+    for number in [7, 4] {
+        let f = Fake::new(&format!("o-keep-sent-{number}"));
+        let mut rt = open(&f, number);
+        write_and_send(&mut rt, "Say why");
+        send_all(&mut rt);
+        assert_eq!(rt.state.status[row(&rt.state, number)], Status::Agent);
+        rt.update(|s, _| s.closing());
+        assert!(!f.0.join("drafts.json").exists(), "#{number}");
+    }
+    // It was being sent when it closed: it arrives, and the agent can read it.
+    let f = Fake::new("o-keep-leaving");
+    f.set("slow", "0.5");
+    let mut rt = open(&f, 7);
+    write_and_send(&mut rt, "Say why");
+    leave(&mut rt);
+    assert_eq!(rt.state.outbox.orders[0].stage, Stage::Sending);
+    rt.update(|s, _| s.closing());
+    assert_eq!(sent(&f).len(), 1);
+    assert!(!f.0.join("drafts.json").exists());
+    assert_eq!(reply(&f, "acme/shop", "7"), "changes\nSay why");
+    // It arrived about the commit before the one that is here.
+    let f = Fake::new("o-keep-late");
+    f.set("slow", "0.5");
+    let mut rt = open(&f, 7);
+    write_and_send(&mut rt, "Say why");
+    leave(&mut rt);
+    push(&mut rt, &f, 7);
+    rt.update(|s, _| s.closing());
+    assert!(sent(&f).len() == 1 && !f.0.join("drafts.json").exists());
+}
+
+#[test]
+fn a_request_that_did_not_arrive_keeps_its_words() {
+    // GitHub said no, or takes longer than the app stays for.
+    for (name, how, slow) in [("no", "403", "0"), ("slow", "", "4")] {
+        let f = Fake::new(&format!("o-keep-{name}"));
+        f.set("write", how);
+        f.set("slow", slow);
+        let mut rt = open(&f, 7);
+        write_and_send(&mut rt, "Say why");
+        leave(&mut rt);
+        let start = Instant::now();
+        rt.update(|s, _| s.closing());
+        assert!(start.elapsed() < Duration::from_millis(3500), "{name}: it stayed {:?}", start.elapsed());
+        drop(rt);
+        assert_eq!(offered(&mut open(&f, 7)), "Say why", "{name}");
+    }
+}
+
+#[test]
+fn words_twoup_wrote_are_kept_only_if_someone_changed_them() {
+    let f = Fake::new("o-keep-offered");
+    let mut rt = open(&f, 7);
+    let fix = offered(&mut rt);
+    assert!(fix.starts_with("Fix the failing checks"), "{fix}");
+    // Untouched, waiting to be sent: it is offered again because it is still true.
+    write_and_send(&mut rt, &fix);
+    let mut rt = reopen(&f, rt, 7);
+    assert_eq!(offered(&mut rt), fix);
+    // The checks pass by the next time, so it has nothing to say.
+    rt.update(|s, _| s.closing());
+    let mut rt = window(app(&f, 7, |p| p.ci = Ci::Pass), (1440.0, 900.0));
+    assert_eq!(offered(&mut rt), "");
+    // With one more word it is what the person wrote.
+    let mine = format!("{fix} And say why.");
+    write(&mut rt, &mine);
+    rt.key(KeyEvent::from(Key::Escape));
+    rt.update(|s, _| s.closing());
+    let mut rt = window(app(&f, 7, |p| p.ci = Ci::Pass), (1440.0, 900.0));
+    assert_eq!(offered(&mut rt), mine);
+}
+
+#[test]
+fn a_draft_waits_for_its_pr_through_pushes_and_absences() {
+    let f = Fake::new("o-keep-moved");
+    let mut rt = open(&f, 7);
+    write(&mut rt, "Say why");
+    rt.update(|s, _| s.closing());
+    // New commits.
+    let mut rt = window(app(&f, 7, |p| p.head_sha = "f".repeat(40)), (1440.0, 900.0));
+    assert_eq!(offered(&mut rt), "Say why");
+    // It was closed, or left the list, while its request was written.
+    let mut i = f.inbox();
+    i.pulls.retain(|p| p.number != 7);
+    let gone = i.clone();
+    rt.update(move |s, _| s.hear(News::Inbox(i.clone())));
+    rt.update(|s, _| s.closing());
+    // A window without it neither shows the words on another PR nor drops them.
+    let mut s = f.app();
+    s.hear(News::Inbox(gone));
+    let mut rt = window(s, (1440.0, 900.0));
+    assert_ne!(offered(&mut rt), "Say why");
+    rt.update(|s, _| s.closing());
+    assert_eq!(offered(&mut open(&f, 7)), "Say why");
+}
+
+#[test]
+fn opening_the_composer_and_closing_leaves_nothing() {
+    let f = Fake::new("o-keep-nothing");
+    let mut rt = open(&f, 7);
+    press(&mut rt, "r");
+    rt.update(|s, _| s.closing());
+    assert!(!f.0.join("drafts.json").exists());
+}

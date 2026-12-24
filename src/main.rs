@@ -148,7 +148,7 @@ pub struct Undo {
 /// The repository, the commit and the branch it goes into, and the revision of its evidence.
 type Version = (Option<[String; 3]>, u32);
 
-/// A request left unfinished when the app restarted to update: each finding by its title, whether it
+/// A request left unfinished when the window closed: each finding by its title, whether it
 /// was ticked, and what was written.
 type Left = (Vec<(String, bool)>, String);
 
@@ -248,6 +248,8 @@ pub struct App {
     pub note: TextEdit,
     /// Requests left unfinished or just sent, per PR: what was ticked and what was written.
     drafts: HashMap<usize, (Vec<bool>, String)>,
+    /// What Twoup wrote in the composer by itself. Untouched, it is nobody's words to keep.
+    offered: String,
     /// Merge was pressed on a PR there is something to say about first.
     pub confirming: bool,
     /// What the question says, for a PR on GitHub.
@@ -354,6 +356,7 @@ impl App {
             include: Vec::new(),
             note: TextEdit::new(""),
             drafts: HashMap::new(),
+            offered: String::new(),
             confirming: false,
             doubts: Vec::new(),
             warned: Vec::new(),
@@ -1298,20 +1301,33 @@ impl App {
     /// Closes the composer and keeps what was in it, for when it opens again on this PR.
     pub fn put_away(&mut self) {
         if std::mem::take(&mut self.composing) {
-            self.drafts.insert(self.sel, (std::mem::take(&mut self.include), self.note.text.to_string()));
+            // What is wrong may be something else by the time it opens again.
+            let note = Some(self.note.text.to_string()).filter(|n| *n != self.offered).unwrap_or_default();
+            self.drafts.insert(self.sel, (std::mem::take(&mut self.include), note));
         }
     }
 
-    /// Writes down the requests left unfinished, for the version that opens next.
-    fn keep_drafts(&self) -> std::io::Result<()> {
-        let mine: Vec<_> = self.drafts.iter().filter(|(at, _)| self.status[**at] != Status::Agent).collect();
+    /// The app ends. What still waits is not sent, and its words stay with the ones left unfinished.
+    fn closing(&mut self) {
+        self.put_away();
+        self.outbox.close();
+        self.await_requests();
+        if let Err(e) = self.keep_drafts() {
+            eprintln!("twoup: what you were writing could not be kept: {e}");
+        }
+    }
+
+    /// Writes down the requests left unfinished, for the window that opens next. They are no longer here.
+    fn keep_drafts(&mut self) -> std::io::Result<()> {
+        let empty = |(include, note): &(Vec<bool>, String)| note.trim().is_empty() && include.iter().all(|on| *on);
+        let mine: Vec<usize> = self.drafts.iter().filter(|(at, d)| self.status[**at] != Status::Agent && !empty(d)).map(|(at, _)| *at).collect();
         if mine.is_empty() {
             return Ok(());
         }
         let _lock = inbox::lock(&self.root, "drafts.lock")?;
         let mut all = self.drafts_there();
-        for (at, (include, note)) in mine {
-            let p = &self.prs[*at];
+        for at in &mine {
+            let (p, (include, note)) = (self.prs[*at], &self.drafts[at]);
             // Opened and closed here without a word: what another window wrote is worth more.
             if note.trim().is_empty() && all.contains_key(&p.key()) {
                 continue;
@@ -1319,7 +1335,9 @@ impl App {
             let ticked = p.findings.iter().map(|f| f.title.to_string()).zip(include.iter().copied()).collect();
             all.insert(p.key(), (ticked, note.clone()));
         }
-        inbox::keep(&self.root, "drafts.json", &all)
+        inbox::keep(&self.root, "drafts.json", &all)?;
+        self.drafts.retain(|at, _| !mine.contains(at));
+        Ok(())
     }
 
     fn drafts_there(&self) -> HashMap<String, Left> {
@@ -1736,7 +1754,8 @@ impl App {
             self.asking = self.version();
             let (include, note) = self.drafts.remove(&self.sel).or_else(|| self.take_draft()).unwrap_or_default();
             let known = self.on_github(self.sel).map(|g| flow::fix(g, &self.failed(self.sel)));
-            let note = if note.trim().is_empty() { known.unwrap_or_default() } else { note };
+            self.offered = known.filter(|_| note.trim().is_empty()).unwrap_or_default();
+            let note = if note.trim().is_empty() { self.offered.clone() } else { note };
             let n = self.pr().findings.len();
             self.include = if include.len() == n { include } else { vec![true; n] };
             self.note = TextEdit::new(note);
@@ -2458,7 +2477,7 @@ fn main() {
     // Same id as the launcher entry, so Linux desktops show its icon for the window.
     rune::set_app_id(APP_ID);
     // Some systems keep the app running without its window.
-    let app = RuneApp::new(spec).on_close(|s: &mut App, _| s.outbox.close()).on_quit(|s: &mut App, _| s.outbox.close());
+    let app = RuneApp::new(spec).on_close(|s: &mut App, _| s.outbox.close()).on_quit(|s: &mut App, _| s.closing());
     notify::listen(app.handle(), &rune_notify::Identity::new(APP_ID, "Twoup"));
     app.run();
 }

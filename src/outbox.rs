@@ -1,6 +1,6 @@
 //! What is on its way to GitHub. A decision waits here a few seconds, while it can still be undone,
 //! and is sent once. It lives in the window's memory only: closing the window sends nothing, and
-//! nothing is sent later by opening it again.
+//! nothing is sent later by opening it again. Only the words of a request are kept, as a draft.
 
 use crate::github::{Ci, Fits, Gh, Now, Pull, Review, State, Trouble, Warning};
 use crate::inbox::{self, Decision, Verdict};
@@ -41,6 +41,8 @@ const MOST: usize = 4;
 const STEP: f64 = 2.0;
 /// Seconds without a tick after which nobody can have been watching the countdown.
 const GAP: u64 = 30;
+/// The longest the app stays, once closed, to hear whether a request that already left arrived.
+const LAST: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 5 });
 /// Times GitHub is asked again when it has no answer yet, and the rest between them.
 const TRIES: u32 = 4;
 const REST: Duration = Duration::from_millis(if cfg!(test) { 5 } else { 2000 });
@@ -494,6 +496,17 @@ impl App {
         }
     }
 
+    /// The app ends: hears how the requests that already left went, so that only the words of one that
+    /// didn't arrive are kept. If GitHub takes too long they are too: sending it again looks there first.
+    pub fn await_requests(&mut self) {
+        let end = Instant::now() + LAST;
+        while self.outbox.orders.iter().any(|o| o.stage == Stage::Sending && matches!(o.job.act, Act::Request(_))) && Instant::now() < end {
+            if !self.take_sent() {
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+
     /// Takes in how the ones that were sent went. Returns whether there was any.
     pub fn take_sent(&mut self) -> bool {
         let all: Vec<Done> = self.outbox.line.iter().flat_map(|l| l.done.try_iter()).collect();
@@ -539,6 +552,9 @@ impl App {
                 // Also when the answer could not be written: it is true on GitHub.
                 self.status[at] = crate::standing(true, Some(&job.answer), self.on_github(at));
                 self.asked[at] = job.answer.requests;
+            } else if sent && matches!(job.act, Act::Request(_)) {
+                // It arrived, though it's about something older than what is here now.
+                self.drafts.remove(&at);
             }
             self.age_due = 0;
         }
