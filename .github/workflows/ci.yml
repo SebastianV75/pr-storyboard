@@ -9,7 +9,7 @@ on:
   # No path filter here: a workflow that is filtered out never reports, and a required check would
   # wait for it forever. The "plan" job looks at the files instead.
   pull_request:
-    branches: [dev, main]
+    branches: [dev, main, ci/try-base]
   push:
     branches: [dev, main]
     # README.md is not here: a test compares its shortcuts with the ones of the app.
