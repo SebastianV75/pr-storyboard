@@ -612,7 +612,7 @@ impl App {
             let pr = n.to_pr(&self.root);
             let pr = if let Some(g) = on_github { g.dress(pr) } else { pr };
             let pr: &'static Pr = Box::leak(Box::new(if let Some(at) = row { self.with_published(at, pr) } else { pr }));
-            let decision = n.decision(&self.root).filter(|d| !stale(d, on_github));
+            let decision = self.answered(Some(&n), on_github);
             let status = standing(true, decision.as_ref(), on_github);
             let asked = decision.map(|d| d.requests).unwrap_or_default();
             if let Some(at) = row {
@@ -933,7 +933,15 @@ impl App {
             (None, Some(g)) => inbox::asked(&self.root, &g.repo, g.number),
             _ => None,
         };
-        d.filter(|d| !stale(d, g))
+        d.filter(|d| !stale(d, g) || self.owed(story, g, d))
+    }
+
+    /// The agent doesn't have this request yet, so new commits didn't answer it. What was asked on
+    /// somebody else's PR is on GitHub, and its author may never read it here.
+    fn owed(&self, story: Option<&Story>, g: Option<&Pull>, d: &Decision) -> bool {
+        let Some(g) = g.filter(|g| g.mine) else { return false };
+        let (repo, pr) = story.map_or((&g.repo, g.number), |s| (&s.repo, s.pr));
+        wake::owed(&inbox::folder(&self.root, repo, pr), d)
     }
 
     /// The kind of evidence being read. Code or checks that opened by themselves, because there was
@@ -1821,6 +1829,12 @@ impl App {
         let old = self.told_off.clone().unwrap_or_else(|| wrong.clone());
         self.told_off.get_or_insert_default().extend(wrong);
         self.github.version += 1;
+        for i in 0..self.prs.len() {
+            // The agent has the request by now, and there were new commits already.
+            if self.status[i] == Status::Agent && let g @ Some(_) = self.on_github(i) && self.outbox.of(i).is_none() && self.answer_to(i).is_none() {
+                self.place(i, g);
+            }
+        }
         let mut lost = Vec::new();
         for i in 0..self.prs.len() {
             let Some(now @ (State::Failed(_) | State::Unsure)) = self.told(i) else { continue };
@@ -1903,8 +1917,8 @@ fn standing(told: bool, d: Option<&Decision>, g: Option<&Pull>) -> Status {
     }
 }
 
-/// The answer was about another commit: what was asked may be done, and somebody else's work has to
-/// be looked at again.
+/// The answer was about another commit: what was asked may be done, if the agent had it, and somebody
+/// else's work has to be looked at again.
 fn stale(d: &Decision, g: Option<&Pull>) -> bool {
     let (Some(head), Some(g)) = (&d.head, g) else { return false };
     // One that was merged gets no more commits, so with others it is a different pull request.

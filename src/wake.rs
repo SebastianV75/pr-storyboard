@@ -200,6 +200,11 @@ pub fn has(dir: &Path, d: &Decision) -> bool {
     notes(dir).iter().any(|n| n.answer == *d && (n.read || matches!(n.state, State::Read | State::Sent)))
 }
 
+/// A request the agent doesn't have yet. A push can't have answered it.
+pub fn owed(dir: &Path, d: &Decision) -> bool {
+    d.verdict == Verdict::Changes && !d.merged && !has(dir, d)
+}
+
 /// What came of telling this answer. Nothing if it was given before there was anyone to tell.
 pub fn state(dir: &Path, d: &Decision) -> Option<State> {
     notes(dir).into_iter().find(|n| n.answer == *d).map(|n| n.state)
@@ -524,7 +529,7 @@ fn fresh(root: &Path, n: &Note, began: u64) -> Result<bool, String> {
     if n.answer.head.is_none() || from == 0 || read::<github::Inbox>(&root.join("github/inbox.json")).is_some_and(|i| i.read >= from) {
         return Ok(true);
     }
-    if now() > began.max(n.due) + PATIENCE { Err("Twoup could not read GitHub to see if there are newer commits".into()) } else { Ok(false) }
+    if now() > began.max(n.due) + PATIENCE { Err("Twoup could not read GitHub to see if it is still open".into()) } else { Ok(false) }
 }
 
 /// Goes through every pull request once. Only who has the lock of [`watch`] may do this.
@@ -549,7 +554,7 @@ fn round(root: &Path, find: &impl Fn() -> Option<T3>, began: u64) {
             let about = about(&dir, &n.answer);
             // The list may be incomplete, and it could have been merged since.
             if (n.since > 0 || now() > n.due + STALE) && n.answer.head.is_some() && about.as_ref().is_some_and(|(repo, pr)| github::head(root, repo, *pr).is_err()) {
-                let _ = edit(&dir, |v| set(v, &n.answer, &State::Waiting, State::Failed("Twoup could not find it on GitHub to see if there are newer commits".into())));
+                let _ = edit(&dir, |v| set(v, &n.answer, &State::Waiting, State::Failed("Twoup could not find it on GitHub to see if it is still open".into())));
                 continue;
             }
             let Some(pr) = about.filter(|(repo, pr)| counts(root, repo, *pr, &n.answer)) else {
@@ -586,10 +591,10 @@ fn drop_stale(root: &Path, dir: &Path, d: &Decision) {
     });
 }
 
-/// It still is the answer to what is there now.
+/// It still is the answer `reply` gives. One that waits here was not read, so a push doesn't end it.
 fn counts(root: &Path, repo: &str, pr: u32, d: &Decision) -> bool {
-    let pushed = d.head.is_some() && github::head(root, repo, pr).is_ok_and(|head| head != d.head);
-    !pushed && cli::answer(root, repo, pr).is_ok_and(|now| now.as_ref() == Some(d))
+    let gone = d.head.is_some() && github::head(root, repo, pr) == Ok(None);
+    !gone && cli::answer(root, repo, pr).is_ok_and(|now| now.as_ref() == Some(d))
 }
 
 /// What came of each answer that still is in its folder, by the folder, and when it was due.

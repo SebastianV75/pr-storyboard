@@ -645,3 +645,30 @@ fn a_request_solved_before_it_was_told_wakes_nobody() {
         assert_eq!(b.reply(), if solved { "waiting" } else { "changes\nFix the failing checks." });
     }
 }
+
+#[test]
+fn a_push_before_it_was_told_does_not_lose_the_request() {
+    for evidence in [false, true] {
+        for (head, times) in [(Some("abc1"), 1), (None, 0)] {
+            let b = Box5::new(&format!("pushed-{evidence}-{times}"));
+            if !evidence {
+                fs::remove_file(b.dir().join("story.json")).unwrap();
+            }
+            let github = b.root().join("github");
+            fs::create_dir_all(&github).unwrap();
+            let list = |head: Option<&str>| {
+                let pulls = head.map(|h| github::Pull { repo: "Ana/shop".into(), number: 5, head_sha: h.into(), ..b.0.inbox().pulls[0].clone() });
+                keep(&github, "inbox.json", &github::Inbox { read: now(), pulls: pulls.into_iter().collect(), ..Default::default() }).unwrap();
+            };
+            list(Some("abc"));
+            let repo = (!evidence).then(|| "Ana/shop".to_owned());
+            let d = Decision { revision: u32::from(evidence), verdict: Verdict::Changes, requests: vec!["Bigger".into()], head: Some("abc".into()), repo, merged: false, only: Vec::new() };
+            inbox::answer(&b.dir(), Some(&d)).unwrap();
+            // New commits, or it is no longer open.
+            list(head);
+            later(WAIT);
+            b.round();
+            assert_eq!((b.times(), b.state(&d)), (times, head.map(|_| State::Sent)), "evidence {evidence}, {head:?}");
+        }
+    }
+}
