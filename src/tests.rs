@@ -274,6 +274,116 @@ fn comparing_finds_each_part_that_changed() {
 }
 
 #[test]
+fn comparing_finds_what_is_gone_from_the_end_of_the_page() {
+    let top = [10, 10, 40, 20];
+    // Shorter, narrower and both: the part is where it was before, outside the new page.
+    let tall = page(400, 600, &[top, [96, 448, 200, 80]]);
+    assert_eq!(shoot::changed(&tall, &page(400, 300, &[top]), 1.0), [[96.0, 448.0, 200.0, 80.0]]);
+    let wide = page(600, 300, &[top, [448, 96, 80, 120]]);
+    assert_eq!(shoot::changed(&wide, &page(400, 300, &[top]), 1.0), [[448.0, 96.0, 80.0, 120.0]]);
+    let corner = page(600, 600, &[top, [448, 448, 80, 80]]);
+    assert_eq!(shoot::changed(&corner, &page(400, 300, &[top]), 1.0), [[448.0, 448.0, 80.0, 80.0]]);
+    // One side shorter and the other longer.
+    assert_eq!(shoot::changed(&tall, &page(600, 300, &[top]), 1.0), [[96.0, 448.0, 200.0, 80.0]]);
+    // Cut through the middle of a block, and a plain band that was the end of the page.
+    assert_eq!(shoot::changed(&tall, &page(400, 480, &[top, [96, 448, 200, 32]]), 1.0), [[96.0, 480.0, 200.0, 48.0]]);
+    assert_eq!(shoot::changed(&page(400, 600, &[top, [0, 520, 400, 80]]), &page(400, 300, &[top]), 1.0), [[0.0, 520.0, 400.0, 80.0]]);
+}
+
+#[test]
+fn what_is_gone_and_what_changed_in_the_page_that_is_left_both_get_a_mark() {
+    // Five large blocks are gone, and a small button that is still there changed.
+    let blocks: Vec<[u32; 4]> = (0..5).map(|i| [48, 400 + i * 120, 300, 60]).collect();
+    let button = [16, 16, 80, 32];
+    let marks = shoot::changed(&page(400, 1000, &[&blocks[..], &[button]].concat()), &page(400, 300, &[]), 1.0);
+    assert_eq!((marks.len(), marks[0]), (5, [16.0, 16.0, 80.0, 32.0]), "{marks:?}");
+    assert!(marks[1..].iter().all(|m| m[1] >= 300.0), "{marks:?}");
+    // Six changes in what is left, all larger than the part that is gone.
+    let left: Vec<[u32; 4]> = (0..6).map(|i| [16, 16 + i * 80, 200 + i * 8, 40]).collect();
+    let marks = shoot::changed(&page(400, 800, &[&left[..], &[[160, 640, 40, 40]]].concat()), &page(400, 500, &[]), 1.0);
+    assert_eq!((marks.len(), marks[4]), (5, [160.0, 640.0, 40.0, 40.0]), "{marks:?}");
+    assert!(marks[..4].iter().all(|m| m[1] < 500.0), "{marks:?}");
+}
+
+#[test]
+fn a_mark_is_only_sent_where_it_can_go() {
+    let dir = Dir::new("mark-gone");
+    let save = |name: &str, h: u32, boxes: &[[u32; 4]]| {
+        let p = dir.0.join(name);
+        std::fs::write(&p, rune::encode_png_rgba8(400, h, &page(400, h, boxes).rgba).unwrap()).unwrap();
+        p.to_str().unwrap().to_owned()
+    };
+    let short = save("short.png", 300, &[]);
+    let add = |before: &str, mark: &str| dir.add(&["--before", before, "--after", &short, "--mark", mark]).unwrap();
+    // All that changed is past the end of the new page.
+    let said = add(&save("gone.png", 600, &[[96, 448, 200, 80]]), "10,10,20,20,Total");
+    assert!(said.contains("nothing changed at the mark \"Total\"") && said.contains("Leave the mark out.") && !said.contains("X,Y,W,H"), "{said}");
+    // Something else changed too, and a block that was cut has a part that is still there.
+    let both = save("both.png", 600, &[[96, 448, 200, 80], [200, 96, 80, 40], [16, 240, 80, 120]]);
+    let said = add(&both, "350,10,20,20,Total");
+    assert!(said.contains("What changed is at 16,240,80,60 and 200,96,80,40 (X,Y,W,H)"), "{said}");
+    for place in ["16,240,80,60", "200,96,80,40"] {
+        let said = add(&both, &format!("{place},Total"));
+        assert!(!said.contains("Warning"), "{said}");
+    }
+}
+
+#[test]
+fn comparing_ignores_empty_space_gone_from_the_end_of_the_page() {
+    let dark = |mut p: shoot::Pixels| {
+        p.rgba.as_chunks_mut::<4>().0.iter_mut().for_each(|px| px[..3].iter_mut().for_each(|v| *v = 255 - *v));
+        p
+    };
+    let top = [10, 10, 40, 20];
+    for size in [[400, 300], [300, 600], [300, 300]] {
+        let (a, b) = (page(400, 600, &[top]), page(size[0], size[1], &[top]));
+        assert!(shoot::changed(&a, &b, 1.0).is_empty(), "{size:?}");
+        assert!(shoot::changed(&dark(a), &dark(b), 1.0).is_empty(), "dark {size:?}");
+    }
+    // A sidebar that reaches the end of the page is as empty as what is next to it.
+    assert!(shoot::changed(&page(400, 600, &[[0, 0, 80, 600]]), &page(400, 300, &[[0, 0, 80, 300]]), 1.0).is_empty());
+    // On a dark page, what was there is still found.
+    let gone = dark(page(400, 600, &[top, [96, 448, 200, 80]]));
+    assert_eq!(shoot::changed(&gone, &dark(page(400, 300, &[top])), 1.0), [[96.0, 448.0, 200.0, 80.0]]);
+}
+
+#[test]
+fn what_is_gone_from_the_end_of_the_page_is_said_and_outlined_inside_the_picture() {
+    let dir = Dir::new("gone");
+    let save = |name: &str, w: u32, h: u32, boxes: &[[u32; 4]]| {
+        let p = dir.0.join(name);
+        std::fs::write(&p, rune::encode_png_rgba8(w, h, &page(w, h, boxes).rgba).unwrap()).unwrap();
+        p.to_str().unwrap().to_owned()
+    };
+    let top = [16, 16, 80, 40];
+    let short = save("short.png", 400, 300, &[top]);
+    for (name, w, h, gone) in [("tall.png", 400, 600, [96, 448, 200, 80]), ("wide.png", 600, 300, [448, 96, 80, 120])] {
+        let old = save(name, w, h, &[top, gone]);
+        let said = dir.add(&["--before", &old, "--after", &short]).unwrap();
+        assert!(said.contains("1 part changed.") && !said.contains("look the same"), "{said}");
+
+        let mut rt = start();
+        rt.state.root = dir.0.clone();
+        rt.state.receive(inbox::load_all(&dir.0));
+        settle(&mut rt);
+        click(&mut rt, "pr-acme/shop-7");
+        for sides in [false, true] {
+            rt.state.side_by_side = sides;
+            for zoom in [1.0, 2.0] {
+                rt.state.zoom = zoom;
+                settle(&mut rt);
+                let Evidence::Interface(c) = rt.state.evidence() else { panic!("the captures are open") };
+                let (cw, ch) = capture::size(c);
+                let r = capture::marks(c)[0].rect;
+                assert_eq!(r, gone.map(|v| v as f32));
+                assert!(r[0] + r[2] <= cw && r[1] + r[3] <= ch);
+                assert!(rt.presented("mark-spot-0").is_some(), "{name} side by side {sides} at {zoom}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_repository_name_cannot_leave_the_folder() {
     let root = PathBuf::from("/data");
     for repo in ["../../etc", "/etc", "a/../..", ".."] {

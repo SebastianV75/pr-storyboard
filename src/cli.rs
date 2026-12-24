@@ -394,9 +394,17 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
             let meets = |a: &[f32; 4], b: &[f32; 4]| a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3];
             let page = |r: &[f32; 4]| r.map(|v| (v / scale).round() as u32);
             if !parts.is_empty() {
-                let list = parts.iter().map(|r| page(r).map(|v| v.to_string()).join(",")).collect::<Vec<_>>().join(" and ");
+                // A mark can't go past the end of the new page, where what is gone was.
+                let [w, h] = shot.size.map(|v| v as f32);
+                let inside = parts.iter().filter(|p| p[0] < w && p[1] < h).map(|&[x, y, pw, ph]| page(&[x, y, pw.min(w - x), ph.min(h - y)]));
+                let list = inside.map(|r| r.map(|v| v.to_string()).join(",")).collect::<Vec<_>>().join(" and ");
+                let fix = if list.is_empty() {
+                    "What changed is gone from the end of the page, where a mark can't go. Leave the mark out.".to_owned()
+                } else {
+                    format!("What changed is at {list} (X,Y,W,H). Fix the mark or leave it out.")
+                };
                 for r in regions.iter().filter(|r| !parts.iter().any(|p| meets(p, &r.rect))) {
-                    notes.push(format!("Warning: nothing changed at the mark \"{}\". What changed is at {list} (X,Y,W,H). Fix the mark or leave it out.", r.label));
+                    notes.push(format!("Warning: nothing changed at the mark \"{}\". {fix}", r.label));
                 }
             }
             changed = Some(parts.iter().map(page).collect::<Vec<_>>());
