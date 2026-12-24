@@ -23,20 +23,13 @@ async function visit(width, letters, run) {
   }
 }
 
-describe("large text", { concurrency: 4 }, () => {
+describe("large text", { concurrency: 2 }, () => {
   for (const width of [320, 390])
     for (const letters of [20, 24, 32]) {
-      test(`${width} with letters of ${letters}: the page doesn't move sideways`, () =>
+      // One visit for the three, so the tests that measure motion next to this file get their frames.
+      test(`${width} with letters of ${letters}: nothing moves sideways, the menu is on the screen and no text is cut`, () =>
         visit(width, letters, async (page) => {
-          const moved = await page.evaluate(() => {
-            scrollTo({ left: 9999, behavior: "instant" });
-            return scrollX;
-          });
-          assert.equal(moved, 0);
-        }));
-
-      test(`${width} with letters of ${letters}: the menu and the theme switch are on the screen, in the order of the keyboard`, () =>
-        visit(width, letters, async (page) => {
+          // The keyboard goes through the menu in the order it is seen.
           await page.keyboard.press("Tab"); // Skip to content
           let last;
           for (const name of ["Twoup", "What works", "Install", "GitHub", "Switch between light and dark"]) {
@@ -52,10 +45,7 @@ describe("large text", { concurrency: 4 }, () => {
             if (last) assert.ok(at.top >= last.bottom - 1 || (at.top === last.top && at.left >= last.right - 1), `${name} is not after ${last.name}`);
             last = at;
           }
-        }));
 
-      test(`${width} with letters of ${letters}: no text to read is cut or covered`, () =>
-        visit(width, letters, async (page) => {
           const cut = await page.evaluate(() => {
             /** Where the letters are, and not their box. */
             const ink = (e) => {
@@ -87,6 +77,12 @@ describe("large text", { concurrency: 4 }, () => {
             return found;
           });
           assert.deepEqual(cut, []);
+
+          const moved = await page.evaluate(() => {
+            scrollTo({ left: 9999, behavior: "instant" });
+            return scrollX;
+          });
+          assert.equal(moved, 0);
         }));
     }
 });
