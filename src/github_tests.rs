@@ -1656,8 +1656,6 @@ fn a_request_waits_until_github_says_it_is_solved() {
     let at = ask_fix(&mut s, "");
     // Half of it, still running, or not known yet.
     for (ci, fits) in [("SUCCESS", "CONFLICTING"), ("FAILURE", "MERGEABLE"), ("PENDING", "MERGEABLE"), ("EXPECTED", "MERGEABLE"), ("SUCCESS", "UNKNOWN")] {
-        // What was known about the same two commits would stand for what isn't.
-        fake.set("github/inbox.json", &std::fs::read_to_string(fake.0.join("github/inbox.json")).unwrap().replace("\"base_sha\": \"\"", "\"base_sha\": \"old\""));
         reads(&fake, &mut s, ci, fits, SHA);
         assert_eq!((s.group(at), reply_4(&fake).0), (Some(Group::Waiting), 0), "{ci} {fits}");
     }
@@ -1755,4 +1753,65 @@ fn a_request_solved_while_it_is_still_open_says_what_changed() {
         now(&mut s, Ci::Pass, Fits::Yes);
         assert_eq!(s.since(at), [changed]);
     }
+}
+
+#[test]
+fn a_list_asked_for_before_the_request_does_not_solve_it() {
+    let fake = Fake::new("in-flight");
+    let mut s = opened(&fake);
+    reads(&fake, &mut s, "FAILURE", "MERGEABLE", SHA);
+    // This one is on its way, with passing checks, when the person asks.
+    let (before, passing) = (asked(&fake.0), fake.inbox());
+    let at = ask_fix(&mut s, "");
+    let passing = Inbox { pulls: passing.pulls.into_iter().map(|p| Pull { ci: Ci::Pass, ..p }).collect(), ..passing };
+    take_solved(&fake.0, &before, &passing);
+    s.hear(News::Inbox(passing.clone()));
+    assert_eq!((s.group(at), reply_4(&fake).0), (Some(Group::Waiting), 0));
+    // The next one says the same, and now it counts.
+    take_solved(&fake.0, &asked(&fake.0), &passing);
+    s.hear(News::Inbox(passing));
+    assert_eq!((s.group(at), s.since(at), reply_4(&fake).0), (Some(Group::Decide), vec!["Checks pass now".to_owned()], 2));
+}
+
+#[test]
+fn a_newer_answer_from_another_window_is_never_taken_back() {
+    let fake = Fake::new("another-window");
+    let mut s = opened(&fake);
+    reads(&fake, &mut s, "FAILURE", "MERGEABLE", SHA);
+    ask_fix(&mut s, "");
+    let dir = inbox::folder(&fake.0, "SebastianV75/twoup", 4);
+    let old: Decision = read(&dir.join("decision.json")).unwrap();
+    let newer = Decision { requests: vec!["Rename the button.".into()], only: Vec::new(), ..old.clone() };
+    // The other window is in the middle of writing it.
+    let turn = inbox::lock(&fake.0, "answers.lock").unwrap();
+    thread::scope(|t| {
+        let taken = t.spawn(|| inbox::retire(&dir, &old));
+        thread::sleep(Duration::from_millis(100));
+        assert!(!taken.is_finished() && dir.join("decision.json").exists());
+        keep(&dir, "decision.json", &newer).unwrap();
+        drop(turn);
+        taken.join().unwrap().unwrap();
+    });
+    assert_eq!(reply_4(&fake), (0, "changes\nRename the button.".into()));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_solved_request_that_cannot_be_taken_back_waits_until_it_can() {
+    use std::os::unix::fs::PermissionsExt;
+    let fake = Fake::new("kept-back");
+    let mut s = opened(&fake);
+    reads(&fake, &mut s, "FAILURE", "MERGEABLE", SHA);
+    let at = ask_fix(&mut s, "");
+    let dir = inbox::folder(&fake.0, "SebastianV75/twoup", 4);
+    let lock = |mode| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+    lock(0o500);
+    // The window and the agent say the same all along, also when the checks fail again.
+    for ci in ["SUCCESS", "FAILURE"] {
+        reads(&fake, &mut s, ci, "MERGEABLE", SHA);
+        assert_eq!((s.group(at), reply_4(&fake).0), (Some(Group::Waiting), 0), "{ci}");
+    }
+    lock(0o700);
+    reads(&fake, &mut s, "SUCCESS", "MERGEABLE", SHA);
+    assert_eq!((s.group(at), reply_4(&fake).0), (Some(Group::Decide), 2));
 }

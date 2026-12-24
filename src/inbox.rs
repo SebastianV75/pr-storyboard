@@ -134,7 +134,20 @@ pub fn ended(dir: &Path) -> Option<There> {
 
 /// Records an answer in a pull request's folder, or takes it back.
 pub fn answer(dir: &Path, d: Option<&Decision>) -> io::Result<()> {
+    // An answer is worth more than its turn: it is written also where the disk can't lock.
+    let _turn = answering(dir);
     write_answer(dir, d, wake::WAIT)
+}
+
+/// Takes back `d` because what it asked for is done, unless there is another answer by now.
+pub fn retire(dir: &Path, d: &Decision) -> io::Result<()> {
+    let _turn = answering(dir)?;
+    if read::<Decision>(&dir.join("decision.json")).as_ref() == Some(d) { write_answer(dir, None, wake::WAIT) } else { Ok(()) }
+}
+
+/// Waits until no other window is writing an answer.
+fn answering(dir: &Path) -> io::Result<fs::File> {
+    lock(dir.parent().unwrap_or(dir), "answers.lock")
 }
 
 fn write_answer(dir: &Path, d: Option<&Decision>, wait: u64) -> io::Result<()> {
@@ -173,6 +186,7 @@ fn put_answer(dir: &Path, d: Option<&Decision>) -> io::Result<()> {
 
 /// The same for one that comes back from GitHub: it may be late, and then a newer answer stays.
 pub fn answer_late(dir: &Path, d: &Decision) -> io::Result<()> {
+    let _turn = answering(dir);
     if read::<Decision>(&dir.join("decision.json")).is_some_and(|now| now.revision > d.revision) { Ok(()) } else { write_answer(dir, Some(d), 2) }
 }
 

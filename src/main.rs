@@ -1185,7 +1185,9 @@ impl App {
                 (pulls.iter().filter(|o| o.named(&t.repo, t.pr)).count() == 1).then_some(row)
             };
             if let Some(at) = of(self, false).or_else(|| told(self)).or_else(|| of(self, true)) {
-                if self.on_github(at) != Some(p) {
+                // What was asked may be done without anything else being new.
+                let done = self.status[at] == Status::Agent && self.answered(self.story(at), Some(p)).is_none();
+                if done || self.on_github(at) != Some(p) {
                     self.place(at, Some(p));
                 }
                 continue;
@@ -1901,13 +1903,10 @@ fn standing(told: bool, d: Option<&Decision>, g: Option<&Pull>) -> Status {
     }
 }
 
-/// What was asked is done, or the answer was about another commit: what was asked may be done, and
-/// somebody else's work has to be looked at again.
+/// The answer was about another commit: what was asked may be done, and somebody else's work has to
+/// be looked at again.
 fn stale(d: &Decision, g: Option<&Pull>) -> bool {
     let (Some(head), Some(g)) = (&d.head, g) else { return false };
-    if d.solved(g) {
-        return true;
-    }
     // One that was merged gets no more commits, so with others it is a different pull request.
     *head != g.head_sha && (d.merged || d.verdict == Verdict::Changes || !g.mine)
 }

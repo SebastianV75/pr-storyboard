@@ -630,11 +630,14 @@ fn a_request_solved_before_it_was_told_wakes_nobody() {
         let b = Box5::new(&format!("solved-{solved}"));
         let github = b.root().join("github");
         fs::create_dir_all(&github).unwrap();
-        let ci = if solved { github::Ci::Pass } else { github::Ci::Fail };
-        let pull = github::Pull { repo: "Ana/shop".into(), number: 5, head_sha: "abc".into(), ci, ..b.0.inbox().pulls[0].clone() };
+        // The list there is from before the request, so it can't say that it is solved.
+        let pull = github::Pull { repo: "Ana/shop".into(), number: 5, head_sha: "abc".into(), ci: github::Ci::Pass, ..b.0.inbox().pulls[0].clone() };
         keep(&github, "inbox.json", &github::Inbox { read: now(), pulls: vec![pull], ..Default::default() }).unwrap();
         let d = Decision { revision: 1, verdict: Verdict::Changes, requests: vec!["Fix the failing checks.".into()], head: Some("abc".into()), repo: None, merged: false, only: vec![crate::flow::Fault::Checks] };
         inbox::answer(&b.dir(), Some(&d)).unwrap();
+        if solved {
+            inbox::retire(&b.dir(), &d).unwrap();
+        }
         later(WAIT);
         b.round();
         let (times, state) = if solved { (0, None) } else { (1, Some(State::Sent)) };

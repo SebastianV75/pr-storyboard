@@ -436,6 +436,9 @@ fn a_request_solved_without_a_push_is_said() {
     d.said();
     now(&mut d, Ci::Running);
     assert!(d.posted().is_empty());
+    // As reading the list does when it says so.
+    let dir = inbox::folder(&d.fake.0, "SebastianV75/twoup", 4);
+    inbox::retire(&dir, &inbox::read(&dir.join("decision.json")).unwrap()).unwrap();
     now(&mut d, Ci::Pass);
     assert_eq!(d.posted().iter().map(|n| n.title.as_str()).collect::<Vec<_>>(), ["twoup #4 needs you"]);
 }
