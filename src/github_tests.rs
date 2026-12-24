@@ -208,6 +208,123 @@ fn asking_again_sends_the_tags_and_only_takes_what_changed() {
     assert_eq!((k.detail().checks.len(), k.old(&next)), (4, (false, false)));
 }
 
+/// Fills the conversation of a PR as GitHub would answer about it: `n` reviews, `n` comments on lines
+/// and `n` comments, each written after the one before. The words say which one it is.
+fn conversation(fake: &Fake, n: usize) {
+    let at = |i: usize| format!("2026-12-22T{:02}:{:02}:{:02}Z", i / 3600, i / 60 % 60, i % 60);
+    let user = json!({ "login": "octocat" });
+    let comments: Vec<_> = (1..=n).map(|i| json!({ "id": 7_935_010_000_u64 + i as u64, "user": user, "body": format!("Comment {i} of {n}"), "created_at": at(i * 3) })).collect();
+    let reviews: Vec<_> = (1..=n).map(|i| json!({ "id": i, "user": user, "body": format!("Review {i} of {n}"), "state": "COMMENTED", "submitted_at": at(i * 3 + 1) })).collect();
+    let lines: Vec<_> = (1..=n).rev().map(|i| json!({ "id": i, "user": user, "body": format!("Line {i} of {n}"), "path": "src/ui.rs", "created_at": at(i * 3 + 2) })).collect();
+    for (name, all) in [("issue-comments.json", &comments), ("reviews.json", &reviews), ("comments.json", &lines)] {
+        fake.set(name, &json!(all[..n.min(100)]).to_string());
+    }
+    let last = |all: &[Value], when: &str| {
+        let nodes: Vec<_> = all[n.saturating_sub(100)..]
+            .iter()
+            .map(|c| json!({ "fullDatabaseId": c["id"].to_string(), "author": user, "body": c["body"], "state": c["state"], when: c[if when == "createdAt" { "created_at" } else { "submitted_at" }] }))
+            .collect();
+        json!({ "totalCount": n, "nodes": nodes })
+    };
+    let pull = json!({ "totalCommentsCount": n * 3, "comments": last(&comments, "createdAt"), "reviews": last(&reviews, "submittedAt") });
+    fake.set("newest.json", &json!({ "data": { "repository": { "pullRequest": pull } } }).to_string());
+}
+
+#[test]
+fn the_newest_comment_is_read_however_many_there_are() {
+    // How many of each there are, how many are read, and the calls that takes.
+    for (n, read, calls) in [(0, 0, 6), (99, 297, 6), (100, 300, 7), (101, 302, 7), (250, 500, 7)] {
+        let fake = Fake::new(&format!("many-{n}"));
+        conversation(&fake, n);
+        let (mut s, i) = with(&fake, 4, |_| ());
+        let before = fake.calls().len();
+        s.hear(read_pull(&fake, &i.pulls[0]));
+        let notes = s.github.details[&s.sel].notes.clone();
+        assert_eq!((notes.len(), fake.calls().len() - before), (read, calls), "{n}");
+        let words_of: HashSet<_> = notes.iter().map(|n| &n.said).collect();
+        assert_eq!(words_of.len(), read, "none is there twice: {n}");
+        if n == 0 {
+            continue;
+        }
+        let newest: Vec<_> = notes[..3].iter().map(|n| n.said.clone()).collect();
+        assert_eq!(newest, [format!("Line {n} of {n}"), format!("Review {n} of {n}"), format!("Comment {n} of {n}")]);
+        let tab = s.tabs().into_iter().find(|&t| s.pr().evidence[t].name() == "Comments").unwrap();
+        s.show(tab);
+        let mut rt = window(s, (1440.0, 900.0));
+        let said = words(&mut rt);
+        assert!(said.contains(&format!("Comment {n} of {n}")) && said.contains(&format!("Review {n} of {n}")));
+        assert!(said.contains(&format!("{} more on GitHub", n * 3 - 8)), "{said}");
+        // Of 101 on lines the first is left out, and of 250 the ones in between too.
+        assert_eq!(said.contains(&format!("Twoup didn't read {}", n * 3 - read)), read < n * 3, "{said}");
+        assert_eq!(said.contains("Twoup didn't read"), read < n * 3, "{said}");
+    }
+}
+
+#[test]
+fn a_long_conversation_is_only_read_again_when_there_is_something_new() {
+    let fake = Fake::new("many-again");
+    conversation(&fake, 100);
+    let p = fake.inbox().pulls.remove(0);
+    let mut k = Kept::default();
+    assert_eq!(k.refresh(&fake.gh(), &p), (true, None, None));
+    // As after closing the window.
+    keep(&fake.0, "kept.json", &k).unwrap();
+    let mut k: Kept = read(&fake.0.join("kept.json")).unwrap();
+    let asked = |k: &mut Kept, p: &Pull| {
+        let before = fake.calls().len();
+        let (changed, _, trouble) = k.refresh(&fake.gh(), p);
+        let calls = fake.calls().split_off(before);
+        assert!(calls.iter().all(|c| c.contains("If-None-Match: W/") || c.contains("query newest")), "{calls:#?}");
+        (changed, calls.len(), trouble)
+    };
+    assert_eq!(asked(&mut k, &p), (false, 0, None));
+    // Something else about it changed.
+    let p = Pull { updated: p.updated + 1, ..p };
+    assert_eq!(asked(&mut k, &p), (false, 5, None));
+
+    // The next comment leaves the first hundred as they were, so their tag says nothing is new.
+    let first = fs::read_to_string(fake.0.join("issue-comments.json")).unwrap();
+    conversation(&fake, 101);
+    fake.set("issue-comments.json", &first);
+    let p = Pull { updated: p.updated + 1, ..p };
+    assert_eq!(asked(&mut k, &p), (true, 5, None));
+    assert!(k.detail().notes.iter().any(|n| n.said == "Comment 101 of 101"));
+
+    // What can't be read is said, is asked for again, and doesn't take away what there was.
+    let good = fs::read_to_string(fake.0.join("newest.json")).unwrap();
+    fake.set("newest.json", r#"{"data":{"repository":{"pullRequest":null}},"errors":[{"message":"Something went wrong"}]}"#);
+    let p = Pull { updated: p.updated + 1, ..p };
+    assert_eq!(asked(&mut k, &p), (false, 5, Some(Trouble::Other("Something went wrong".into()))));
+    assert!(k.detail().notes.iter().any(|n| n.said == "Comment 101 of 101") && k.old(&p).0);
+    fake.set("newest.json", &good);
+    assert_eq!(asked(&mut k, &p), (false, 5, None));
+    assert_eq!(k.old(&p), (false, false));
+
+    // An older version kept no number to tell them apart by: the page is read again, once.
+    let mut old = serde_json::to_value(&k).unwrap();
+    for n in old["comments"]["body"].as_array_mut().unwrap() {
+        n.as_object_mut().unwrap().remove("id");
+    }
+    let mut k: Kept = serde_json::from_value(old).unwrap();
+    let p = Pull { updated: p.updated + 1, ..p };
+    let before = fake.calls().len();
+    assert_eq!(k.refresh(&fake.gh(), &p).2, None);
+    assert_eq!(fake.calls()[before..].iter().filter(|c| c.contains("/issues/") && !c.contains("If-None-Match")).count(), 1);
+    assert_eq!(k.detail().notes.len(), 302);
+}
+
+#[test]
+fn an_early_security_warning_stays_when_the_conversation_grows() {
+    let fake = Fake::new("many-alarm");
+    conversation(&fake, 250);
+    let first = fs::read_to_string(fake.0.join("issue-comments.json")).unwrap();
+    fake.set("issue-comments.json", &first.replace("Comment 2 of 250", "Security: it logs the token"));
+    let (mut s, i) = with(&fake, 4, |_| ());
+    s.hear(read_pull(&fake, &i.pulls[0]));
+    let mut rt = window(s, (1440.0, 900.0));
+    assert!(rt.presented("alarms").is_some() && words(&mut rt).contains("it logs the token"));
+}
+
 #[test]
 fn looking_never_writes() {
     let fake = Fake::new("reads");
