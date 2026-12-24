@@ -1006,3 +1006,20 @@ fn the_countdown_waits_while_the_shortcuts_cover_it() {
     send_all(&mut rt);
     assert_eq!(sent(&f).len(), 1);
 }
+
+#[test]
+fn a_request_sent_to_github_also_knows_what_solves_it() {
+    use crate::flow::Fault;
+    let fake = Fake::new("faults");
+    for (more, only) in [("", vec![Fault::Checks]), (" Rename the button.", vec![])] {
+        let mut s = fake.app();
+        s.hear(News::Inbox(fake.inbox()));
+        let at = row(&s, 7);
+        s.open(at);
+        s.start_request();
+        let said = format!("{}{more}", s.note.text);
+        s.note = rune::TextEdit::new(said);
+        s.send();
+        assert_eq!(s.outbox.orders[0].job.answer.only, only);
+    }
+}

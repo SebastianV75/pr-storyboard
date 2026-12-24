@@ -413,3 +413,29 @@ fn evidence_that_was_deleted_and_sent_again_is_said_once() {
         d.said();
     }
 }
+
+#[test]
+fn a_request_solved_without_a_push_is_said() {
+    let mut d = Desk::new("notify-solved");
+    let mut i = d.fake.inbox();
+    let mut now = |d: &mut Desk, ci: Ci| {
+        i.pulls[0].ci = ci;
+        let i = i.clone();
+        d.rt.update(move |s, _| {
+            s.hear(News::Inbox(i.clone()));
+        });
+        d.pass();
+    };
+    now(&mut d, Ci::Fail);
+    d.rt.update(|s, _| {
+        s.open(row(s, 4));
+        s.start_request();
+        s.send();
+    });
+    d.pass();
+    d.said();
+    now(&mut d, Ci::Running);
+    assert!(d.posted().is_empty());
+    now(&mut d, Ci::Pass);
+    assert_eq!(d.posted().iter().map(|n| n.title.as_str()).collect::<Vec<_>>(), ["twoup #4 needs you"]);
+}
