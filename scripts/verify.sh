@@ -21,8 +21,53 @@ Commands:
   clean [--dry-run]   Remove this task's evidence folder; --dry-run lists all of them
 
 The evidence goes to ~/.cache/agent-scratch/twoup-verify-<task>/. <task> is VERIFY_TASK,
-or the name of this checkout's folder.
+or the name of this checkout's folder. Each command has its own --help, with examples.
 EOT
+}
+
+# help_for COMMAND : what it does, with calls that can be copied.
+help_for() {
+  case "$1" in
+    doctor)
+      cat <<'EOT'
+Usage: scripts/verify.sh doctor
+Checks the required tools and repo files. Changes nothing.
+
+Examples:
+  scripts/verify.sh doctor
+EOT
+      ;;
+    cli)
+      cat <<'EOT'
+Usage: scripts/verify.sh cli
+Builds twoup and drives add, reply and setup in throwaway folders. Never reaches GitHub or your inbox.
+
+Examples:
+  scripts/verify.sh cli
+  VERIFY_TASK=reply-fix scripts/verify.sh cli
+EOT
+      ;;
+    site)
+      cat <<'EOT'
+Usage: scripts/verify.sh site
+Builds the website, then runs its tests. Needs Chrome or Chromium.
+
+Examples:
+  scripts/verify.sh site
+  CHROME=/usr/bin/chromium scripts/verify.sh site
+EOT
+      ;;
+    clean)
+      cat <<'EOT'
+Usage: scripts/verify.sh clean [--dry-run]
+Removes this task's evidence folder. --dry-run only lists what it would remove and keep.
+
+Examples:
+  scripts/verify.sh clean --dry-run
+  scripts/verify.sh clean
+EOT
+      ;;
+  esac
 }
 
 die() {
@@ -215,6 +260,19 @@ cmd_clean() {
 
 cmd="${1:-}"
 shift || true
+
+case "$cmd" in
+  doctor | cli | site | clean)
+    case "${1:-}" in
+      -h | --help) help_for "$cmd"; exit 0 ;;
+    esac
+    ;;
+esac
+case "$cmd" in
+  doctor | cli | site)
+    [[ $# -eq 0 ]] || die "'$cmd' takes no arguments, got '$1'; try scripts/verify.sh $cmd --help"
+    ;;
+esac
 
 case "$cmd" in
   cli | site | clean)
