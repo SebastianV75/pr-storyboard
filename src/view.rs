@@ -172,7 +172,7 @@ pub fn ask_captures(s: &mut App, tx: &mut Tx) {
     compose(s, tx);
     // A finding already asks for them. Without one, the words are here.
     if s.pr().findings.is_empty() && s.note.text.trim().is_empty() {
-        s.note = rune::TextEdit::new("Send the captures again. The image can't be opened.");
+        s.offer("Send the captures again. The image can't be opened.");
     }
 }
 

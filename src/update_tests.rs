@@ -675,7 +675,7 @@ fn a_window_keeps_what_another_was_writing() {
     // Another that opened the same one without writing anything leaves it.
     let mut idle = w.window();
     idle.update(|s, _| {
-        s.drafts.insert(s.sel, (vec![], String::new()));
+        s.drafts.insert(s.sel, Default::default());
         s.keep_drafts().unwrap();
     });
     assert!(there().contains("Mine"));
