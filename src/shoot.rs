@@ -117,21 +117,25 @@ pub fn open(path: &Path) -> Result<Pixels, String> {
     img.with_mip(0, |w, h, px| Pixels { size: [w, h], rgba: px.to_vec() }).ok_or_else(|| "empty image".into())
 }
 
-/// The parts that differ, biggest first, as `[x, y, w, h]` in pixels of `b`. Nearby changes
-/// count as one part, and `unit` is the size of a page pixel.
+/// The parts that differ, biggest first, as `[x, y, w, h]` in pixels. Nearby changes count as one
+/// part, and `unit` is the size of a page pixel. Both images start at the same corner, so a part
+/// past the end of `b` is one that only `a` had.
 pub fn changed(a: &Pixels, b: &Pixels, unit: f32) -> Vec<[f32; 4]> {
     const MOST: usize = 5;
     let cell = (8.0 * unit) as u32;
     let [w, h] = b.size;
     let [aw, ah] = a.size;
-    let (cols, rows) = (w.div_ceil(cell) as usize, h.div_ceil(cell) as usize);
+    // The parts are in a grid that holds both images, and `b` may not reach the end of it.
+    let (most_w, most_h) = (w.max(aw), h.max(ah));
+    let (cols, rows) = (most_w.div_ceil(cell) as usize, most_h.div_ceil(cell) as usize);
+    let (b_cols, b_rows) = (w.div_ceil(cell) as usize, h.div_ceil(cell) as usize);
     let a_stride = aw as usize * 4;
     let b_stride = w as usize * 4;
     let mut hit = vec![false; cols * rows];
-    for cy in 0..rows {
+    for cy in 0..b_rows {
         let y0 = cy as u32 * cell;
         let y1 = (y0 + cell).min(h);
-        let hit_row = &mut hit[cy * cols..(cy + 1) * cols];
+        let hit_row = &mut hit[cy * cols..][..b_cols];
         for y in y0..y1 {
             let row_b = &b.rgba[y as usize * b_stride..(y as usize + 1) * b_stride];
             if y < ah {
@@ -182,6 +186,9 @@ pub fn changed(a: &Pixels, b: &Pixels, unit: f32) -> Vec<[f32; 4]> {
             }
         }
     }
+    if aw > w || ah > h {
+        gone(a, b.size, cell as usize, cols, &mut hit);
+    }
     let mut seen = vec![false; hit.len()];
     let mut out: Vec<[usize; 4]> = Vec::new();
     const REACH: isize = 3;
@@ -222,5 +229,50 @@ pub fn changed(a: &Pixels, b: &Pixels, unit: f32) -> Vec<[f32; 4]> {
     out.sort_by_key(|b| std::cmp::Reverse((b[2] - b[0]) * (b[3] - b[1])));
     out.truncate(MOST);
     let px = |c: usize, max: u32| (c as u32 * cell).min(max) as f32;
-    out.iter().map(|b| [px(b[0], w), px(b[1], h), px(b[2], w) - px(b[0], w), px(b[3], h) - px(b[1], h)]).collect()
+    out.iter()
+        .map(|b| [px(b[0], most_w), px(b[1], most_h), px(b[2], most_w) - px(b[0], most_w), px(b[3], most_h) - px(b[1], most_h)])
+        .collect()
+}
+
+/// Marks in `hit` what `a` had past the end of a smaller image, of size `kept`. Empty space is not
+/// marked: the color of the page, or a line that goes on the same to the end, as a sidebar does.
+fn gone(a: &Pixels, kept: [u32; 2], cell: usize, cols: usize, hit: &mut [bool]) {
+    let [aw, ah] = a.size.map(|v| v as usize);
+    let (w, h) = ((kept[0] as usize).min(aw), (kept[1] as usize).min(ah));
+    if w == 0 || h == 0 {
+        return;
+    }
+    let same = |p: &[u8; 4], q: &[u8; 4]| p[0].abs_diff(q[0]) <= 24 && p[1].abs_diff(q[1]) <= 24 && p[2].abs_diff(q[2]) <= 24;
+    let row = |y: usize| &a.rgba.as_chunks::<4>().0[y * aw..(y + 1) * aw];
+    // The most common color in the part both have, so what is gone never passes for the page.
+    let mut colors: Vec<[u8; 4]> = (0..h).step_by(cell).flat_map(|y| row(y)[..w].iter().step_by(cell).copied()).collect();
+    colors.sort_unstable();
+    let page = colors.chunk_by(|p, q| p == q).max_by_key(|c| c.len()).map_or([255; 4], |c| c[0]);
+    // To the right.
+    for y in 0..h {
+        let (edge, past) = (&row(y)[w - 1], &row(y)[w..]);
+        if past.iter().all(|p| same(p, edge)) {
+            continue;
+        }
+        for (x, p) in (w..).zip(past) {
+            if !same(p, &page) {
+                hit[y / cell * cols + x / cell] = true;
+            }
+        }
+    }
+    // Below, corner included.
+    let edge = row(h - 1);
+    let mut goes_on = vec![true; aw];
+    for y in h..ah {
+        for ((on, p), e) in goes_on.iter_mut().zip(row(y)).zip(edge) {
+            *on &= same(p, e);
+        }
+    }
+    for y in h..ah {
+        for (x, (p, on)) in row(y).iter().zip(&goes_on).enumerate() {
+            if !on && !same(p, &page) {
+                hit[y / cell * cols + x / cell] = true;
+            }
+        }
+    }
 }
