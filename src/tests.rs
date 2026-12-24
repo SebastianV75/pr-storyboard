@@ -554,6 +554,47 @@ fn wrong_input_is_refused_with_a_reason() {
     assert!(inbox::load_all(&dir.0).is_empty());
 }
 
+#[test]
+fn a_picture_that_is_too_large_says_its_size_and_the_most() {
+    let dir = Dir::new("too-large");
+    let add = |name: &str, bytes: &[u8]| {
+        let p = dir.0.join(name);
+        std::fs::write(&p, bytes).unwrap();
+        dir.add(&["--after", p.to_str().unwrap()]).unwrap_err()
+    };
+    // Only the start of a PNG, which says its size, its bits per color and its kind of color.
+    let png = |w: u32, h: u32, bits: u8, kind: u8| [b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR", &w.to_be_bytes()[..], &h.to_be_bytes(), &[bits, kind, 0, 0, 0]].concat();
+    for (bytes, size, most) in [
+        (png(12000, 9000, 8, 2), "12000x9000", "67108864 pixels in all, such as 8192x8192"),
+        (png(8192, 8193, 8, 6), "8192x8193", "67108864 pixels in all, such as 8192x8192"),
+        // With 16 bits per color each pixel takes twice as much.
+        (png(6000, 6000, 16, 6), "6000x6000", "33554432 pixels in all, such as 5792x5792"),
+    ] {
+        let e = add("huge.png", &bytes);
+        assert!(e.contains(&format!("huge.png is too large: it is {size}, and the most is {most}")), "{e}");
+    }
+    // The same of a JPEG: its height, then its width.
+    let e = add("wide.jpg", &[b"\xff\xd8\xff\xc0\x00\x11\x08", &8u16.to_be_bytes()[..], &9000u16.to_be_bytes(), &[3; 10]].concat());
+    assert!(e.contains("wide.jpg is too large: it is 9000x8, and the most is 8192 pixels on each side"), "{e}");
+    // One that fits but is cut short is still not an image.
+    let e = add("cut.png", &png(8192, 8192, 8, 6));
+    assert!(e.contains("cut.png is not an image; pass a PNG"), "{e}");
+    assert!(inbox::load_all(&dir.0).is_empty());
+}
+
+#[test]
+fn add_refuses_a_repository_that_cannot_exist() {
+    let dir = Dir::new("impossible");
+    let add = |repo: &str| cli::add(&strings(&["--repo", repo, "--pr", "7", "--title", "T", "--metric", "Load,2,1,ms"]), &dir.0);
+    for repo in ["acme shop", "acme/shop/extra", "acme/", "/shop", "acme//shop", "acme/my shop", "acme/..", ".", "acme\\shop", "acme/caf\u{e9}"] {
+        assert_eq!(add(repo).unwrap_err(), format!("--repo takes OWNER/NAME, such as --repo acme/shop, not {repo}"));
+    }
+    assert!(!dir.0.read_dir().unwrap().any(|e| e.unwrap().path().is_dir()), "nothing was made for them");
+    for repo in ["shop", "acme/shop", "acme/my.app_2-x", "Acme/-x", "https://github.com/acme/web"] {
+        assert!(add(repo).is_ok(), "{repo}");
+    }
+}
+
 fn key(rt: &mut Rt, k: Key) {
     rt.key(KeyEvent::from(k));
     settle(rt);
