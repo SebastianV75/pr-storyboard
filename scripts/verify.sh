@@ -122,7 +122,7 @@ cmd_doctor() {
 build() {
   mkdir -p "$EVIDENCE/bin"
   if command -v flock >/dev/null 2>&1; then
-    exec 9>"${SCRATCH_ROOT}/heavy-build.lock"
+    exec 9>"${SCRATCH_ROOT}/heavy-build-twoup.lock"
     flock -n 9 || { printf 'waiting for another heavy build...\n'; flock 9; }
   fi
   # In a shared target folder, another checkout's newer build would pass for this one's.
