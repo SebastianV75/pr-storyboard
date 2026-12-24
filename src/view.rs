@@ -700,7 +700,7 @@ fn summary(s: &App, i: usize) -> String {
         return why;
     }
     if let Some(f) = s.outbox.returned.get(&i) {
-        return format!("{}. {}", f.what, f.why);
+        return format!("{}. {}", f.what, github::brief(&f.why));
     }
     if let Some(f) = p.findings.first() {
         return f.title.into();
@@ -934,7 +934,9 @@ fn outbox(s: &App, t: &Theme, room: f32) -> Option<El> {
         let mut card = row().key(format!("order-{id}")).min_h(38.0).pl(14.0).pr(5.0).py(4.0).gap(6.0).items_center().radius(10.0).fill(t.popover).border(1.0, t.line_strong);
         card = card.shadow(8.0, 24.0, rune::Color::BLACK.alpha(if t.dark { 0.5 } else { 0.12 })).max_w(room.min(460.0));
         // Only the words are read out, once for each step. The seconds would never let it finish.
-        let said = text(o.say()).key("order-said").role("status").live_region(LiveRegion::Polite).font(MEDIUM).color(t.text).wrap().min_w(0.0).shrink();
+        // One that came back says the rest on its page, and a long reason would cover it.
+        let said = if matches!(o.stage, Stage::Failed(_)) { github::brief(&o.say()) } else { o.say() };
+        let said = text(said).key("order-said").role("status").live_region(LiveRegion::Polite).font(MEDIUM).color(t.text).wrap().min_w(0.0).shrink();
         card = match &o.stage {
             Stage::Waiting => {
                 let left = if s.outbox.paused { "paused".into() } else { format!("in {} s", o.seconds()) };

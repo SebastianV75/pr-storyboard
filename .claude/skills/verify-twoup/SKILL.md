@@ -26,7 +26,9 @@ scripts/verify.sh clean --dry-run   # what clean would remove, and what other ta
 scripts/verify.sh clean             # remove this task's evidence, once you no longer need it
 ```
 
-`cli` is a smoke test. Also run the Rust tests, which drive the window without a display:
+`cli` is a smoke test. The Rust tests drive the window without a display. While you work, run the ones
+for what you changed. On a pull request, a green `CI result` on the last commit counts as all of them;
+without one, run them all:
 
 ```bash
 touch src/main.rs tests/*.rs && cargo test --locked -j4
@@ -34,9 +36,10 @@ touch src/main.rs tests/*.rs && cargo test --locked -j4
 
 ## Building
 
-- Build with `-j4`, one heavy build at a time. `verify.sh cli` waits on
-  `~/.cache/agent-scratch/heavy-build.lock`; for your own cargo commands, where `flock` exists:
-  `flock ~/.cache/agent-scratch/heavy-build.lock -c 'touch src/main.rs tests/*.rs && cargo test --locked -j4'`.
+- Build with `-j4`, one heavy build of Twoup at a time. If `free -g` shows less than 3 GB available,
+  wait before building. `verify.sh cli` waits on
+  `~/.cache/agent-scratch/heavy-build-twoup.lock`; for your own cargo commands, where `flock` exists:
+  `flock ~/.cache/agent-scratch/heavy-build-twoup.lock -c 'touch src/main.rs tests/*.rs && cargo test --locked -j4'`.
 - Don't assume `target/debug/twoup`. With `build.target-dir` or `CARGO_TARGET_DIR` set, it is
   elsewhere, and a folder shared between checkouts holds whichever was built last. The `touch`
   makes cargo rebuild this checkout's program and tests, and `verify.sh cli` keeps its own copy of the binary in the

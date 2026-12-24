@@ -144,6 +144,31 @@ fn what_was_pasted_by_hand_is_taken_over_unless_it_was_changed() {
 }
 
 #[test]
+fn the_text_of_an_older_version_is_replaced_and_can_be_taken_out() {
+    let r = Repo::new("older");
+    for guide in OLDER {
+        assert_ne!(guide.trim_end(), GUIDE);
+        for end in ["\n", "\r\n"] {
+            let guide = guide.replace('\n', end);
+            let without = format!("# Rules{end}## Tests{end}");
+            // As setup wrote it, and as somebody pasted it.
+            for was in [format!("# Rules{end}{START}{end}{guide}{END}{end}## Tests{end}"), format!("# Rules{end}{guide}## Tests{end}")] {
+                r.set("AGENTS.md", &was);
+                assert!(r.yes("").starts_with("Connected."));
+                let now = r.get("AGENTS.md").replace("\r\n", "\n");
+                assert_eq!(now, format!("# Rules\n{START}\n{GUIDE}\n{END}\n## Tests\n"));
+                r.yes("--undo");
+                assert_eq!(r.get("AGENTS.md"), without);
+            }
+            // Taken out without updating it first.
+            r.set("AGENTS.md", &format!("# Rules{end}{START}{end}{guide}{END}{end}## Tests{end}"));
+            r.yes("--undo");
+            assert_eq!(r.get("AGENTS.md"), without);
+        }
+    }
+}
+
+#[test]
 fn it_writes_in_the_files_that_are_read() {
     let r = Repo::new("files");
     r.set("CLAUDE.md", "Hi\n");

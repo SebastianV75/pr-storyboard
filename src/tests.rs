@@ -1040,12 +1040,60 @@ fn a_new_revision_keeps_what_was_not_said_again() {
         let before = s.before.unwrap();
         assert!(before.size == [100, 100] && inbox::folder(&dir.0, "acme/shop", 7).join(before.file).is_file());
     }
+    // Numbers alone don't bring the capture from after back. The one from before waits for the next one.
+    for n in 1..4 {
+        let said = add(&["--metric", &format!("Load,9,{n},ms")]);
+        assert_eq!((said.contains("capture from before is kept"), said.contains("Before is still")), (true, false), "{said}");
+        let s = story();
+        assert!(s.after.is_none() && s.before.is_some_and(|b| b.size == [100, 100] && inbox::folder(&dir.0, "acme/shop", 7).join(b.file).is_file()));
+    }
+    assert!(add(&["--after", &new]).contains("Before is still the page from the first time you sent it."));
+    assert_eq!(story().before.unwrap().size, [100, 100]);
     // A page that turned out to be new.
-    add(&["--after", &new, "--before", ""]);
-    assert_eq!(story().before, None);
-    // Numbers alone don't bring old captures back.
+    let said = add(&["--after", &new, "--before", ""]);
+    assert!(story().before.is_none() && !said.contains("Left out"), "{said}");
     add(&["--metric", "Load,2,1,ms"]);
     assert_eq!((story().before, story().after), (None, None));
+}
+
+#[test]
+fn add_says_what_a_new_revision_leaves_out() {
+    let dir = Dir::new("leaves-out");
+    let file = |name: &str, side: u32| {
+        let p = dir.0.join(name);
+        std::fs::write(&p, white_png(side, side)).unwrap();
+        p.to_str().unwrap().to_owned()
+    };
+    let (old, new) = (file("old.png", 100), file("new.png", 120));
+    let left = |said: &str| said.lines().find(|l| l.starts_with("Left out")).unwrap_or_default().to_owned();
+    let all = ["--before", &old, "--after", &new, "--metric", "Load,9,3,ms", "--metric-up", "Frames,30,60,fps", "--mark", "105,105,10,10,Pay button"];
+    let said = dir.add(&all).unwrap();
+    assert_eq!(left(&said), "", "the first time there is nothing to lose");
+    assert_eq!(left(&dir.add(&all).unwrap()), "", "nor when it is the same again");
+
+    // A new capture: the numbers and the names go.
+    let said = left(&dir.add(&["--after", &old]).unwrap());
+    for part in ["revision 1", "the measurement \"Load\"", "the measurement \"Frames\"", "the mark \"Pay button\"", "--metric", "--metric-up", "--mark"] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    assert!(!said.contains("--after") && !said.contains("the capture"), "{said}");
+    let s = inbox::load_all(&dir.0).remove(0);
+    assert!(s.metrics.is_empty() && !s.named);
+    // What was found by comparing is found again: nobody named it.
+    assert_eq!(left(&dir.add(&["--after", &new]).unwrap()), "");
+
+    // Only a number: the capture goes. Then only what is missing is said.
+    let said = left(&dir.add(&["--metric", "Load,9,2,ms", "--metric", "Size,9,2,kB"]).unwrap());
+    assert!(said.contains("the capture from after") && said.contains("--after") && !said.contains("measurement"), "{said}");
+    let said: serde_json::Value = serde_json::from_str(&dir.add(&["--metric", "Load,9,1,ms", "--json"]).unwrap()).unwrap();
+    let notes = said["notes"].to_string();
+    assert!(notes.contains("Size") && !notes.contains("Load") && !notes.contains("the capture from after"), "{notes}");
+
+    // The file of the one from before is gone, so it can't be kept.
+    let dir7 = inbox::folder(&dir.0, "acme/shop", 7);
+    std::fs::remove_file(dir7.join(inbox::load_all(&dir.0)[0].before.clone().unwrap().file)).unwrap();
+    let said = dir.add(&["--metric", "Load,9,0,ms"]).unwrap();
+    assert!(left(&said).contains("the capture from before") && !said.contains("is kept"), "{said}");
 }
 
 #[test]
@@ -1155,7 +1203,8 @@ fn a_mark_where_nothing_changed_is_pointed_out() {
     let said = dir.add(&["--before", &old, "--after", &new, "--mark", "10,10,50,50,Button"]).unwrap();
     assert!(said.contains("nothing changed at the mark \"Button\". What changed is at 200,200,80,80 (X,Y,W,H)"), "{said}");
     let json = |after: &str| serde_json::from_str::<serde_json::Value>(&dir.add(&["--json", "--before", &old, "--after", after]).unwrap()).unwrap();
-    assert_eq!(json(&new), serde_json::json!({ "repo": "acme/shop", "pr": 7, "revision": 3, "new": true, "changed": [[200, 200, 80, 80]], "notes": [] }));
+    let left = "Left out from revision 2, since it may no longer be true: the mark \"Button\". To show it, take it again and run add with --mark and all you sent now.";
+    assert_eq!(json(&new), serde_json::json!({ "repo": "acme/shop", "pr": 7, "revision": 3, "new": true, "changed": [[200, 200, 80, 80]], "notes": [left] }));
     let same = json(&old);
     assert!(same["changed"] == serde_json::json!([]) && same["notes"][0].as_str().unwrap().contains("look the same"), "{same}");
 }
