@@ -5,6 +5,7 @@
 //! It runs where the agents are, next to the folder. What is told is written down before it is sent, in
 //! `wake.json` next to the answer, so each answer goes out once at most, whatever is closed or fails.
 
+use crate::answer::{self, Got};
 use crate::inbox::{Decision, Story, Verdict, keep, now, read};
 use crate::{cli, github};
 use rune::Waker;
@@ -210,16 +211,22 @@ pub fn copied(dir: &Path, d: &Decision) {
     });
 }
 
-/// Whether the agent has this answer: it read it, or it was sent to it.
-pub fn has(dir: &Path, d: &Decision) -> bool {
-    notes(dir).iter().any(|n| n.answer == *d && (n.read == Some(true) || matches!(n.state, State::Read | State::Sent)))
+/// Whether the agent has this answer, as far as its note says.
+pub fn got(dir: &Path, d: &Decision) -> Got {
+    match notes(dir).into_iter().find(|n| n.answer == *d) {
+        Some(n) if n.read == Some(true) || matches!(n.state, State::Read | State::Sent) => Got::Yes,
+        Some(n) if n.copied || n.read.is_none() => Got::Perhaps,
+        _ => Got::No,
+    }
 }
 
-/// A request that new commits didn't answer: the agent doesn't have it, and nobody gave it to it by
-/// hand. One that can't say whether it was read is taken for read, as 0.1.0 did.
+pub fn has(dir: &Path, d: &Decision) -> bool {
+    got(dir, d) == Got::Yes
+}
+
+/// A request that new commits didn't answer: see [`answer::owed`].
 pub fn owed(dir: &Path, d: &Decision) -> bool {
-    let given = |n: Note| n.copied || n.read != Some(false) || matches!(n.state, State::Read | State::Sent);
-    d.verdict == Verdict::Changes && !d.merged && !notes(dir).into_iter().any(|n| n.answer == *d && given(n))
+    answer::owed(d, got(dir, d))
 }
 
 /// What came of telling this answer. Nothing if it was given before there was anyone to tell.
@@ -574,7 +581,7 @@ fn round(root: &Path, find: &impl Fn() -> Option<T3>, began: u64) {
                 let _ = edit(&dir, |v| set(v, &n.answer, &State::Waiting, State::Failed("Twoup could not find it on GitHub to see if it is still open".into())));
                 continue;
             }
-            let Some(pr) = about.filter(|(repo, pr)| counts(root, &dir, repo, *pr, &n.answer)) else {
+            let Some(pr) = about.filter(|(repo, pr)| counts(root, repo, *pr, &n.answer)) else {
                 drop_stale(root, &dir, &n.answer);
                 continue;
             };
@@ -589,7 +596,7 @@ fn round(root: &Path, find: &impl Fn() -> Option<T3>, began: u64) {
             };
             // Taken back, held, read, replaced or done since it was looked at.
             let mine = edit(&dir, |v| {
-                v.iter().any(|o| o.answer == n.answer && o.due <= now()) && counts(root, &dir, &pr.0, pr.1, &n.answer) && set(v, &n.answer, &State::Waiting, State::Sending)
+                v.iter().any(|o| o.answer == n.answer && o.due <= now()) && counts(root, &pr.0, pr.1, &n.answer) && set(v, &n.answer, &State::Waiting, State::Sending)
             });
             // Without having written it down it could go out again.
             let Ok(true) = mine else { continue };
@@ -602,7 +609,7 @@ fn round(root: &Path, find: &impl Fn() -> Option<T3>, began: u64) {
 /// Drops a waiting note that no longer counts, checking again under the lock in case its answer just landed.
 fn drop_stale(root: &Path, dir: &Path, d: &Decision) {
     let _ = edit(dir, |v| {
-        if !about(dir, d).is_some_and(|(repo, pr)| counts(root, dir, &repo, pr, d)) {
+        if !about(dir, d).is_some_and(|(repo, pr)| counts(root, &repo, pr, d)) {
             // Without its note, one that was given by hand would look like nobody had it.
             v.retain(|o| o.answer != *d || o.state != State::Waiting || o.copied);
             set(v, d, &State::Waiting, State::Nowhere);
@@ -610,10 +617,9 @@ fn drop_stale(root: &Path, dir: &Path, d: &Decision) {
     });
 }
 
-/// It still is the answer `reply` gives, and new commits didn't answer it.
-fn counts(root: &Path, dir: &Path, repo: &str, pr: u32, d: &Decision) -> bool {
-    let done = d.head.is_some() && github::head(root, repo, pr).is_ok_and(|head| head.is_none() || head != d.head && !owed(dir, d));
-    !done && cli::answer(root, repo, pr).is_ok_and(|now| now.as_ref() == Some(d))
+/// It still is the answer `reply` gives, and the person still waits for the agent.
+fn counts(root: &Path, repo: &str, pr: u32, d: &Decision) -> bool {
+    cli::look(root, repo, pr).is_ok_and(|now| now.is_some_and(|(is, known)| is == *d && known.gives(d) && known.counts(d)))
 }
 
 /// What came of an answer.

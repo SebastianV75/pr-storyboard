@@ -1,0 +1,152 @@
+//! Whether an answer still counts. That is two questions: one is about the person who gave it, the
+//! other about the agent that has to get it. With evidence, a push sends a request the agent read back
+//! to the person, while `twoup reply` goes on giving it until there is new evidence. Facts only.
+//! Nothing here reads or writes.
+
+use crate::inbox::{Decision, Verdict};
+
+/// Whether the agent has a request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Got {
+    No,
+    /// The person copied it to give it by hand, or its note is from 0.1.0, which didn't say. It may
+    /// still have to be read before new evidence, but a push is taken for its answer.
+    Perhaps,
+    /// It read it, or it was sent to it.
+    Yes,
+}
+
+/// What is known now about the pull request that was answered.
+#[derive(Clone, Debug)]
+pub struct Known {
+    /// The revision of the agent's evidence. 0 without any.
+    pub revision: u32,
+    /// The commit it is at, or nothing if it is no longer listed. An error if that can't be told.
+    pub head: Result<Option<String>, ()>,
+    /// It was merged or closed on GitHub.
+    pub ended: bool,
+    pub got: Got,
+}
+
+impl Known {
+    /// Whether a request still counts for the person: the pull request waits for its agent. Not for
+    /// approvals, nor for what was asked on somebody else's, which the window decides by itself.
+    pub fn counts(&self, d: &Decision) -> bool {
+        asks(d) && d.revision == self.revision && if d.head.is_some() { self.stands(d) } else { !self.ended }
+    }
+
+    /// Whether the agent is given this answer when it asks for it.
+    pub fn gives(&self, d: &Decision) -> bool {
+        // With evidence, only new evidence replaces an answer, and one that ended asks for nothing.
+        let holds = if self.revision > 0 { !self.ended || !asks(d) } else { self.stands(d) };
+        d.revision == self.revision && (d.merged || holds)
+    }
+
+    /// Whether the agent still has to get this request, before it can send new evidence.
+    pub fn missing(&self, d: &Decision) -> bool {
+        asks(d) && self.gives(d) && self.got != Got::Yes
+    }
+
+    /// It is open, and no push answered this. A push only answers a request the agent may have had.
+    fn stands(&self, d: &Decision) -> bool {
+        !self.ended && self.head.as_ref().map_or(true, |head| *head == d.head || head.is_some() && owed(d, self.got))
+    }
+}
+
+/// A request for changes.
+fn asks(d: &Decision) -> bool {
+    d.verdict == Verdict::Changes && !d.merged
+}
+
+/// A request that new commits can't have answered, because nobody gave it to the agent.
+pub fn owed(d: &Decision, got: Got) -> bool {
+    asks(d) && got == Got::No
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const YES: bool = true;
+    const NO: bool = false;
+
+    fn asked(revision: u32) -> Decision {
+        Decision { revision, verdict: Verdict::Changes, requests: vec!["Bigger".into()], head: Some("abc".into()), repo: None, merged: false, only: Vec::new() }
+    }
+
+    fn known(revision: u32, head: &str, got: Got) -> Known {
+        Known { revision, head: Ok(Some(head.into())), ended: false, got }
+    }
+
+    /// For the person, for `reply`, and whether `add` has to wait for it to be read.
+    fn says(k: &Known, d: &Decision) -> (bool, bool, bool) {
+        (k.counts(d), k.gives(d), k.missing(d))
+    }
+
+    /// Every way a request can meet a push: with and without evidence, read or not, open or not.
+    #[test]
+    fn a_request_counts_until_it_is_answered_and_reaches_the_agent() {
+        // Evidence, pushed, whether the agent has it, and what is said while it is open.
+        let table = [
+            (NO, NO, Got::No, (YES, YES, YES)),
+            (NO, NO, Got::Perhaps, (YES, YES, YES)),
+            (NO, NO, Got::Yes, (YES, YES, NO)),
+            (NO, YES, Got::No, (YES, YES, YES)),
+            (NO, YES, Got::Perhaps, (NO, NO, NO)),
+            (NO, YES, Got::Yes, (NO, NO, NO)),
+            (YES, NO, Got::No, (YES, YES, YES)),
+            (YES, NO, Got::Perhaps, (YES, YES, YES)),
+            (YES, NO, Got::Yes, (YES, YES, NO)),
+            (YES, YES, Got::No, (YES, YES, YES)),
+            // The two questions differ: the person looks again, and `reply` still has it.
+            (YES, YES, Got::Perhaps, (NO, YES, YES)),
+            (YES, YES, Got::Yes, (NO, YES, NO)),
+        ];
+        for (evidence, pushed, got, open) in table {
+            let d = asked(evidence.into());
+            let mut k = known(evidence.into(), if pushed { "abc1" } else { "abc" }, got);
+            assert_eq!(says(&k, &d), open, "evidence {evidence}, pushed {pushed}, {got:?}");
+            // Merged or closed, nobody has to do anything.
+            k.ended = true;
+            assert_eq!(says(&k, &d), (NO, NO, NO), "ended, evidence {evidence}, pushed {pushed}, {got:?}");
+        }
+    }
+
+    #[test]
+    fn a_list_that_cannot_tell_answers_nothing_and_one_that_lacks_it_does() {
+        for revision in [0, 1] {
+            let d = asked(revision);
+            for got in [Got::No, Got::Perhaps, Got::Yes] {
+                let k = Known { head: Err(()), ..known(revision, "", got) };
+                assert_eq!((k.counts(&d), k.gives(&d)), (YES, YES), "{revision} {got:?}");
+                // Gone from the list, and nobody wrote down yet how it ended.
+                let k = Known { head: Ok(None), ..k };
+                assert_eq!((k.counts(&d), k.gives(&d)), (NO, revision > 0), "{revision} {got:?}");
+                // Asked with no commit in view: nobody can tell that there are new ones.
+                let bare = Decision { head: None, ..d.clone() };
+                assert!(k.counts(&bare) && k.gives(&bare), "{revision} {got:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_answer_to_another_revision_no_longer_counts() {
+        for merged in [false, true] {
+            let d = Decision { merged, ..asked(1) };
+            assert_eq!(says(&known(2, "abc", Got::No), &d), (NO, NO, NO));
+        }
+    }
+
+    #[test]
+    fn an_approval_is_given_but_is_never_a_request() {
+        // Evidence, pushed, closed, and whether `reply` gives it.
+        let table = [(NO, NO, NO, YES), (NO, YES, NO, NO), (NO, NO, YES, NO), (YES, NO, NO, YES), (YES, YES, NO, YES), (YES, NO, YES, YES)];
+        for (evidence, pushed, ended, gives) in table {
+            let d = Decision { verdict: Verdict::Approved, requests: Vec::new(), ..asked(evidence.into()) };
+            let k = Known { ended, ..known(evidence.into(), if pushed { "abc1" } else { "abc" }, Got::No) };
+            assert_eq!(says(&k, &d), (NO, gives, NO), "evidence {evidence}, pushed {pushed}, ended {ended}");
+            // One merged from here is, whatever the list says.
+            assert_eq!(says(&k, &Decision { merged: true, ..d }), (NO, YES, NO));
+        }
+    }
+}
