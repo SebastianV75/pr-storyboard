@@ -343,6 +343,66 @@ fn a_short_page_an_older_version_kept_is_not_repeated() {
 }
 
 #[test]
+fn what_an_older_version_kept_is_completed_without_waiting_for_a_change() {
+    // With a hundred of each, and with a hundred comments on lines and nothing else.
+    for (name, only_lines, read) in [("many-kept", false, 302), ("many-kept-lines", true, 100)] {
+        let fake = Fake::new(name);
+        conversation(&fake, 101);
+        if only_lines {
+            fake.set("reviews.json", "[]");
+            fake.set("issue-comments.json", "[]");
+            let none = json!({ "totalCount": 0, "nodes": [] });
+            let pull = json!({ "totalCommentsCount": 101, "comments": none, "reviews": none });
+            fake.set("newest.json", &json!({ "data": { "repository": { "pullRequest": pull } } }).to_string());
+        }
+        let p = fake.inbox().pulls.remove(0);
+        let mut k = Kept::default();
+        assert_eq!(k.refresh(&fake.gh(), &p).2, None);
+        let mut old = serde_json::to_value(&k).unwrap();
+        old.as_object_mut().unwrap().retain(|k, _| k != "newest" && k != "late");
+        for page in ["reviews", "lines", "comments"] {
+            for n in old[page]["body"].as_array_mut().unwrap() {
+                n.as_object_mut().unwrap().remove("id");
+            }
+        }
+        let dir = fake.0.join("github");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(p.file(&dir), old.to_string()).unwrap();
+        let good = fs::read_to_string(fake.0.join("newest.json")).unwrap();
+        fake.set("newest.json", r#"{"data":null,"errors":[{"message":"Something went wrong"}]}"#);
+
+        // The window asks for the same PR three times: GitHub fails, then answers, then has nothing new.
+        let before = fake.calls().len();
+        let (mut step, mut waits, told) = (0, Vec::new(), std::cell::RefCell::new(Vec::new()));
+        let wanted = |wait| {
+            step += 1;
+            waits.push(wait);
+            match step {
+                1 | 3 | 5 => Ok(p.clone()),
+                2 => Err(RecvTimeoutError::Timeout),
+                4 => {
+                    fake.set("newest.json", &good);
+                    Err(RecvTimeoutError::Timeout)
+                }
+                _ => Err(RecvTimeoutError::Disconnected),
+            }
+        };
+        watch_open(&dir, || Some(fake.gh()), wanted, |_, kept, trouble| {
+            told.borrow_mut().push((kept.map(Kept::detail), trouble.is_some()));
+            true
+        });
+        // Once it is asked for it is read shortly after, and by itself never again.
+        assert_eq!(waits, [NEVER, REST, NEVER, REST, NEVER, NEVER], "{name}");
+        assert_eq!(fake.calls()[before..].iter().filter(|c| c.contains("query newest")).count(), 2, "{name}");
+        let told = told.into_inner();
+        assert_eq!(told.iter().map(|t| t.1).collect::<Vec<_>>(), [false, true, false], "{name}");
+        let d = told[2].0.as_ref().expect("the whole conversation");
+        assert_eq!((d.notes.len(), d.unseen), (read, Unseen::Older(1)), "{name}");
+        assert!(only_lines || d.notes.iter().any(|n| n.said == "Comment 101 of 101"));
+    }
+}
+
+#[test]
 fn a_full_page_without_words_still_says_what_is_missing() {
     let fake = Fake::new("many-silent");
     conversation(&fake, 0);

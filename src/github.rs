@@ -950,7 +950,9 @@ impl Kept {
     /// Whether the code and comments, and the checks, may be other ones by now.
     fn old(&self, p: &Pull) -> (bool, bool) {
         let pushed = self.checked != p.head_sha;
-        (pushed || self.updated != Some(p.updated), pushed || p.ci == Ci::Running || self.ci != Some(p.ci))
+        // An older version kept the first page of a long conversation as if it were all of it.
+        let cut = self.newest.is_none() && self.long();
+        (pushed || cut || self.updated != Some(p.updated), pushed || p.ci == Ci::Running || self.ci != Some(p.ci))
     }
 
     /// Asks for what may have changed. Returns whether anything did, until when to stop, and what failed.
