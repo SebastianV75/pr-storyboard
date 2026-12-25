@@ -83,9 +83,18 @@ const AUTH_FILES: &[&str] = &["firestore.rules", "storage.rules", "database.rule
 
 /// The zones these files are in. A path counts for one at most.
 pub fn touched<'a>(paths: impl IntoIterator<Item = &'a str>) -> Vec<Touch> {
+    tally(paths.into_iter().filter_map(|p| Some((zone(p)?, p))))
+}
+
+/// The same for files that may have had another name, given as the new one and the old one. Each
+/// counts once, by the most delicate of the two.
+pub fn touched_either<'a>(files: impl IntoIterator<Item = [Option<&'a str>; 2]>) -> Vec<Touch> {
+    tally(files.into_iter().filter_map(|names| names.into_iter().flatten().filter_map(|p| Some((zone(p)?, p))).min_by_key(|(z, _)| *z)))
+}
+
+fn tally<'a>(files: impl Iterator<Item = (Zone, &'a str)>) -> Vec<Touch> {
     let mut found: Vec<Touch> = Vec::new();
-    for path in paths {
-        let Some(zone) = zone(path) else { continue };
+    for (zone, path) in files {
         let at = found.iter().position(|t| t.zone == zone).unwrap_or_else(|| {
             found.push(Touch { zone, files: Vec::new(), count: 0 });
             found.len() - 1

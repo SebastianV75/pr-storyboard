@@ -35,6 +35,7 @@ use answer::{Got, Known};
 use artifacts::{Gallery, Told, Want};
 use data::{Capture, Evidence, PRS, Pr, Spot, Status};
 use flow::{Group, Seen, Step, Tone};
+use github::zones::{self, Reading, Touched};
 use github::{Ci, Line, Look, News, Pull, Trouble};
 use inbox::{Decision, Story, There, Verdict};
 use outbox::{Act, Doubt, Outbox, Yes};
@@ -99,6 +100,10 @@ pub struct Github {
     pub connecting: bool,
     /// The list as it was read last, without its PRs: those are in the window.
     pub inbox: Option<github::Inbox>,
+    /// When the list on disk had been read, as the window opened.
+    pub kept: Option<u64>,
+    /// GitHub has given the list since then.
+    read_now: bool,
     /// Why the last read failed.
     pub trouble: Option<Trouble>,
     /// The person asked to read it again, and there is no answer yet.
@@ -131,6 +136,8 @@ pub struct Reread {
 pub struct Details {
     /// The commit the code shown is from. Nothing until it is read.
     pub head: Option<String>,
+    /// What those files touch.
+    touched: Option<ReadTouches>,
     pub checks: Vec<github::Check>,
     /// The commit the checks are about.
     pub checked: String,
@@ -146,6 +153,17 @@ pub struct Details {
     pub published: Option<&'static Gallery>,
     /// Why that could not be read.
     pub unread: Option<Trouble>,
+}
+
+/// The zones of the files read on opening a PR.
+struct ReadTouches {
+    /// The commit they are from, and the branch they were compared with: on another one they are
+    /// other files.
+    head: String,
+    base: String,
+    /// How many came.
+    read: u32,
+    zones: Vec<zones::Touch>,
 }
 
 /// What the last answer or postponement was, to take it back.
@@ -516,6 +534,13 @@ impl App {
         }
         mix(self.prs.len() as u64);
         mix(self.mixed() as u64);
+        // What the list says about the files arrives with it, and then each row is another. What an
+        // open one adds, and when nothing is said yet, doesn't change the row by itself.
+        mix(self.checked_yet() as u64);
+        mix(self.github.details.iter().filter_map(|(&at, d)| Some((at, d.touched.as_ref()?))).fold(0, |h, (at, found)| {
+            let zones = found.zones.iter().fold(0, |b, t| b | 1u64 << t.zone as u64);
+            h ^ (at as u64 + 1).wrapping_mul(0x9e3779b97f4a7c15).wrapping_add(zones | u64::from(found.read) << 4)
+        }));
         for (&st, &p) in self.status.iter().zip(&self.prs) {
             mix(status_tag(st));
             mix(p.uid() as u64);
@@ -545,6 +570,40 @@ impl App {
             cache.valid = true;
         }
         (fp, cache.entries.len())
+    }
+
+    /// Before the first read of the list, one kept by an older version would say of every PR that
+    /// its files were not read.
+    fn checked_yet(&self) -> bool {
+        self.github.read_now || self.github.inbox.is_none() && !self.github.connecting
+    }
+
+    /// What a PR touches, as far as anything can be said: the paths of the list, and those of the
+    /// code read for the same commit. Nothing for a sample.
+    pub fn touched(&self, at: usize) -> Option<Touched> {
+        let Some(g) = self.on_github(at) else {
+            let added = self.story(at).is_some() && self.ended(at).is_none();
+            return (added && self.checked_yet()).then(Touched::default);
+        };
+        let mut t = g.touched.clone();
+        let found = self.github.details.get(&at).and_then(|d| d.touched.as_ref()).filter(|f| f.head == g.head_sha && f.base == g.base);
+        if let Some(found) = found {
+            if found.read >= g.files {
+                return Some(Touched { zones: found.zones.clone(), reading: Reading::All });
+            }
+            // Both reads go through the files in the same order, so one that got as far as the
+            // list did has all of its files, with their old names too. Adding the two up would
+            // count a renamed file once for each of its names.
+            let listed = match t.reading {
+                Reading::Part { read, .. } => read,
+                _ => 0,
+            };
+            if found.read > 0 && found.read >= listed {
+                t.zones = found.zones.clone();
+                t.reading = Reading::Part { read: found.read, of: g.files };
+            }
+        }
+        (t.reading != Reading::Unread || self.checked_yet()).then_some(t)
     }
 
     /// How many rows are to be decided, and how many wait.
@@ -1228,6 +1287,8 @@ impl App {
                 if let Some(new) = detail {
                     (d.checks, d.checked, d.missed, d.notes, d.unseen) = (new.checks, new.checked, new.missed, new.notes, new.unseen);
                     d.head = Some(new.head).filter(|h| !h.is_empty());
+                    let names = new.files.iter().map(|f| [f.new_path.as_deref(), f.old_path.as_deref()]);
+                    d.touched = d.head.clone().map(|head| ReadTouches { head, base: pull.base.clone(), read: new.files.len() as u32, zones: zones::touched_either(names) });
                     // Setting the same code again would scroll it back to the start.
                     if self.diffs[at].files() != new.files {
                         self.diffs[at] = diff_with(new.files);
@@ -1307,6 +1368,7 @@ impl App {
 
     fn take_inbox(&mut self, mut now: github::Inbox) {
         let first = self.github.inbox.is_none();
+        self.github.read_now |= self.github.kept != Some(now.read);
         self.github.connecting = false;
         self.github.trouble = None;
         if std::mem::take(&mut self.github.trying) && now.pulls.is_empty() {
@@ -2386,6 +2448,10 @@ fn setup(s: &mut App, wake: Waker) {
         // Until it is known whether there is anything real to show, no samples to take away again.
         s.github.connecting = github::find().is_some();
         s.show_samples(!s.github.connecting);
+        s.github.kept = github::kept(&s.root, usize::MAX).into_iter().find_map(|n| match n {
+            News::Inbox(i) => Some(i.read),
+            _ => None,
+        });
         s.github.line = Some(github::watch(&s.root, github::find, wake.clone()));
         s.github.published = Some(artifacts::watch(&s.root, github::find, wake.clone()));
         s.github.asked = Some(request::watch(&s.root, github::find, wake.clone()));
