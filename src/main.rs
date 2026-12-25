@@ -2066,7 +2066,7 @@ fn middle(c: Capture, [x, y, w, h]: [f32; 4]) -> [f32; 2] {
 /// Full page captures pass the 8192 pixels a side the decoder takes by default. They are read row by
 /// row into the size they are shown at, so the memory they end up taking is the same.
 fn image_limits() -> ImageLimits {
-    ImageLimits::default().with_gpu_only(true).with_max_source_side(32_768).with_max_source_pixels(1 << 28)
+    ImageLimits::default().with_gpu_only(true).with_max_source_side(shoot::SIDE).with_max_source_pixels(1 << 28)
 }
 
 fn sample_status(p: &Pr) -> Status {
