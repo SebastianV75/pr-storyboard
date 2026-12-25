@@ -334,14 +334,9 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
     }
     // Held until the end: another add of this pull request takes its revision and file names from this one.
     let _turn = turn(root, &repo, pr).map_err(|e| format!("can't wait for other adds of {repo} #{pr}: {e}"))?;
-    // Match existing case for an owner/name, or an existing short-name story, without letting a short name hijack another owner's PR.
-    let repo = if repo.contains('/') {
-        inbox::whole(root, &repo, pr)?
-    } else if let Some(s) = Story::load(root, &repo, pr) {
-        s.repo
-    } else {
-        repo
-    };
+    // Match an existing story or rev-0 request across letter case and short/full names, stopping on ambiguity.
+    let raw_repo = repo;
+    let repo = inbox::whole(root, &raw_repo, pr)?;
     let repo = repo.as_str();
     let old = Story::load(root, repo, pr);
     // What was said before still counts.
@@ -437,7 +432,7 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
             }
         }
     }
-    let story = Story {
+    let mut story = Story {
         repo: repo.into(),
         pr,
         title,
@@ -454,28 +449,42 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
     let left = old.as_ref().and_then(|o| left_out(o, &story, removed));
     // Read the files before taking the answers lock, so the window never waits on disk reads of captures.
     let same = old.as_ref().is_some_and(|o| repeats(&dir, o, &story));
-    let (again, dir) = {
+    let (again, dir, repo) = {
         // Same lock as the window, held only for the final check and save, never during the captures.
         let _answers = inbox::answering(root).map_err(|e| format!("can't wait for answers: {e}"))?;
-        // A new revision would drop a request the agent doesn't have yet. Looked at last: the person may have
-        // answered while the captures were taken.
-        if let Some(d) = pending(root, repo, pr) {
+        let cleanup = || {
             for s in story.before.iter().chain(&story.after) {
                 let _ = fs::remove_file(dir.join(&s.file));
             }
             let _ = fs::remove_dir(&dir);
+        };
+        // Re-resolve inside the lock: a rev-0 request or a second matching repository may have arrived during the captures.
+        let resolved = match inbox::whole(root, &raw_repo, pr) {
+            Ok(r) => r,
+            Err(e) => {
+                cleanup();
+                return Err(e);
+            }
+        };
+        // A new revision would drop a request the agent doesn't have yet. Looked at last: the person may have
+        // answered while the captures were taken.
+        if let Some(d) = pending(root, &resolved, pr) {
+            cleanup();
             drop(_answers);
-            let repo = d.repo.as_deref().unwrap_or(repo);
+            let repo = d.repo.as_deref().unwrap_or(&resolved);
             let requests = d.requests.iter().map(|r| format!("\n  {}", r.replace('\n', "\n  "))).collect::<String>();
             return Err(format!("{repo} #{pr} has a request you haven't read, so nothing was sent:{requests}\nRead it with: twoup reply --repo {repo} --pr {pr}\nThen make the changes and run add again"));
+        }
+        if old.is_none() {
+            story.repo = resolved;
         }
         // Sent again because the first time seemed to fail, perhaps. The person is not asked twice.
         let again = old.filter(|o| same && o.decision(root).is_none());
         if again.is_some() {
-            (again, dir)
+            (again, dir, story.repo.clone())
         } else {
-            // A request about another repository, or the same one in other capitals, may have taken a folder while the captures were taken.
-            let (from, dir) = (dir, inbox::room(root, repo, pr));
+            // A request about another repository, or the same one in other capitals or with its owner, may have taken a folder while the captures were taken.
+            let (from, dir) = (dir, inbox::room(root, &story.repo, pr));
             if from != dir {
                 let mut shots = story.before.iter().chain(&story.after).map(|s| &s.file);
                 fs::create_dir_all(&dir).and_then(|()| shots.try_for_each(|f| fs::rename(from.join(f), dir.join(f)))).map_err(|e| format!("can't move the captures to {}: {e}", dir.display()))?;
@@ -485,12 +494,13 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
             BEFORE_KEEP.with(|f| if let Some(f) = f.borrow_mut().as_mut() { f(); });
             inbox::keep(&dir, "story.json", &story).map_err(|e| format!("can't save the story: {e}"))?;
             // It may have been opened again since. If not, the next look at GitHub says so.
-            if let Some(t) = inbox::over(root, repo, pr).filter(|t| t.state == State::Closed) {
+            if let Some(t) = inbox::over(root, &story.repo, pr).filter(|t| t.state == State::Closed) {
                 let _ = inbox::keep_there(&dir, &inbox::There { state: State::Open, ..t });
             }
-            (None, dir)
+            (None, dir, story.repo.clone())
         }
     };
+    let repo = repo.as_str();
     let revision = again.as_ref().map_or(revision, |o| o.revision);
     if again.is_some() {
         for s in story.before.iter().chain(&story.after) {
@@ -508,7 +518,8 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
         notes.extend(left);
     }
     // It only helps to find the agent again, so sending doesn't fail for it.
-    let _ = env::current_dir().and_then(|at| wake::learn(root, repo, &at));
+    let learned = if raw_repo.contains('/') { raw_repo.as_str() } else { repo };
+    let _ = env::current_dir().and_then(|at| wake::learn(root, learned, &at));
     if changed.as_ref().is_some_and(Vec::is_empty) {
         notes.push("Warning: before and after look the same. Check that both captures show the change.".into());
     }
@@ -562,13 +573,21 @@ fn left_out(old: &Story, new: &Story, removed: bool) -> Option<String> {
     })
 }
 
-/// Waits until no other `add` is working on this pull request. The lock is next to its folder, which may
-/// not exist yet or be renamed, and ignores capitals, as the search for the folder does.
-fn turn(root: &Path, repo: &str, pr: u32) -> io::Result<fs::File> {
-    // Repositories whose names lead to the same folder share the lock, so only one of them takes it.
-    let folder = inbox::usual(root, repo, pr);
-    let name = folder.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
-    inbox::lock(root, &format!(".{name}.lock"))
+/// Waits until no other `add` is working on this pull request. Holds the short-name lock too so
+/// full and short repository names for the same PR take turns, in a fixed order to avoid deadlock.
+fn turn(root: &Path, repo: &str, pr: u32) -> io::Result<Vec<fs::File>> {
+    // Repositories whose names lead to the same folder or share a short name take turns.
+    let name = |r: &str| {
+        let folder = inbox::usual(root, r, pr);
+        format!(".{}.lock", folder.file_name().unwrap_or_default().to_string_lossy().to_lowercase())
+    };
+    let mut locks = vec![name(repo)];
+    if let Some((_, short)) = repo.rsplit_once('/') {
+        locks.push(name(short));
+    }
+    locks.sort();
+    locks.dedup();
+    locks.into_iter().map(|n| inbox::lock(root, &n)).collect()
 }
 
 #[cfg(test)]
@@ -629,18 +648,19 @@ pub fn answer(root: &Path, repo: &str, pr: u32) -> Result<Option<Decision>, Stri
 
 /// The answer that was written, and what tells whether it still counts.
 pub fn look(root: &Path, repo: &str, pr: u32) -> Result<Option<(Decision, Known)>, String> {
-    let story = Story::load(root, repo, pr);
+    let resolved = inbox::whole(root, repo, pr)?;
+    let story = Story::load(root, &resolved, pr);
     // A person can also ask for a fix on a pull request nobody sent evidence for.
-    let Some(d) = story.as_ref().map_or_else(|| inbox::asked(root, repo, pr), |s| s.decision(root)) else {
-        if story.is_none() && !matches!(github::head(root, repo, pr), Ok(Some(_))) {
-            return Err(format!("{repo} #{pr} is not in the inbox{}", inbox::near(root, repo, pr)));
+    let Some(d) = story.as_ref().map_or_else(|| inbox::asked(root, &resolved, pr), |s| s.decision(root)) else {
+        if story.is_none() && !matches!(github::head(root, &resolved, pr), Ok(Some(_))) {
+            return Err(format!("{resolved} #{pr} is not in the inbox{}", inbox::near(root, &resolved, pr)));
         }
         return Ok(None);
     };
     // By its whole name: another repository could be called the same.
-    let whole = story.as_ref().map(|s| s.repo.as_str()).or(d.repo.as_deref()).unwrap_or(repo);
+    let whole = story.as_ref().map(|s| s.repo.as_str()).or(d.repo.as_deref()).unwrap_or(&resolved);
     let dir = inbox::folder(root, whole, pr);
-    let listed = github::known(root, whole, pr);
+    let listed = github::known(root, if repo.contains('/') { repo } else { whole }, pr);
     let got = match &listed {
         // Only its approval goes with new commits. A request that no agent read here is still given, and
         // `add` still waits for it.
@@ -678,7 +698,7 @@ fn read_reply(args: &[String], root: &Path) -> Result<Reply, String> {
     };
     loop {
         let repo = inbox::whole(root, &raw_repo, pr)?;
-        if let Some(d) = answer(root, &repo, pr)? {
+        if let Some(d) = answer(root, &raw_repo, pr)? {
             let canonical = d.repo.as_deref().unwrap_or(&repo);
             let said = match d.verdict {
                 _ if d.merged => word(canonical, "merged", Some(&d)),

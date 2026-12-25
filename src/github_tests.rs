@@ -1413,7 +1413,11 @@ fn a_short_name_joins_nothing_when_one_of_two_is_taken() {
     s.receive(inbox::load_all(&fake.0));
     let at = row(&s, 4);
     assert!(s.story(at).is_some());
-    send(&fake, "twoup", "4");
+    // A pre-existing short-name story on disk alongside the full-name one must still join neither PR.
+    let mut short = inbox::load_all(&fake.0).remove(0);
+    short.repo = "twoup".into();
+    fs::create_dir_all(inbox::usual(&fake.0, "twoup", 4)).unwrap();
+    short.save(&fake.0).unwrap();
     s.receive(inbox::load_all(&fake.0));
     assert_eq!((s.stories.len(), s.count(None)), (2, 5), "it could be about the other one");
 }
@@ -1436,7 +1440,8 @@ fn an_answer_goes_to_the_story_that_is_shown() {
     s.hear(News::Inbox(i));
     s.open(at);
     // The folder of that name is the one it writes to.
-    send(&fake, "twoup", "4");
+    fs::create_dir_all(inbox::usual(&fake.0, "twoup", 4)).unwrap();
+    s.story(at).unwrap().save(&fake.0).unwrap();
     s.merge();
     assert_eq!(s.problem, None);
     assert!(s.story(at).unwrap().decision(&fake.0).is_some());
@@ -2799,4 +2804,97 @@ fn a_push_after_approving_somebody_elses_pr_clears_it_for_window_and_reply() {
     s.hear(News::Inbox(i));
     let reply = crate::cli::reply(&["--repo", "twoup", "--pr", "4"].map(String::from), &fake.0).unwrap();
     assert_eq!((s.status[at], reply), (Status::Decision, (0, "approved".into())));
+}
+
+#[test]
+fn own_and_others_prs_deliver_requests_and_approvals_across_full_and_short_names() {
+    for mine in [true, false] {
+        for (first_short, with_evidence) in [(false, true), (true, true), (false, false)] {
+            let fake = Fake::new(&format!("either-name-{mine}-{first_short}-{with_evidence}"));
+            let mut i = fake.inbox();
+            let idx = i.pulls.iter().position(|p| p.mine == mine).unwrap();
+            let p = i.pulls[idx].clone();
+            let short = p.repo.rsplit('/').next().unwrap().to_owned();
+            let (first, second) = if first_short { (short.as_str(), p.repo.as_str()) } else { (p.repo.as_str(), short.as_str()) };
+            let pr_num = p.number.to_string();
+            let list = |i: &Inbox| {
+                std::fs::create_dir_all(fake.0.join("github")).unwrap();
+                inbox::keep(&fake.0.join("github"), "inbox.json", i).unwrap();
+            };
+            list(&i);
+            let add = |repo: &str, metric: &str| {
+                crate::cli::add(&["--repo", repo, "--pr", &pr_num, "--title", "T", "--ask", "A", "--agent", "G", "--metric", metric].map(String::from), &fake.0)
+            };
+            let reply_and_mark = |repo: &str| {
+                let mut out = Vec::new();
+                let code = crate::cli::hand_over(&["--repo", repo, "--pr", &pr_num].map(String::from), &fake.0, &mut out).unwrap();
+                (code, String::from_utf8(out).unwrap().trim_end().to_owned())
+            };
+
+            if with_evidence {
+                add(first, "Load,2,1,ms").unwrap();
+            }
+            let d = Decision {
+                revision: u32::from(with_evidence),
+                verdict: Verdict::Changes,
+                requests: vec!["Smaller".into()],
+                head: Some(p.head_sha.clone()),
+                repo: (!with_evidence).then(|| p.repo.clone()),
+                merged: false,
+                only: Vec::new(),
+            };
+            inbox::answer(&inbox::folder(&fake.0, first, p.number), Some(&d)).unwrap();
+
+            // Even after a new commit on GitHub, an unread request still blocks `add` and is given by `reply` under the other name.
+            i.pulls[idx].head_sha = "abc1".into();
+            list(&i);
+            let err = add(second, "Load,2,0.5,ms").unwrap_err();
+            assert!(err.contains("has a request you haven't read"), "mine={mine} first_short={first_short} ev={with_evidence}: {err}");
+            assert_eq!(reply_and_mark(second), (0, "changes\nSmaller".into()), "mine={mine} first_short={first_short} ev={with_evidence}");
+            // Once read, `add` under the other name succeeds and leaves one story.
+            assert!(add(second, "Load,2,0.5,ms").is_ok(), "mine={mine} first_short={first_short} ev={with_evidence}");
+            assert_eq!(inbox::load_all(&fake.0).len(), 1, "mine={mine} first_short={first_short} ev={with_evidence}");
+
+            // Approval on the resulting revision: a new commit clears it on somebody else's PR and keeps it on your own, under either name.
+            let rev = inbox::load_all(&fake.0)[0].revision;
+            let approved = Decision {
+                revision: rev,
+                verdict: Verdict::Approved,
+                requests: Vec::new(),
+                head: Some("abc1".into()),
+                repo: None,
+                merged: false,
+                only: Vec::new(),
+            };
+            let stored_repo = inbox::load_all(&fake.0)[0].repo.clone();
+            inbox::answer(&inbox::folder(&fake.0, &stored_repo, p.number), Some(&approved)).unwrap();
+            i.pulls[idx].head_sha = "abc2".into();
+            list(&i);
+            let expected = if mine { (0, "approved".into()) } else { (2, "waiting".into()) };
+            for name in [first, second] {
+                assert_eq!(
+                    crate::cli::reply(&["--repo", name, "--pr", &pr_num].map(String::from), &fake.0).unwrap(),
+                    expected,
+                    "mine={mine} first_short={first_short} ev={with_evidence} name={name}"
+                );
+            }
+        }
+    }
+
+    // Two PRs with the same short name on GitHub (neither in inbox yet): `add` and `reply` with the short name error and name both.
+    let fake = Fake::new("two-gh-short");
+    let mut i = fake.inbox();
+    let idx = i.pulls.iter().position(|p| p.mine).unwrap();
+    let p = i.pulls[idx].clone();
+    let short = p.repo.rsplit('/').next().unwrap().to_owned();
+    let other = format!("other/{short}");
+    i.pulls.push(Pull { repo: other.clone(), ..p.clone() });
+    std::fs::create_dir_all(fake.0.join("github")).unwrap();
+    inbox::keep(&fake.0.join("github"), "inbox.json", &i).unwrap();
+    let pr_num = p.number.to_string();
+    let add_err = crate::cli::add(&["--repo", &short, "--pr", &pr_num, "--title", "T", "--metric", "Load,2,1,ms"].map(String::from), &fake.0).unwrap_err();
+    assert!(add_err.contains(&p.repo) && add_err.contains(&other), "{add_err}");
+    assert!(inbox::load_all(&fake.0).is_empty(), "ambiguous add saved nothing");
+    let reply_err = crate::cli::reply(&["--repo", &short, "--pr", &pr_num].map(String::from), &fake.0).unwrap_err();
+    assert!(reply_err.contains(&p.repo) && reply_err.contains(&other), "{reply_err}");
 }

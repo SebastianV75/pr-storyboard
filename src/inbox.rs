@@ -236,40 +236,67 @@ pub fn answer_late(dir: &Path, d: &Decision) -> io::Result<()> {
 /// The request made about a pull request nobody sent evidence for. An agent may leave the owner out,
 /// as long as only one repository can be meant.
 pub fn asked(root: &Path, repo: &str, pr: u32) -> Option<Decision> {
-    let of = |dir: &Path| read::<Decision>(&dir.join("decision.json")).filter(|d| d.revision == 0);
-    let is = |d: &Decision, whole: bool| d.repo.as_deref().is_some_and(|r| r.eq_ignore_ascii_case(repo) || !whole && r.rsplit('/').next().unwrap_or(r).eq_ignore_ascii_case(repo));
+    let of = |dir: &Path, expected: &str| {
+        read::<Decision>(&dir.join("decision.json"))
+            .filter(|d| d.revision == 0 && d.repo.as_deref().is_some_and(|r| r.eq_ignore_ascii_case(expected)))
+    };
     if repo.contains('/') {
-        return of(&folder(root, repo, pr)).filter(|d| is(d, true));
+        return of(&folder(root, repo, pr), repo);
     }
-    let end = format!("-{pr}");
-    let dirs = fs::read_dir(root).ok()?.flatten().filter(|e| e.file_name().to_string_lossy().ends_with(&end));
-    let mut found = dirs.filter_map(|e| of(&e.path())).filter(|d| is(d, false));
-    found.next().filter(|_| found.next().is_none())
+    let resolved = whole(root, repo, pr).ok().filter(|r| r.contains('/'))?;
+    of(&folder(root, &resolved, pr), &resolved)
 }
 
-/// The whole name of the repository meant by `repo`, which may lack its owner or its capitals. The same
-/// name if nothing in the inbox is called that. An error if it could be more than one.
+/// The name of the repository in the inbox meant by `repo`, which may lack its owner, add it, or
+/// differ in capitals. Returns `repo` as given if nothing in the inbox matches it yet. Returns an
+/// error if a short name could mean more than one repository.
 pub fn whole(root: &Path, repo: &str, pr: u32) -> Result<String, String> {
     // By its name, not its folder: a disk that ignores capitals opens it under any spelling.
     if let Some(s) = Story::load(root, repo, pr).filter(|s| s.repo.eq_ignore_ascii_case(repo)) {
         return Ok(s.repo);
     }
-    let is = |r: &str| r.eq_ignore_ascii_case(repo) || !repo.contains('/') && r.rsplit('/').next().is_some_and(|r| r.eq_ignore_ascii_case(repo));
-    let mut all: Vec<String> = names(root, pr).into_iter().filter(|r| is(r)).collect();
-    all.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
-    match all.len() {
-        0 => Ok(repo.to_owned()),
-        1 => Ok(all.remove(0)),
-        _ => Err(format!("{repo} #{pr} could be {}; say which with --repo", all.join(" or "))),
+    let stored = names(root, pr);
+    if repo.contains('/') {
+        if let Some(found) = stored.iter().find(|r| r.eq_ignore_ascii_case(repo)) {
+            return Ok(found.clone());
+        }
+        // A story sent under the short name alone belongs to this repository only if no other
+        // `owner/name` with the same short name exists in the inbox or on GitHub.
+        let short = repo.rsplit('/').next().unwrap_or(repo);
+        if let Some(s) = Story::load(root, short, pr).filter(|s| s.repo.eq_ignore_ascii_case(short)) {
+            let dir = folder(root, &s.repo, pr);
+            let same_there = there(&dir).is_none_or(|t| t.repo.eq_ignore_ascii_case(repo));
+            let other_in_inbox = stored.iter().any(|r| r.contains('/') && !r.eq_ignore_ascii_case(repo) && r.rsplit('/').next().is_some_and(|n| n.eq_ignore_ascii_case(short)));
+            let other_on_github = crate::github::named(root, short, pr).iter().any(|r| !r.eq_ignore_ascii_case(repo));
+            if same_there && !other_in_inbox && !other_on_github {
+                return Ok(s.repo);
+            }
+        }
+        return Ok(repo.to_owned());
     }
+    let mut in_inbox: Vec<String> = stored
+        .into_iter()
+        .filter(|r| r.contains('/') && r.rsplit('/').next().is_some_and(|n| n.eq_ignore_ascii_case(repo)))
+        .collect();
+    in_inbox.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    let mut all = in_inbox.clone();
+    all.extend(crate::github::named(root, repo, pr));
+    all.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)));
+    all.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    if all.len() > 1 {
+        return Err(format!("{repo} #{pr} could be {}; say which with --repo", all.join(" or ")));
+    }
+    Ok(in_inbox.into_iter().next().unwrap_or_else(|| repo.to_owned()))
 }
 
 /// The repositories with a pull request `pr` in the inbox, in order.
 fn names(root: &Path, pr: u32) -> Vec<String> {
     let end = format!("-{pr}");
     let dirs = fs::read_dir(root).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(&end)).map(|e| e.path());
-    let of = |d: PathBuf| read::<Story>(&d.join("story.json")).map(|s| s.repo).or_else(|| read::<Decision>(&d.join("decision.json"))?.repo);
-    let mut all: Vec<String> = dirs.filter_map(of).collect();
+    let mut all: Vec<String> = dirs
+        .flat_map(|d| [read::<Story>(&d.join("story.json")).map(|s| s.repo), read::<Decision>(&d.join("decision.json")).and_then(|d| d.repo)])
+        .flatten()
+        .collect();
     all.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)));
     all
 }

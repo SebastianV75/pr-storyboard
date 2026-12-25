@@ -1860,6 +1860,237 @@ fn existing_folders_in_other_capitals_are_read_and_kept_apart() {
 }
 
 #[test]
+fn requests_and_revisions_work_across_full_and_short_repo_names() {
+    // 1. Full name then short name (including different letter case).
+    for (first, second) in [("acme/app", "app"), ("Acme/App", "APP")] {
+        let dir = Dir::new("full-then-short");
+        send_five(&dir, first, "First").unwrap();
+        inbox::answer(&inbox::folder(&dir.0, first, 5), Some(&about_five(None, 1, &["Fix padding"]))).unwrap();
+        // `add` with short name refuses while unread and creates no second folder.
+        let err = send_five(&dir, second, "Second").unwrap_err();
+        assert!(err.contains("has a request you haven't read") && err.contains("Fix padding"), "{first}->{second}: {err}");
+        assert_eq!(inbox::load_all(&dir.0).len(), 1, "{first}->{second}: no duplicate story");
+        assert!(!inbox::usual(&dir.0, second, 5).exists(), "{first}->{second}: no short folder created");
+        // `reply` with short name delivers the request and marks it read.
+        assert_eq!(read_five(&dir, second), "changes\nFix padding", "{first}->{second}");
+        // After reading, `add` with short name saves revision 2 in the existing full-name folder.
+        let added = send_five(&dir, second, "Second").unwrap();
+        assert!(added.contains("revision 2."), "{first}->{second}: {added}");
+        let stories = inbox::load_all(&dir.0);
+        assert_eq!((stories.len(), stories[0].repo.as_str(), stories[0].revision), (1, first, 2), "{first}->{second}");
+        assert_eq!((read_five(&dir, first), read_five(&dir, second)), ("waiting".into(), "waiting".into()), "{first}->{second}");
+    }
+
+    // 2. Short name then full name (including different letter case), without moving the existing folder.
+    for (first, second) in [("app", "acme/app"), ("App", "ACME/APP")] {
+        let dir = Dir::new("short-then-full");
+        send_five(&dir, first, "First").unwrap();
+        let short_dir = inbox::folder(&dir.0, first, 5);
+        inbox::answer(&short_dir, Some(&about_five(None, 1, &["Fix padding"]))).unwrap();
+        // `add` with full name refuses while unread and creates no second folder.
+        let err = send_five(&dir, second, "Second").unwrap_err();
+        assert!(err.contains("has a request you haven't read") && err.contains("Fix padding"), "{first}->{second}: {err}");
+        assert_eq!(inbox::load_all(&dir.0).len(), 1, "{first}->{second}: no duplicate story");
+        assert!(!inbox::usual(&dir.0, second, 5).exists(), "{first}->{second}: no full folder created");
+        // `reply` with full name delivers the request and marks it read in the short folder.
+        assert_eq!(read_five(&dir, second), "changes\nFix padding", "{first}->{second}");
+        // After reading, `add` with full name updates the existing short folder in place without moving/renaming it.
+        let added = send_five(&dir, second, "Second").unwrap();
+        assert!(added.contains("revision 2."), "{first}->{second}: {added}");
+        assert!(short_dir.is_dir(), "{first}->{second}: existing folder was not moved or renamed");
+        assert!(!inbox::usual(&dir.0, second, 5).exists(), "{first}->{second}: no second folder");
+        let stories = inbox::load_all(&dir.0);
+        assert_eq!((stories.len(), stories[0].repo.as_str(), stories[0].revision), (1, first, 2), "{first}->{second}");
+        assert_eq!((read_five(&dir, first), read_five(&dir, second)), ("waiting".into(), "waiting".into()), "{first}->{second}");
+    }
+
+    // 3. Request made in the window on a PR without evidence (rev 0), accessed with short name.
+    let dir = Dir::new("rev0-short");
+    inbox::answer(&inbox::folder(&dir.0, "Acme/App", 5), Some(&about_five(Some("Acme/App"), 0, &["Fix tests"]))).unwrap();
+    let err = send_five(&dir, "app", "Story").unwrap_err();
+    assert!(err.contains("has a request you haven't read") && err.contains("Fix tests"), "{err}");
+    assert!(inbox::load_all(&dir.0).is_empty(), "nothing saved while rev-0 request is unread");
+    assert_eq!(read_five(&dir, "APP"), "changes\nFix tests");
+    let added = send_five(&dir, "app", "Story").unwrap();
+    assert!(added.contains("revision 1."), "{added}");
+    let dirs: Vec<_> = std::fs::read_dir(&dir.0).unwrap().flatten().filter(|e| e.path().is_dir()).collect();
+    assert_eq!(dirs.len(), 1, "one folder kept for rev-0 request and subsequent story");
+    assert_eq!((read_five(&dir, "app"), read_five(&dir, "Acme/App")), ("waiting".into(), "waiting".into()));
+
+    // 4. Two repositories with the same short name: error naming both, save nothing, choose neither.
+    let dir = Dir::new("two-repos-inbox");
+    send_five(&dir, "acme/app", "First").unwrap();
+    send_five(&dir, "other/app", "Second").unwrap();
+    for res in [
+        send_five(&dir, "app", "Third").map(|_| ()),
+        cli::reply(&strings(&["--repo", "app", "--pr", "5"]), &dir.0).map(|_| ()),
+    ] {
+        let err = res.unwrap_err();
+        assert!(err.contains("acme/app") && err.contains("other/app"), "{err}");
+    }
+    assert_eq!(inbox::load_all(&dir.0).len(), 2);
+    assert!(!inbox::usual(&dir.0, "app", 5).exists());
+
+    // Two rev-0 requests with the same short name: error naming both, save nothing.
+    let dir = Dir::new("two-rev0-inbox");
+    inbox::answer(&inbox::folder(&dir.0, "acme/app", 5), Some(&about_five(Some("acme/app"), 0, &["A"]))).unwrap();
+    inbox::answer(&inbox::folder(&dir.0, "other/app", 5), Some(&about_five(Some("other/app"), 0, &["B"]))).unwrap();
+    let err = send_five(&dir, "app", "Story").unwrap_err();
+    assert!(err.contains("acme/app") && err.contains("other/app"), "{err}");
+    assert!(inbox::load_all(&dir.0).is_empty());
+    let err = cli::reply(&strings(&["--repo", "app", "--pr", "5"]), &dir.0).unwrap_err();
+    assert!(err.contains("acme/app") && err.contains("other/app"), "{err}");
+    assert_eq!(inbox::asked(&dir.0, "app", 5), None);
+
+    // One in inbox + another with same short name in GitHub list: ambiguous, save nothing.
+    let dir = Dir::new("one-inbox-one-gh");
+    send_five(&dir, "acme/app", "First").unwrap();
+    let pull = |repo: &str| crate::github::Pull {
+        repo: repo.into(),
+        number: 5,
+        head_sha: "abc".into(),
+        base_sha: String::new(),
+        base: "main".into(),
+        title: "T".into(),
+        body: String::new(),
+        author: "me".into(),
+        mine: true,
+        draft: false,
+        url: format!("https://github.com/{repo}/pull/5"),
+        opened: 0,
+        updated: 0,
+        additions: 0,
+        deletions: 0,
+        files: 0,
+        touched: Default::default(),
+        ci: crate::github::Ci::Pass,
+        fits: crate::github::Fits::Yes,
+        review: crate::github::Review::None,
+    };
+    std::fs::create_dir_all(dir.0.join("github")).unwrap();
+    inbox::keep(
+        &dir.0.join("github"),
+        "inbox.json",
+        &crate::github::Inbox { login: "me".into(), read: 0, pulls: vec![pull("acme/app"), pull("other/app")], more: 0, refused: None },
+    )
+    .unwrap();
+    let err = send_five(&dir, "app", "Second").unwrap_err();
+    assert!(err.contains("acme/app") && err.contains("other/app"), "{err}");
+    assert_eq!(inbox::load_all(&dir.0).len(), 1);
+    let err = cli::reply(&strings(&["--repo", "app", "--pr", "5"]), &dir.0).unwrap_err();
+    assert!(err.contains("acme/app") && err.contains("other/app"), "{err}");
+
+    // 5. A repository always used only with a short name behaves just as before.
+    let dir = Dir::new("short-only");
+    std::fs::create_dir_all(dir.0.join("github")).unwrap();
+    inbox::keep(
+        &dir.0.join("github"),
+        "inbox.json",
+        &crate::github::Inbox { login: "me".into(), read: 0, pulls: vec![pull("acme/app")], more: 0, refused: None },
+    )
+    .unwrap();
+    assert!(send_five(&dir, "app", "First").unwrap().contains("Added app #5, revision 1."));
+    let short_dir = inbox::usual(&dir.0, "app", 5);
+    assert!(short_dir.join("story.json").is_file());
+    inbox::answer(&short_dir, Some(&about_five(None, 1, &["Smaller"]))).unwrap();
+    assert!(send_five(&dir, "app", "Second").unwrap_err().contains("has a request you haven't read"));
+    assert_eq!(read_five(&dir, "app"), "changes\nSmaller");
+    assert!(send_five(&dir, "app", "Second").unwrap().contains("Added app #5, revision 2."));
+    let stories = inbox::load_all(&dir.0);
+    assert_eq!((stories.len(), stories[0].repo.as_str(), stories[0].revision), (1, "app", 2));
+
+    // 6. Legacy pre-split folders (`acme_app-5` and `app-5`) are read without deleting, moving, or renaming either.
+    let dir = Dir::new("legacy-short-and-full");
+    send_five(&dir, "acme/app", "Full").unwrap();
+    let legacy_short = inbox::usual(&dir.0, "app", 5);
+    std::fs::create_dir_all(&legacy_short).unwrap();
+    let short_story = inbox::Story { repo: "app".into(), ..inbox::Story::load(&dir.0, "acme/app", 5).unwrap() };
+    inbox::keep(&legacy_short, "story.json", &short_story).unwrap();
+    inbox::answer(&inbox::folder(&dir.0, "acme/app", 5), Some(&about_five(None, 1, &["Full ask"]))).unwrap();
+    inbox::answer(&legacy_short, Some(&about_five(None, 1, &["Short ask"]))).unwrap();
+    assert_eq!(read_five(&dir, "acme/app"), "changes\nFull ask");
+    assert_eq!(read_five(&dir, "app"), "changes\nShort ask");
+    assert!(inbox::usual(&dir.0, "acme/app", 5).join("story.json").is_file());
+    assert!(legacy_short.join("story.json").is_file());
+}
+
+#[test]
+fn concurrent_adds_with_full_and_short_names_leave_one_story_and_keep_requests() {
+    // 1. Concurrent `add` calls mixing full and short names (and case) produce one story and sequential revisions.
+    let dir = Dir::new("concurrent-short-full");
+    let count = 6;
+    let start = std::sync::Barrier::new(count);
+    let mut revs: Vec<u64> = std::thread::scope(|s| {
+        let adds: Vec<_> = (0..count as u32)
+            .map(|i| {
+                let (dir, start) = (&dir, &start);
+                s.spawn(move || {
+                    let repo = match i % 3 {
+                        0 => "acme/app",
+                        1 => "app",
+                        _ => "Acme/App",
+                    };
+                    let args = strings(&["--repo", repo, "--pr", "5", "--title", &format!("Rev {i}"), "--metric", &format!("Load,10,{i},ms"), "--json"]);
+                    start.wait();
+                    let said: serde_json::Value = serde_json::from_str(&cli::add(&args, &dir.0).unwrap()).unwrap();
+                    said["revision"].as_u64().unwrap()
+                })
+            })
+            .collect();
+        adds.into_iter().map(|a| a.join().unwrap()).collect()
+    });
+    revs.sort();
+    assert_eq!(revs, (1..=count as u64).collect::<Vec<_>>());
+    let stories = inbox::load_all(&dir.0);
+    assert_eq!((stories.len(), u64::from(stories[0].revision)), (1, count as u64));
+
+    // 2. Concurrent rev-1 answer on `acme/app` racing with `add --repo app`, and rev-1 answer on `app` racing with `add --repo acme/app`.
+    for (first, second) in [("acme/app", "app"), ("app", "acme/app")] {
+        let dir = Dir::new("race-rev1-short-full");
+        send_five(&dir, first, "First").unwrap();
+        let root = dir.0.clone();
+        let (thread_tx, thread_rx) = std::sync::mpsc::channel();
+        struct Clear;
+        impl Drop for Clear {
+            fn drop(&mut self) {
+                cli::BEFORE_KEEP.with(|f| f.borrow_mut().take());
+            }
+        }
+        let _clear = Clear;
+        let first_owned = first.to_owned();
+        cli::BEFORE_KEEP.with(|f| {
+            *f.borrow_mut() = Some(Box::new(move || {
+                let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+                let (r, first) = (root.clone(), first_owned.clone());
+                let t = std::thread::spawn(move || {
+                    let at = inbox::folder(&r, &first, 5);
+                    ready_tx.send(()).unwrap();
+                    inbox::answer(&at, Some(&about_five(None, 1, &["Bigger"])))
+                });
+                ready_rx.recv().unwrap();
+                thread_tx.send(t).unwrap();
+            }));
+        });
+        let added = send_five(&dir, second, "Second");
+        let answered = thread_rx.recv().unwrap().join().unwrap();
+        drop(_clear);
+        match (added, answered) {
+            (Ok(_), Err(e)) => {
+                assert!(e.to_string().contains("changed in the meantime"), "{first}/{second}: {e}");
+                assert_eq!(inbox::load_all(&dir.0).len(), 1);
+            }
+            (Err(e), Ok(())) => {
+                assert!(e.contains("has a request you haven't read"), "{first}/{second}: {e}");
+                assert_eq!(read_five(&dir, second), "changes\nBigger");
+                assert_eq!(inbox::load_all(&dir.0).len(), 1);
+            }
+            (Ok(_), Ok(())) => panic!("{first}/{second}: both add and rev-1 request succeeded"),
+            (Err(a), Err(b)) => panic!("{first}/{second}: both failed: add={a}, answer={b}"),
+        }
+    }
+}
+
+#[test]
 fn add_does_not_reopen_how_another_repository_ended_in_a_shared_folder() {
     let dir = Dir::new("alike-add-ended");
     let (story, asked) = ("acme/my_app", "acme/my.app");
