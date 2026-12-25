@@ -2284,24 +2284,95 @@ fn heavy_captures_are_read_one_at_a_time_and_all_get_there() {
         all.extend(rt.state.thumbs.borrow().iter().flat_map(|t| t.shown.iter().flatten().cloned()));
         all
     };
-    let late = Instant::now() + Duration::from_secs(60);
-    loop {
-        rt.frame(1.0 / 60.0);
-        let all = asked(&rt);
-        let reading = all.iter().filter(|i| !i.is_ready()).count();
-        assert!(reading <= 1, "{reading} files of {} bytes at once", png.len());
-        if let [Some(before), Some(after)] = &rt.state.shots
-            && before.is_ready()
-            && after.is_ready()
-            && all.len() == 8
-            && reading == 0
-        {
+    let thumbs_asked = |rt: &Rt| rt.state.thumbs.borrow().iter().flat_map(|t| t.shown.iter().flatten()).count();
+
+    // Frame 1 learns the window's scale; nothing heavy is read yet.
+    rt.frame(1.0 / 60.0);
+    assert!(asked(&rt).is_empty(), "scale was unknown before frame 1");
+    let before_without_shot = rt.paint_subtree_at_scale("frame-before", 1.0).unwrap().instances.len();
+
+    // Frame 2 asks for the open PR's after capture only: before waits, and row pictures wait too.
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.shots[1].is_some() && rt.state.shots[0].is_none(), "only one heavy capture at once");
+    assert_eq!(thumbs_asked(&rt), 0, "open captures go before row pictures");
+    rt.state.shots[1].as_ref().unwrap().wait().unwrap();
+
+    // Frame 3 asks for the open PR's before capture and redraws the view with it.
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.shots[0].is_some(), "the second capture is asked for once the first finishes");
+    rt.state.shots[0].as_ref().unwrap().wait().unwrap();
+    let before_with_shot = rt.paint_subtree_at_scale("frame-before", 1.0).unwrap().instances.len();
+    assert!(before_with_shot > before_without_shot, "the second capture is drawn in frame-before ({before_without_shot} -> {before_with_shot})");
+
+    // Each remaining frame asks for at most one heavy row picture once the previous one finished.
+    let mut had = asked(&rt).len();
+    for _ in 0..10 {
+        for i in asked(&rt) {
+            i.wait().unwrap();
+        }
+        if had == 8 {
             break;
         }
-        assert!(Instant::now() < late, "only {} of 8 were read", all.len());
-        std::thread::sleep(Duration::from_millis(1));
+        rt.frame(1.0 / 60.0);
+        let now = asked(&rt).len();
+        assert!(now - had <= 1, "asked for {} heavy files of {} bytes in one frame", now - had, png.len());
+        had = now;
     }
-    assert!(asked(&rt).iter().all(|i| i.error().is_none()));
+    let all = asked(&rt);
+    assert_eq!(all.len(), 8, "all 2 open captures and 6 row pictures were read");
+    assert!(all.iter().all(|i| i.is_ready() && i.error().is_none()));
+}
+
+#[test]
+fn light_captures_are_read_at_most_two_at_a_time_and_all_get_there() {
+    let dir = Dir::new("light-cap");
+    let png = rune::encode_png_rgba8(2000, 1400, &page(2000, 1400, &[[200, 100, 300, 200]]).rgba).unwrap();
+    assert!(png.len() < (1 << 20), "light capture: {} bytes", png.len());
+    let at = |name: &str| dir.0.join(name).to_string_lossy().into_owned();
+    std::fs::write(at("a.png"), &png).unwrap();
+    std::fs::write(at("b.png"), &png).unwrap();
+    for n in 0..3 {
+        cli::add(&strings(&["--repo", "acme/shop", "--pr", &format!("{}", 100 + n), "--title", "Move the button", "--before", &at("a.png"), "--after", &at("b.png")]), &dir.0).unwrap();
+    }
+    let mut s = App::new();
+    s.root = dir.0.clone();
+    s.examples(false);
+    s.receive(inbox::load_all(&dir.0));
+    s.open(s.visible()[0]);
+    let mut rt = Runtime::new(s, view::view, (1440.0, 900.0), Env::new(true, 1.0));
+    rt.poll = Some(poll);
+    let asked = |rt: &Rt| {
+        let mut all: Vec<Image> = rt.state.shots.iter().flatten().cloned().collect();
+        all.extend(rt.state.thumbs.borrow().iter().flat_map(|t| t.shown.iter().flatten().cloned()));
+        all
+    };
+
+    // Frame 1 learns the window's scale.
+    rt.frame(1.0 / 60.0);
+    assert!(asked(&rt).is_empty());
+
+    // Frame 2 asks for both open captures together (under 16 MiB, at most 2), before any row pictures.
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.shots[0].is_some() && rt.state.shots[1].is_some(), "light open pair loads together");
+    assert_eq!(rt.state.thumbs.borrow().iter().flat_map(|t| t.shown.iter().flatten()).count(), 0);
+
+    // Row pictures then arrive at most two per frame until all 8 are ready.
+    let mut had = asked(&rt).len();
+    for _ in 0..10 {
+        for i in asked(&rt) {
+            i.wait().unwrap();
+        }
+        if had == 8 {
+            break;
+        }
+        rt.frame(1.0 / 60.0);
+        let now = asked(&rt).len();
+        assert!(now - had <= 2, "asked for {} light files in one frame", now - had);
+        had = now;
+    }
+    let all = asked(&rt);
+    assert_eq!(all.len(), 8);
+    assert!(all.iter().all(|i| i.is_ready() && i.error().is_none()));
 }
 
 #[test]

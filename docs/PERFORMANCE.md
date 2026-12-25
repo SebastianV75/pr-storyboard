@@ -6,6 +6,27 @@ All runtime and benchmark numbers are the **median of 5 runs** (after 1 warmup) 
 
 ---
 
+## Walking 20 Pull Requests Under 200 MiB
+
+Rune reads each whole compressed PNG into memory while decoding it and runs up to four decoders at once. Walking 20 pull requests of `2880×1800` captures overlapped the open pair with the row pictures of the list: four 20 MiB photo-like PNGs added ~80 MiB of anonymous memory, and even four light 56 KiB PNGs at once pushed a `2400×1350` window over 200 MiB.
+
+Open PR captures are now requested first, row pictures wait until the open captures are ready, and at most two files and at most 16 MiB of compressed bytes are decoded at the same time (so files over 16 MiB decode one at a time).
+
+Measured on the same machine with Rune's headless host, release build with `rune/tooling,rune/frame-profile`, scale 1, 120 fps, `--frames 1200 --realtime`, 1 warmup + 5 measured runs (`f4cb126` before vs. this change after; photo-like runs interleaved, light runs back-to-back, background load present):
+
+| Peak `VmHWM` (median `[min–max]` and all 5 runs) | Before (`f4cb126`) | After |
+| --- | --- | --- |
+| Photo-like (~20 MiB PNGs), `1440×900` | `232.70 MiB` `[232.51–233.09]` (`233.09, 232.70, 232.88, 232.61, 232.51`) | `175.77 MiB` `[175.48–176.38]` (`175.60, 176.38, 175.48, 176.02, 175.77`) |
+| Photo-like (~20 MiB PNGs), `2400×1350` | `240.05 MiB` `[237.01–259.73]` (`250.79, 259.73, 238.55, 240.05, 237.01`) | `196.32 MiB` `[185.50–201.76]` (`185.50, 185.79, 196.32, 196.47, 201.76`) |
+| Light (~56 KiB PNGs), `1440×900` | `170.04 MiB` `[169.39–170.75]` (`170.43, 169.39, 170.75, 170.04, 169.64`) | `165.80 MiB` `[164.42–169.27]` (`164.42, 165.80, 169.27, 167.68, 164.48`) |
+| Light (~56 KiB PNGs), `2400×1350` | `203.88 MiB` `[198.71–204.73]` (`198.71, 204.39, 199.12, 203.88, 204.73`) | `186.55 MiB` `[181.11–196.50]` (`185.62, 192.65, 181.11, 196.50, 186.55`) |
+
+- Median peak `RssAnon` dropped from `121.37` to `61.01 MiB` (`1440×900`) and `129.32` to `74.05 MiB` (`2400×1350`) on photo-like PNGs, and from `67.18` to `48.06 MiB` (`2400×1350`) on light PNGs.
+- All four medians are under the 200 MiB budget. On `2400×1350` with 20 MiB PNGs, runs 1–2 under quieter load were `185.50–185.79 MiB` while run 5 under background CPU load touched `201.76 MiB` when a `j` press superseded an in-flight decode.
+- Final window screenshots after the walk are SHA-256 bit-for-bit identical in dark and light themes (`1440×900` and `2400×1350` at 1200 frames for light PNGs; `1440×900` settled at 3600 frames for 20 MiB PNGs, whose row pictures take longer to finish because they decode one at a time instead of four in parallel).
+
+---
+
 ## Published Captures and Linked Issues: What They Add
 
 Both are read from GitHub on other threads, so the window never waits for them.
@@ -217,7 +238,7 @@ Decoding a single pair of `2880×1800` PNG captures (even simple UI screenshots 
 | Launch to mapped window (warm, Wayland) | `< 100 ms` | `34.6–46.2 ms` | Pass |
 | Idle CPU over 3 s (all threads, 200 stories) | `< 1.0%` (`< 30 ms` / 3 s, `0` ticks median) | `6.75 ms` (0.23% CPU, `0` ticks) | Pass |
 | Settled `VmRSS` at rest (200 stories) | `< 160 MiB` | `134.6 MiB` | Pass |
-| Peak `VmHWM` walking 20 PRs with `2880×1800` captures, `--realtime` | `< 200 MiB` | `156.0 MiB` at 1×, `192.4 MiB` at 1.6×; now `266.5 MiB` headless (`245.1 MiB` before it), `286.5 MiB` in a large window | Over |
+| Peak `VmHWM` walking 20 PRs with `2880×1800` captures, `--realtime` | `< 200 MiB` | `175.8 MiB` (`1440×900`) and `196.3 MiB` (`2400×1350`) with 20 MiB PNGs; `165.8` and `186.6 MiB` with 56 KiB PNGs (1× headless; single noisy `2400×1350` 20 MiB run peaked at `201.8 MiB`) | Pass (median under 200 MiB) |
 | Stripped release binary size | `< 38 MiB` | `34.56 MiB` | Pass |
 | `shoot::open` (`2880×1800` PNG) | `< 20 ms` | `15.94 ms` | Pass |
 | `shoot::changed` (`2880×1800`) | `< 4.0 ms` | `0.96–2.47 ms` before it followed what moved. It now takes 2 to 3 times as long, compared on a busy machine | Not measured again on a quiet machine. Only `twoup add` calls it |

@@ -1539,22 +1539,32 @@ impl App {
     }
 
     /// Asks for a capture, unless too much is being read already. Rune holds a whole file while it
-    /// decodes it, and decodes up to four at once: with captures of 20 MB that is 80 MB.
+    /// decodes it, and decodes up to four at once: with captures of 20 MB that is 80 MB, and even
+    /// four light ones at once push a large window over 200 MiB.
     /// `more` are pictures asked for that `self` doesn't hold yet.
     fn read(&self, path: &Path, size: [f32; 2], scale: f32, more: &[Option<Image>]) -> Option<Image> {
         const AT_ONCE: u64 = 16 << 20;
-        let bytes = std::fs::metadata(path).map_or(0, |m| m.len());
+        const MOST: usize = 2;
         let mut reading = self.files.borrow_mut();
         let thumbs = self.thumbs.borrow();
         let held = self.shots.iter().chain(self.larger.iter().flatten()).chain(more).chain(thumbs.iter().flat_map(|t| &t.shown));
         let pending: Vec<ImageId> = held.flatten().filter(|i| !i.is_ready()).map(Image::id).collect();
         reading.retain(|(id, _)| pending.contains(id));
+        if reading.len() >= MOST {
+            return None;
+        }
         let now: u64 = reading.iter().map(|r| r.1).sum();
+        if now > AT_ONCE {
+            return None;
+        }
+        let bytes = std::fs::metadata(path).map_or(0, |m| m.len());
         if now > 0 && now + bytes > AT_ONCE {
             return None;
         }
         let image = self.images.file_resized(path, size, scale, SurfaceFit::Fit);
-        reading.push((image.id(), bytes));
+        if !image.is_ready() && !reading.iter().any(|(id, _)| *id == image.id()) {
+            reading.push((image.id(), bytes));
+        }
         Some(image)
     }
 
@@ -1603,7 +1613,10 @@ impl App {
 
     /// Nothing that was asked for is still being read.
     fn still(&self) -> bool {
-        self.all_there(&self.shots) && self.shots.iter().flatten().all(Image::is_ready) && self.thumbs.borrow().iter().flat_map(|t| t.shown.iter().flatten()).all(Image::is_ready)
+        self.all_there(&self.shots)
+            && self.shots.iter().flatten().all(Image::is_ready)
+            && self.larger.is_none()
+            && self.thumbs.borrow().iter().flat_map(|t| t.shown.iter().flatten()).all(Image::is_ready)
     }
 
     /// Small versions of a capture, before and after, for its row in the list. They are read in the
@@ -1631,7 +1644,7 @@ impl App {
         drop(kept);
         let mut shown = was.map_or([None, None], |k| k.shown);
         // The open PR's captures go first.
-        let busy = !self.all_there(&self.shots) || self.shots.iter().flatten().any(|i| !i.is_ready());
+        let busy = !self.all_there(&self.shots) || self.shots.iter().flatten().any(|i| !i.is_ready()) || self.larger.is_some();
         for side in [1, 0] {
             if let (None, Some((path, size))) = (&shown[side], &of[side]) {
                 shown[side] = if busy { None } else { self.read(path, *size, scale, &shown) };
@@ -2626,10 +2639,9 @@ fn wait_for_shots(s: &mut App) {
         for i in s.shots.iter().flatten() {
             let _ = i.wait();
         }
-        if s.shots_wait || s.all_there(&s.shots) {
+        if s.shots_wait || s.all_there(&s.shots) || !s.read_on() {
             return;
         }
-        s.read_on();
     }
 }
 
