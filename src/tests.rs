@@ -305,6 +305,51 @@ fn what_is_gone_and_what_changed_in_the_page_that_is_left_both_get_a_mark() {
     assert!(marks[..4].iter().all(|m| m[1] < 500.0), "{marks:?}");
 }
 
+/// A page of `rows` lines of text, each one different. A line is 40 pixels high.
+fn written(rows: &[u32]) -> shoot::Pixels {
+    let word = |i: usize, line: u32, x: u32| [x, i as u32 * 40 + 12 + (x / 24 + line) % 7, 6 + (line * 7 + x) % 11, 9];
+    let boxes: Vec<[u32; 4]> = rows.iter().enumerate().filter(|(_, line)| **line > 0).flat_map(|(i, &line)| (1..12).map(move |k| word(i, line * k, 24 * k))).collect();
+    page(400, rows.len() as u32 * 40, &boxes)
+}
+
+#[test]
+fn what_only_moved_is_not_a_change() {
+    let within = |marks: &[[f32; 4]], top: f32, end: f32| !marks.is_empty() && marks.iter().all(|m| m[1] >= top - 8.0 && m[1] + m[3] <= end + 8.0);
+    let old = written(&[1, 2, 3, 4, 5, 6, 7, 8]);
+    // A new line pushes the rest down: in a page that grows, and in a window that does not.
+    let marks = shoot::changed(&old, &written(&[1, 2, 9, 3, 4, 5, 6, 7, 8]), 1.0);
+    assert!(within(&marks, 80.0, 120.0), "{marks:?}");
+    let marks = shoot::changed(&old, &written(&[1, 2, 9, 3, 4, 5, 6, 7]), 1.0);
+    assert!(within(&marks, 80.0, 120.0), "{marks:?}");
+    // A line that is gone leaves a mark where it was, as wide as it.
+    let marks = shoot::changed(&old, &written(&[1, 2, 4, 5, 6, 7, 8]), 1.0);
+    assert!(within(&marks, 80.0, 88.0) && marks[0][0] < 40.0 && marks[0][2] < 320.0, "{marks:?}");
+    // More space, or less, is a change too.
+    let marks = shoot::changed(&old, &written(&[1, 2, 0, 3, 4, 5, 6, 7, 8]), 1.0);
+    assert!(within(&marks, 80.0, 120.0), "{marks:?}");
+    let marks = shoot::changed(&written(&[1, 2, 0, 3, 4, 5, 6, 7, 8]), &old, 1.0);
+    assert!(within(&marks, 80.0, 88.0), "{marks:?}");
+    // Out of a window that keeps its height, and what comes in at the bottom is blank.
+    let marks = shoot::changed(&written(&[1, 2, 9, 3, 4, 5, 0, 0]), &written(&[1, 2, 3, 4, 5, 0, 0, 0]), 1.0);
+    assert!(within(&marks, 80.0, 88.0), "{marks:?}");
+    // The same on a dark page, and next to a sidebar that stayed.
+    let more = written(&[1, 2, 9, 3, 4, 5, 6, 7, 8]);
+    let dark = |p: &shoot::Pixels| shoot::Pixels { size: p.size, rgba: p.rgba.as_chunks::<4>().0.iter().flat_map(|p| [255 - p[0], 255 - p[1], 255 - p[2], 255]).collect() };
+    let marks = shoot::changed(&dark(&old), &dark(&more), 1.0);
+    assert!(within(&marks, 80.0, 120.0), "{marks:?}");
+    let aside = |p: &shoot::Pixels| {
+        let (menu, [w, h]) = (written(&[21, 22, 23, 24, 25, 26, 27, 28, 0]), p.size);
+        let line = |p: &shoot::Pixels, y: u32| p.rgba[(y * w * 4) as usize..((y + 1) * w * 4) as usize].to_vec();
+        shoot::Pixels { size: [w * 2, h], rgba: (0..h).flat_map(|y| [line(&menu, y), line(p, y)].concat()).collect() }
+    };
+    let marks = shoot::changed(&aside(&old), &aside(&more), 1.0);
+    assert!(within(&marks, 80.0, 120.0) && marks.iter().all(|m| m[0] >= 400.0), "{marks:?}");
+    // What moved and also changed is still found.
+    let marks = shoot::changed(&old, &written(&[1, 9, 2, 3, 4, 5, 10, 7, 8]), 1.0);
+    assert_eq!(marks.len(), 2, "{marks:?}");
+    assert!(marks.iter().any(|m| m[1] >= 32.0 && m[1] < 80.0) && marks.iter().any(|m| m[1] >= 232.0 && m[1] < 280.0), "{marks:?}");
+}
+
 #[test]
 fn a_mark_is_only_sent_where_it_can_go() {
     let dir = Dir::new("mark-gone");

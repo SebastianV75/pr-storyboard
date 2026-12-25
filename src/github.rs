@@ -1653,7 +1653,7 @@ fn forget(dir: &Path, i: &Inbox) {
         let at = e.path();
         if at.extension().is_some_and(|x| x == "json") && !open.contains(&at) {
             let _ = fs::remove_file(at);
-        } else if at.extension().is_some_and(|x| x == "asked") && !open.contains(&at.with_extension("json")) {
+        } else if at.extension().is_some_and(|x| x == "asked" || x == "code") && !open.contains(&at.with_extension("json")) {
             let _ = fs::remove_file(at);
         } else if at.extension().is_some_and(|x| x == "artifacts") && !open.contains(&at.with_extension("json")) && e.file_type().is_ok_and(|t| t.is_dir()) {
             let _ = fs::remove_dir_all(at);
