@@ -6,24 +6,33 @@ All runtime and benchmark numbers are the **median of 5 runs** (after 1 warmup) 
 
 ---
 
-## Walking 20 Pull Requests Under 200 MiB
+## Walking 20 Pull Requests: Fewer Captures Read at Once
 
-Rune reads each whole compressed PNG into memory while decoding it and runs up to four decoders at once. Walking 20 pull requests of `2880×1800` captures overlapped the open pair with the row pictures of the list: four 20 MiB photo-like PNGs added ~80 MiB of anonymous memory, and even four light 56 KiB PNGs at once pushed a `2400×1350` window over 200 MiB.
+Rune holds a whole compressed PNG in memory while it decodes it, and decodes up to four at once. Walking 20 pull requests of `2880×1800` captures read the open pair and the row pictures of the list at the same time: four PNGs of 20 MiB add about 80 MiB.
 
-Open PR captures are now requested first, row pictures wait until the open captures are ready, and at most two files and at most 16 MiB of compressed bytes are decoded at the same time (so files over 16 MiB decode one at a time).
+The open pull request's captures are now read first and the row pictures wait for them. At most two files and 16 MiB of compressed bytes are read at once, so a file over 16 MiB is read alone. A capture left behind by moving to another pull request counts until its decoding ends.
 
-Measured on the same machine with Rune's headless host, release build with `rune/tooling,rune/frame-profile`, scale 1, 120 fps, `--frames 1200 --realtime`, 1 warmup + 5 measured runs (`f4cb126` before vs. this change after; photo-like runs interleaved, light runs back-to-back, background load present):
+**In a real window** (shipping release build, Sway without a screen, `1440×900`, 1×, 20 pull requests with captures of 20 MiB, 19 presses of `j` 150 ms apart, 1 warmup + 5 runs, before and after in turns, `2a42e94` before):
 
-| Peak `VmHWM` (median `[min–max]` and all 5 runs) | Before (`f4cb126`) | After |
+| Peak `VmHWM` | Median `[min–max]` | Runs |
 | --- | --- | --- |
-| Photo-like (~20 MiB PNGs), `1440×900` | `232.70 MiB` `[232.51–233.09]` (`233.09, 232.70, 232.88, 232.61, 232.51`) | `175.77 MiB` `[175.48–176.38]` (`175.60, 176.38, 175.48, 176.02, 175.77`) |
-| Photo-like (~20 MiB PNGs), `2400×1350` | `240.05 MiB` `[237.01–259.73]` (`250.79, 259.73, 238.55, 240.05, 237.01`) | `196.32 MiB` `[185.50–201.76]` (`185.50, 185.79, 196.32, 196.47, 201.76`) |
-| Light (~56 KiB PNGs), `1440×900` | `170.04 MiB` `[169.39–170.75]` (`170.43, 169.39, 170.75, 170.04, 169.64`) | `165.80 MiB` `[164.42–169.27]` (`164.42, 165.80, 169.27, 167.68, 164.48`) |
-| Light (~56 KiB PNGs), `2400×1350` | `203.88 MiB` `[198.71–204.73]` (`198.71, 204.39, 199.12, 203.88, 204.73`) | `186.55 MiB` `[181.11–196.50]` (`185.62, 192.65, 181.11, 196.50, 186.55`) |
+| Before | `281.9 MiB` `[276.9–292.2]` | `292.2, 281.9, 281.0, 285.2, 276.9` |
+| After | `221.1 MiB` `[208.9–223.6]` | `208.9, 221.1, 221.9, 221.0, 223.6` |
 
-- Median peak `RssAnon` dropped from `121.37` to `61.01 MiB` (`1440×900`) and `129.32` to `74.05 MiB` (`2400×1350`) on photo-like PNGs, and from `67.18` to `48.06 MiB` (`2400×1350`) on light PNGs.
-- All four medians are under the 200 MiB budget. On `2400×1350` with 20 MiB PNGs, runs 1–2 under quieter load were `185.50–185.79 MiB` while run 5 under background CPU load touched `201.76 MiB` when a `j` press superseded an in-flight decode.
-- Final window screenshots after the walk are SHA-256 bit-for-bit identical in dark and light themes (`1440×900` and `2400×1350` at 1200 frames for light PNGs; `1440×900` settled at 3600 frames for 20 MiB PNGs, whose row pictures take longer to finish because they decode one at a time instead of four in parallel).
+That is 61 MiB less, and **still 21 MiB over the 200 MiB budget**. Other builds were running during the first runs; the last two of each were on a quieter machine. The walk is not what is left: the peak is already `216` to `221 MiB` about 2 seconds after opening, before any key (#123). The first run of a new build is higher, `293 MiB`, and `353 MiB` before.
+
+**Without a window** (Rune's headless host, release build with `rune/tooling,rune/frame-profile`, 1×, `--frames 1200 --fps 120 --realtime`, 1 warmup + 5 runs, before and after in turns, `2a42e94` before):
+
+| Peak `VmHWM`, median `[min–max]` | Before | After |
+| --- | --- | --- |
+| 20 MiB PNGs, `1440×900` | `233.1 MiB` `[232.7–235.2]` | `170.9 MiB` `[170.8–171.4]` |
+| 20 MiB PNGs, `2400×1350` | `250.4 MiB` `[248.3–251.0]` | `185.4 MiB` `[184.9–185.5]` |
+| 56 KiB PNGs, `1440×900` | `170.1 MiB` `[169.5–170.6]` | `166.4 MiB` `[166.0–167.8]` |
+| 56 KiB PNGs, `2400×1350` | `204.8 MiB` `[204.6–205.5]` | `180.0 MiB` `[179.9–186.8]` |
+
+- **Frames are slower while the pictures arrive**, because the list is drawn again more times. The p95 goes from `1.5` to `2.0 ms` and from `1.7` to `2.8 ms` with 20 MiB PNGs, and from `0.7` to `1.7 ms` and from `0.8` to `2.4 ms` with 56 KiB ones. The budget is `8 ms`.
+- Row pictures of 20 MiB take longer to appear, since they are read one at a time.
+- The picture at the end of the walk is the same, pixel by pixel.
 
 ---
 
@@ -238,7 +247,7 @@ Decoding a single pair of `2880×1800` PNG captures (even simple UI screenshots 
 | Launch to mapped window (warm, Wayland) | `< 100 ms` | `34.6–46.2 ms` | Pass |
 | Idle CPU over 3 s (all threads, 200 stories) | `< 1.0%` (`< 30 ms` / 3 s, `0` ticks median) | `6.75 ms` (0.23% CPU, `0` ticks) | Pass |
 | Settled `VmRSS` at rest (200 stories) | `< 160 MiB` | `134.6 MiB` | Pass |
-| Peak `VmHWM` walking 20 PRs with `2880×1800` captures, `--realtime` | `< 200 MiB` | `175.8 MiB` (`1440×900`) and `196.3 MiB` (`2400×1350`) with 20 MiB PNGs; `165.8` and `186.6 MiB` with 56 KiB PNGs (1× headless; single noisy `2400×1350` 20 MiB run peaked at `201.8 MiB`) | Pass (median under 200 MiB) |
+| Peak `VmHWM` walking 20 PRs with `2880×1800` captures, `--realtime` | `< 200 MiB` | `221.1 MiB` in a real window (`281.9` before) and `170.9` to `185.4 MiB` without one, with 20 MiB PNGs | Over in a real window |
 | Stripped release binary size | `< 38 MiB` | `34.56 MiB` | Pass |
 | `shoot::open` (`2880×1800` PNG) | `< 20 ms` | `15.94 ms` | Pass |
 | `shoot::changed` (`2880×1800`) | `< 4.0 ms` | `0.96–2.47 ms` before it followed what moved. It now takes 2 to 3 times as long, compared on a busy machine | Not measured again on a quiet machine. Only `twoup add` calls it |
