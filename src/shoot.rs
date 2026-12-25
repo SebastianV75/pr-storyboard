@@ -22,6 +22,8 @@ const BROWSERS: &[&str] = &[
 const LIMIT: Duration = Duration::from_secs(45);
 /// Pages are captured at twice their size so they stay sharp.
 pub const SCALE: f32 = 2.0;
+/// The longest side of a PNG that the window shows, in pixels.
+pub const SIDE: u32 = 32_768;
 
 pub struct Pixels {
     pub size: [u32; 2],
@@ -91,6 +93,9 @@ pub fn open(path: &Path) -> Result<Pixels, String> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         let img = rune::image::png_rgba8(&bytes).map_err(|e| format!("{} is not an image: {e}", path.display()))?;
         let (w, h) = img.dimensions();
+        if w.max(h) > SIDE {
+            return Err(format!("{} is larger than the window can show", path.display()));
+        }
         let mut rgba = img.into_raw();
         if rgba.as_chunks::<4>().0.iter().any(|px| px[3] != 255) {
             for px in rgba.as_chunks_mut::<4>().0 {
@@ -119,6 +124,7 @@ pub fn open(path: &Path) -> Result<Pixels, String> {
 
 /// Why a picture that `open` didn't take is too large, if that is why. It says how large it is and the
 /// most it can be, which are the limits of Rune: the memory a PNG takes, and the sides of the others.
+/// The window has one more, for the sides of a PNG.
 pub fn too_large(path: &Path) -> Option<String> {
     const MEMORY: u64 = 256 << 20;
     let bytes = fs::read(path).ok()?;
@@ -141,7 +147,12 @@ pub fn too_large(path: &Path) -> Option<String> {
     // It is drawn with four bytes for each pixel, and read with those it has.
     let most = MEMORY / (u64::from(bits) * colors / 8).max(4);
     let side = most.isqrt();
-    (u64::from(w) * u64::from(h) > most).then(|| format!("{is} {most} pixels in all, such as {side}x{side}. Make it smaller, or capture only the part that changed"))
+    let most = match () {
+        _ if u64::from(w) * u64::from(h) > most => format!("{most} pixels in all, such as {side}x{side}"),
+        _ if w.max(h) > SIDE => format!("{SIDE} pixels on each side"),
+        _ => return None,
+    };
+    Some(format!("{is} {most}. Make it smaller, or capture only the part that changed"))
 }
 
 /// The parts that differ, as `[x, y, w, h]` in pixels. Nearby changes count as one part, and `unit`

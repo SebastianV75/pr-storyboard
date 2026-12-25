@@ -573,6 +573,11 @@ fn a_picture_that_is_too_large_says_its_size_and_the_most() {
         let e = add("huge.png", &bytes);
         assert!(e.contains(&format!("huge.png is too large: it is {size}, and the most is {most}")), "{e}");
     }
+    // Few enough pixels, but longer than the window can show.
+    for (w, h) in [(64, shoot::SIDE + 1), (shoot::SIDE + 1, 64)] {
+        let e = add("long.png", &white_png(w, h));
+        assert!(e.contains(&format!("long.png is too large: it is {w}x{h}, and the most is 32768 pixels on each side. Make it smaller")), "{e}");
+    }
     // The same of a JPEG: its height, then its width.
     let e = add("wide.jpg", &[b"\xff\xd8\xff\xc0\x00\x11\x08", &8u16.to_be_bytes()[..], &9000u16.to_be_bytes(), &[3; 10]].concat());
     assert!(e.contains("wide.jpg is too large: it is 9000x8, and the most is 8192 pixels on each side"), "{e}");
@@ -1359,6 +1364,18 @@ fn a_capture_taller_than_the_decoder_takes_by_default_opens() {
     press(&mut rt, "n");
     let [_, y, _, h] = rect(&rt, "mark-spot-0");
     assert!(y > 48.0 && y + h < 900.0, "{y}");
+}
+
+#[test]
+fn the_longest_capture_that_add_takes_opens_in_the_window() {
+    let dir = Dir::new("longest");
+    let png = dir.0.join("longest.png");
+    for (w, h) in [(64, shoot::SIDE), (shoot::SIDE, 64)] {
+        std::fs::write(&png, white_png(w, h)).unwrap();
+        dir.add(&["--after", png.to_str().unwrap()]).unwrap();
+        let rt = start_with(&dir);
+        assert!(rt.state.shots[1].as_ref().unwrap().wait().is_ok(), "{w}x{h}");
+    }
 }
 
 #[test]
