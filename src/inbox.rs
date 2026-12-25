@@ -285,7 +285,9 @@ pub struct Place {
 pub fn place(root: &Path, repo: &str, pr: u32, here: Option<&str>) -> Result<Place, String> {
     let short = short(repo);
     let story = Story::load(root, short, pr).map(|s| s.repo);
-    let owner = owner(root, short, pr);
+    // By its short name, a story is of the folder it was sent from whatever GitHub said since: a fork can't
+    // tell where its pull requests go.
+    let owner = owner(root, short, pr, here.filter(|_| !repo.contains('/')));
     // A story that nobody knows whose it is goes by its short name everywhere.
     let here = here.filter(|h| self::short(h).eq_ignore_ascii_case(short) && (story.is_none() || owner.is_some()));
     let Some(meant) = Some(repo).filter(|r| r.contains('/')).or(here).or(owner.as_deref()) else {
@@ -310,17 +312,21 @@ fn short(repo: &str) -> &str {
     repo.rsplit('/').next().unwrap_or(repo)
 }
 
-/// The whole name of the repository of the story sent under a short one: what GitHub said, or else what
-/// the folder it was sent from did.
-fn owner(root: &Path, short: &str, pr: u32) -> Option<String> {
+/// The whole name of the repository of the story sent under a short one: `here` if it was sent from there,
+/// or else what GitHub said, or else what the folder it was sent from did.
+fn owner(root: &Path, short: &str, pr: u32, here: Option<&str>) -> Option<String> {
     let story = Story::load(root, short, pr)?;
     let whole = |r: &String| r.contains('/') && self::short(r).eq_ignore_ascii_case(short);
-    there(&folder(root, short, pr)).map(|t| t.repo).filter(whole).or(story.owner.filter(whole))
+    let sent = story.owner.filter(whole);
+    if sent.as_deref().zip(here).is_some_and(|(s, h)| s.eq_ignore_ascii_case(h)) {
+        return sent;
+    }
+    there(&folder(root, short, pr)).map(|t| t.repo).filter(whole).or(sent)
 }
 
 /// How to call `repo` in a command that runs in a folder of `here`, where a short name may be another one.
 pub fn callable(root: &Path, repo: &str, pr: u32, here: Option<&str>) -> String {
-    let owner = if repo.contains('/') { None } else { owner(root, repo, pr) };
+    let owner = if repo.contains('/') { None } else { owner(root, repo, pr, here) };
     owner.filter(|o| here.is_some_and(|h| !h.eq_ignore_ascii_case(o))).unwrap_or_else(|| repo.to_owned())
 }
 

@@ -394,8 +394,8 @@ fn a_story_known_to_be_of_one_repository_is_nobody_elses() {
         let d = Desk::new("said", &[("beta", BETA), ("none", &[])]);
         d.story("app-5", "app", request);
         if github {
-            // It counts more than the folder it was sent from.
-            d.owned("app-5", "beta/app");
+            // It counts more than the folder it was sent from, which is neither of these.
+            d.owned("app-5", "me/app");
             d.said("app-5", "acme/app");
         } else {
             d.owned("app-5", "acme/app");
@@ -441,6 +441,40 @@ fn a_short_name_sent_from_one_checkout_is_not_taken_from_another() {
             assert!(fs::read_to_string(d.at("app-5/story.json")).unwrap().contains(&format!(r#""owner": "{mine}/app""#)));
         }
     }
+}
+
+#[test]
+fn a_fork_keeps_its_story_when_github_says_where_the_pull_request_is() {
+    // Without `upstream`, nothing in the fork tells that its pull requests go to acme/app.
+    let d = Desk::new("fork-told", &[("fork", &[("origin", "https://github.com/me/app.git")]), ("acme", ACME), ("beta", BETA)]);
+    let (_, said, _) = d.add("fork", "app");
+    assert!(said.contains("Added app #5, revision 1.") && said.contains("twoup reply --repo app --pr 5"), "{said}");
+    let mut wait = d.command("fork", &["reply", "--repo", "app", "--pr", "5", "--wait", "60"]);
+    let wait = wait.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    // The window finds the pull request while the agent waits, and then the person answers.
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    d.said("app-5", "acme/app");
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    fs::write(d.at("app-5/decision.json"), r#"{"revision":1,"verdict":"changes","requests":["Bigger"]}"#).unwrap();
+    // Another repository called the same neither reads it nor writes over it.
+    let story = fs::read(d.at("app-5/story.json")).unwrap();
+    for name in ["app", "beta/app"] {
+        let (code, said, e) = d.reply("beta", name);
+        assert!(code == 1 && said.is_empty() && e.contains("--repo acme/app --pr 5"), "{e}");
+    }
+    let (_, said, _) = d.add("beta", "app");
+    assert!(said.contains("Added beta/app #5, revision 1."), "{said}");
+    assert_eq!(fs::read(d.at("app-5/story.json")).unwrap(), story);
+
+    let o = wait.wait_with_output().unwrap();
+    assert_eq!((o.status.code(), String::from_utf8_lossy(&o.stdout).as_ref()), (Some(0), "changes\nBigger\n"), "{}", String::from_utf8_lossy(&o.stderr));
+    let (_, said, e) = d.run("fork", &["add", "--repo", "app", "--pr", "5", "--metric", "Load,3,1,ms"]);
+    assert!(said.contains("Added app #5, revision 2.") && said.contains("twoup reply --repo app --pr 5"), "{said}{e}");
+    assert_eq!(d.follow("fork", &said).1, "waiting");
+    assert!(!d.at("me_app-5").exists() && !d.at("acme_app-5").exists());
+    // By the whole name, it is of the repository GitHub says.
+    assert_eq!(d.reply("acme", "acme/app").1, "waiting");
+    assert!(d.reply("fork", "me/app").2.contains("me/app #5 is not in the inbox"));
 }
 
 #[test]
