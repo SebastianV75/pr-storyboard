@@ -571,8 +571,7 @@ impl App {
                 self.outbox.returned.extend(back.filter(|_| open).map(|f| (at, f)));
             }
             // Unless there are new commits or new evidence already, which nobody decided about.
-            let revision = self.story(at).map_or(0, |s| s.revision);
-            if sent && same && revision == job.answer.revision && !crate::stale(&job.answer, self.on_github(at)) {
+            if sent && same && self.counts(self.story(at), self.on_github(at), &job.answer) {
                 // Also when the answer could not be written: it is true on GitHub.
                 self.status[at] = crate::standing(true, Some(&job.answer), self.on_github(at));
                 self.asked[at] = job.answer.requests;

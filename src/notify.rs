@@ -291,25 +291,35 @@ fn still_there() -> bool {
     rx.recv_timeout(Duration::from_secs(1)).unwrap_or(false)
 }
 
-fn lock(root: &Path, name: &str) -> Option<File> {
-    File::options().create(true).truncate(false).write(true).open(root.join(name)).ok()
+/// A file that is let go of when this is dropped. Closing it is not enough: a program being started by
+/// another thread has a copy of every open file for a moment, and the lock lasts as long as any copy.
+struct Hold(File);
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+fn lock(root: &Path, name: &str) -> Option<Hold> {
+    File::options().create(true).truncate(false).write(true).open(root.join(name)).ok().map(Hold)
 }
 
 /// Held by every window while it is being used.
-fn using(root: &Path) -> Option<File> {
+fn using(root: &Path) -> Option<Hold> {
     let f = lock(root, "window.lock")?;
-    f.lock_shared().is_ok().then_some(f)
+    f.0.lock_shared().is_ok().then_some(f)
 }
 
 /// Whether the person is using some window. Only the one that posts asks, so nobody else is asking.
 fn in_use(root: &Path) -> bool {
-    lock(root, "window.lock").is_some_and(|f| matches!(f.try_lock(), Err(TryLockError::WouldBlock)))
+    lock(root, "window.lock").is_some_and(|f| matches!(f.0.try_lock(), Err(TryLockError::WouldBlock)))
 }
 
 /// The system lets go of it when Twoup ends, however that is.
-fn alone(root: &Path) -> Option<File> {
+fn alone(root: &Path) -> Option<Hold> {
     let f = lock(root, "notify.lock")?;
-    f.try_lock().is_ok().then_some(f)
+    f.0.try_lock().is_ok().then_some(f)
 }
 
 impl App {

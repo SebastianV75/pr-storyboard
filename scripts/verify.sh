@@ -16,12 +16,14 @@ Usage:
 
 Commands:
   doctor              Check required tools and repo files
-  cli                 Build twoup (-j4) and drive add, reply and setup in throwaway folders
+  cli                 Build twoup and drive add, reply and setup in throwaway folders
   site                Build the website, then run its tests
   clean [--dry-run]   Remove this task's evidence folder; --dry-run lists all of them
 
 The evidence goes to ~/.cache/agent-scratch/twoup-verify-<task>/. <task> is VERIFY_TASK,
 or the name of this checkout's folder. Each command has its own --help, with examples.
+
+Where `pesado` is installed, it decides when there is room for the heavy parts.
 EOT
 }
 
@@ -116,18 +118,41 @@ cmd_doctor() {
   printf 'status: ok\n'
 }
 
+# heavy KIND COMMAND... : runs it through `pesado`, which waits until this computer has room for it.
+# Without `pesado`, it just runs.
+heavy() {
+  local kind=$1
+  shift
+  if command -v pesado >/dev/null 2>&1; then
+    pesado "twoup:$kind" -- "$@"
+  else
+    "$@"
+  fi
+}
+
 # Builds this checkout and keeps a copy of the binary in the evidence folder. Cargo's target
 # folder may be shared between checkouts (build.target-dir), so target/debug/twoup may not
 # exist here, or may be another branch's by the time it runs.
 build() {
   mkdir -p "$EVIDENCE/bin"
+  local target lock jobs=()
+  target=$(cd "$ROOT" && cargo metadata --locked --no-deps --format-version 1 |
+    node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).target_directory') || die "cargo metadata failed"
+  if command -v pesado >/dev/null 2>&1; then
+    # Only builds into the same folder take turns: another one could replace the binary before it is copied.
+    mkdir -p "$target"
+    lock="$target/.twoup-verify.lock"
+  else
+    lock="${SCRATCH_ROOT}/heavy-build-twoup.lock"
+    jobs=(-j4)
+  fi
   if command -v flock >/dev/null 2>&1; then
-    exec 9>"${SCRATCH_ROOT}/heavy-build-twoup.lock"
-    flock -n 9 || { printf 'waiting for another heavy build...\n'; flock 9; }
+    exec 9>"$lock"
+    flock -n 9 || { printf 'waiting for another build of Twoup...\n'; flock 9; }
   fi
   # In a shared target folder, another checkout's newer build would pass for this one's.
   touch "${ROOT}/src/main.rs"
-  (cd "$ROOT" && cargo build --locked -j4 --message-format=json-render-diagnostics) >"$EVIDENCE/build.json" || die "cargo build failed"
+  (cd "$ROOT" && heavy build cargo build --locked ${jobs[@]+"${jobs[@]}"} --message-format=json-render-diagnostics) >"$EVIDENCE/build.json" || die "cargo build failed"
   local built
   built=$(node -e '
     for (const line of require("fs").readFileSync(process.argv[1], "utf8").split("\n")) {
@@ -227,7 +252,7 @@ cmd_site() {
     npm ci
   fi
   # The tests open the built pages in dist/, so the build comes first.
-  { npm run build && npm test; } 2>&1 | tee "$EVIDENCE/site.log" || die "see $EVIDENCE/site.log"
+  heavy site bash -c 'npm run build && npm test' 2>&1 | tee "$EVIDENCE/site.log" || die "see $EVIDENCE/site.log"
   printf 'status: ok\nevidence: %s\nduration: %ds\n' "$EVIDENCE" "$((SECONDS - start))"
 }
 
