@@ -19,6 +19,7 @@ mod notify;
 mod outbox;
 mod published;
 mod request;
+mod reread;
 mod service;
 mod setup;
 mod shoot;
@@ -37,6 +38,7 @@ use github::{Ci, Line, Look, News, Pull, Trouble};
 use inbox::{Decision, Story, There, Verdict};
 use outbox::{Act, Doubt, Outbox, Yes};
 use request::Request;
+use reread::{Code, New};
 use rune::tok::motion;
 use rune::{App as RuneApp, AppSpec, Image, ImageCache, ImageLimits, Key, KeyEvent, SurfaceFit, TextEdit, Tx, WakeKey, Waker};
 use rune_kit::Kit;
@@ -66,6 +68,7 @@ const AGE_REST: u64 = 30;
 const LOOK: f64 = 1.0;
 const LOOK_WAKE: WakeKey = WakeKey::new(3);
 const OUTBOX_WAKE: WakeKey = WakeKey::new(4);
+const CODE_WAKE: WakeKey = WakeKey::new(6);
 /// Seconds after a decision or a question in which a second press is taken for the same one.
 const CALM: f64 = 0.6;
 
@@ -111,6 +114,16 @@ pub struct Github {
     closed: HashSet<usize>,
     /// Goes up with every change, for what is drawn from here.
     pub version: u32,
+}
+
+/// What is new in the code of the open PR since it was last looked at.
+pub struct Reread {
+    pub added: usize,
+    pub removed: usize,
+    pub gone: usize,
+    /// Only that is on screen.
+    pub only: bool,
+    diff: DiffState,
 }
 
 #[derive(Default)]
@@ -224,6 +237,12 @@ pub struct App {
     /// Which version of the open PR has been looked at, and which one is being looked at since when.
     looked: usize,
     looking: Option<(usize, f64)>,
+    /// The code of the open one as it was the time before, and what is new in it since.
+    code_base: Option<Code>,
+    pub reread: Option<Reread>,
+    /// Which PR's code is being looked at since when, and the commit whose code has been.
+    code_looking: Option<(usize, f64)>,
+    code_looked: Option<String>,
     /// Rows with an agent's evidence whose PR was merged or closed on GitHub.
     ended: HashMap<usize, There>,
     /// Rows put away, and until when, in seconds since 1970.
@@ -348,6 +367,10 @@ impl App {
             base: None,
             looked: 0,
             looking: None,
+            code_base: None,
+            reread: None,
+            code_looking: None,
+            code_looked: None,
             ended: HashMap::new(),
             later: HashMap::new(),
             repo: None,
@@ -825,6 +848,62 @@ impl App {
     fn compare_from_now(&mut self) {
         self.base = None;
         let _ = self.mark(self.sel);
+        // Unless its code hasn't been looked at since it changed.
+        let head = self.github.details.get(&self.sel).and_then(|d| d.head.as_ref());
+        if head.is_some() && head == self.code_looked.as_ref() {
+            self.code_base = None;
+            let _ = self.mark_code();
+            self.compare_code();
+        }
+    }
+
+    /// The code of the open PR, with the commit it is from. Nothing until it is read.
+    fn code_now(&self) -> Option<(&'static Pull, Code)> {
+        let p = self.on_github(self.sel)?;
+        let head = self.github.details.get(&self.sel)?.head.as_deref()?;
+        Some((p, Code::new(p, head, self.diffs[self.sel].files())))
+    }
+
+    /// Remembers the code of the open PR, for the next time.
+    fn mark_code(&mut self) -> std::io::Result<()> {
+        let Some((p, now)) = self.code_now() else { return Ok(()) };
+        self.code_looked = Some(now.head.clone());
+        let kept = self.prefs.as_ref().map_or(Ok(()), |root| now.save(root, p));
+        self.code_base.get_or_insert(now);
+        kept
+    }
+
+    /// Finds what is new in the open PR's code since the time before.
+    fn compare_code(&mut self) {
+        let only = self.reread.take().is_some_and(|r| r.only);
+        let Some((base, (_, now))) = self.code_base.as_ref().zip(self.code_now()) else { return };
+        if base.head == now.head {
+            return;
+        }
+        self.reread = base.to(&now, self.diffs[self.sel].files()).map(|New { added, removed, gone, files }| {
+            let any = added + removed > 0;
+            Reread { added, removed, gone, only: only && any, diff: diff_with(files) }
+        });
+    }
+
+    /// Shows only what is new in the code, or all of it. Returns whether there was anything to choose.
+    pub fn toggle_new_code(&mut self) -> bool {
+        let there = self.listed() && !self.shut && matches!(self.evidence(), Evidence::Code);
+        let Some(r) = self.reread.as_mut().filter(|r| there && r.added + r.removed > 0) else { return false };
+        r.only = !r.only;
+        true
+    }
+
+    /// The code on screen: all of it, or what is new.
+    pub fn code(&self) -> &DiffState {
+        self.reread.as_ref().filter(|r| r.only).map_or(&self.diffs[self.sel], |r| &r.diff)
+    }
+
+    pub fn code_mut(&mut self) -> &mut DiffState {
+        match &mut self.reread {
+            Some(r) if r.only => &mut r.diff,
+            _ => &mut self.diffs[self.sel],
+        }
     }
 
     /// Keeps a row put away if it still is the same work, or takes it back.
@@ -1130,6 +1209,9 @@ impl App {
                         self.diffs[at] = diff_with(new.files);
                     }
                 }
+                if at == self.sel && !same {
+                    self.compare_code();
+                }
                 self.check_orders();
                 return !same;
             }
@@ -1313,6 +1395,9 @@ impl App {
         self.confirming = false;
         self.base = self.known.get(&self.prs[i].key()).cloned();
         (self.reading, self.looked, self.looking) = (true, 0, None);
+        self.code_base = self.on_github(i).and_then(|p| Code::load(&self.root, p));
+        (self.reread, self.code_looking, self.code_looked) = (None, None, None);
+        self.compare_code();
         self.want();
         self.say_look();
     }
@@ -2136,6 +2221,7 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             "r" => view::compose(s, tx),
             "o" if s.listed() && s.on_github(s.sel).is_some() => view::open_there(s, tx),
             "h" => view::postpone(s, tx),
+            "l" => return s.toggle_new_code(),
             "w" => view::toggle_waiting(s, tx),
             "z" => view::undo(s, tx),
             "u" => update_view::show(s, tx),
@@ -2214,7 +2300,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     let closed = close_notice(s, clock, tx);
     // Last, so a story that just came in is counted.
     let aged = refresh_ages(s, tx);
-    let looked = notice_look(s, clock, tx);
+    let looked = notice_look(s, clock, tx) | notice_code(s, clock, tx);
     let updated = update_view::poll(s, tx);
     let told = take_told(s);
     let noticed = notify::tick(s, clock, tx);
@@ -2271,6 +2357,33 @@ fn notice_look(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     }
     // Nothing on screen says it was remembered, so there is nothing to say if it can't be.
     let _ = s.mark(s.sel);
+    false
+}
+
+/// Remembers the code of the open PR once it has been in front of someone for a moment. What was
+/// there before the last push doesn't count: it is about to be replaced.
+fn notice_code(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
+    let there = s.listed() && !s.shut && s.github.look == Look::Here && matches!(s.evidence(), Evidence::Code);
+    let head = s.github.details.get(&s.sel).and_then(|d| d.head.as_ref());
+    let current = s.on_github(s.sel).is_some_and(|g| head == Some(&g.head_sha));
+    if !there || !current {
+        s.code_looking = None;
+        return false;
+    }
+    if head == s.code_looked.as_ref() {
+        return false;
+    }
+    let now = s.pr().uid();
+    let from = match s.code_looking {
+        Some((uid, from)) if uid == now => from,
+        _ => s.code_looking.insert((now, clock)).1,
+    };
+    if clock < from + LOOK {
+        tx.wake_at_key(CODE_WAKE, from + LOOK);
+        return false;
+    }
+    // If it can't be kept, the next time says nothing about what is new.
+    let _ = s.mark_code();
     false
 }
 
@@ -2452,6 +2565,10 @@ fn main() {
             ("github-fix", |s| {
                 on_github(s, 1);
                 s.start_request();
+            }),
+            ("github-new", |s| {
+                on_github(s, 0);
+                s.toggle_new_code();
             }),
             ("github-waiting", |s| {
                 on_github(s, 0);

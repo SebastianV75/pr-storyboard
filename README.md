@@ -191,6 +191,7 @@ While you are not using the window, Twoup tells you when a pull request needs yo
 | --- | --- |
 | `j` / `k` | Next / previous PR |
 | `n` | Next finding, and the spot that shows it; without findings, the next part that changed |
+| `l` | Only the code that is new since you last looked at it, or all of it |
 | `←` / `→` | Previous / next capture published on GitHub |
 | `b` | Flip between before and after |
 | `s` | Slider or side by side |
