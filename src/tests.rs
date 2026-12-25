@@ -1859,318 +1859,15 @@ fn existing_folders_in_other_capitals_are_read_and_kept_apart() {
     }
 }
 
-fn git_repo(dir: &Path, name: &str, remote: &str) -> std::path::PathBuf {
-    let at = dir.join(name);
-    std::fs::create_dir_all(&at).unwrap();
-    for args in [&["init", "-q"][..], &["remote", "add", "origin", remote]] {
-        assert!(std::process::Command::new("git").arg("-C").arg(&at).args(args).status().unwrap().success());
-    }
-    at
-}
-
-fn sample_pull(repo: &str, number: u32) -> crate::github::Pull {
-    crate::github::Pull {
-        repo: repo.into(),
-        number,
-        head_sha: "abc".into(),
-        base_sha: String::new(),
-        base: "main".into(),
-        title: "T".into(),
-        body: String::new(),
-        author: "me".into(),
-        mine: true,
-        draft: false,
-        url: format!("https://github.com/{repo}/pull/{number}"),
-        opened: 0,
-        updated: 0,
-        additions: 0,
-        deletions: 0,
-        files: 0,
-        touched: Default::default(),
-        ci: crate::github::Ci::Pass,
-        fits: crate::github::Fits::Yes,
-        review: crate::github::Review::None,
-    }
-}
-
-#[test]
-fn proven_full_and_short_repo_names_share_requests_and_revisions() {
-    let send_at = |root: &Path, at: &Path, repo: &str, title: &str| -> Result<(String, String), String> {
-        let mut err = Vec::new();
-        let out = cli::add_in(&strings(&["--repo", repo, "--pr", "5", "--title", title, "--metric", "Load,2,1,ms"]), root, at, &mut err)?;
-        Ok((out, String::from_utf8(err).unwrap()))
-    };
-    let read_at = |root: &Path, at: &Path, repo: &str| -> (i32, String, String) {
-        let (mut out, mut err) = (Vec::new(), Vec::new());
-        let code = cli::hand_over_in(&strings(&["--repo", repo, "--pr", "5"]), root, at, &mut out, &mut err).unwrap();
-        (code, String::from_utf8(out).unwrap().trim_end().to_owned(), String::from_utf8(err).unwrap())
-    };
-
-    // 1. New story sent with short name in a git checkout saves under the remote's full name.
-    let dir = Dir::new("new-short-remote");
-    let repo_dir = git_repo(&dir.0, "checkout", "git@github.com:acme/app.git");
-    let (said, stderr) = send_at(&dir.0, &repo_dir, "app", "First").unwrap();
-    assert!(said.contains("Added acme/app #5, revision 1.") && stderr.is_empty(), "said={said} stderr={stderr}");
-    let stories = inbox::load_all(&dir.0);
-    assert_eq!((stories.len(), stories[0].repo.as_str()), (1, "acme/app"));
-
-    // 2. Full -> short (including letter case), proven by git remote, even when beta/app is also in the inbox.
-    for (first, second, remote) in [("acme/app", "app", "https://github.com/acme/app.git"), ("Acme/App", "APP", "https://github.com/Acme/App.git")] {
-        let dir = Dir::new("proven-full-short");
-        let repo_dir = git_repo(&dir.0, "checkout", remote);
-        send_at(&dir.0, &repo_dir, first, "First").unwrap();
-        // Another repo with the same short name in the inbox does not make a proven repo ambiguous.
-        send_at(&dir.0, &dir.0, "beta/app", "Other").unwrap();
-        inbox::answer(&inbox::folder(&dir.0, first, 5), Some(&about_five(None, 1, &["Fix padding"]))).unwrap();
-        let err = send_at(&dir.0, &repo_dir, second, "Second").unwrap_err();
-        assert!(err.contains("has a request you haven't read") && err.contains("Fix padding"), "{first}->{second}: {err}");
-        assert!(!inbox::usual(&dir.0, second, 5).exists(), "must not create short folder");
-        assert_eq!(read_at(&dir.0, &repo_dir, second).1, "changes\nFix padding");
-        let (said, _) = send_at(&dir.0, &repo_dir, second, "Second").unwrap();
-        assert!(said.contains("revision 2."), "{said}");
-        let mine: Vec<_> = inbox::load_all(&dir.0).into_iter().filter(|s| s.repo.eq_ignore_ascii_case(first)).collect();
-        assert_eq!((mine.len(), mine[0].revision), (1, 2));
-    }
-
-    // 3. Short -> full (including letter case), proven by git remote, updates short folder in place without moving it.
-    for (first, second, remote) in [("app", "acme/app", "https://github.com/acme/app.git"), ("App", "ACME/APP", "https://github.com/acme/app.git")] {
-        let dir = Dir::new("proven-short-full");
-        let repo_dir = git_repo(&dir.0, "checkout", remote);
-        // Saved earlier without proof (short-only folder).
-        send_at(&dir.0, &dir.0, first, "First").unwrap();
-        let short_dir = inbox::folder(&dir.0, first, 5);
-        inbox::answer(&short_dir, Some(&about_five(None, 1, &["Fix padding"]))).unwrap();
-        let err = send_at(&dir.0, &repo_dir, second, "Second").unwrap_err();
-        assert!(err.contains("has a request you haven't read") && err.contains("Fix padding"), "{first}->{second}: {err}");
-        assert!(!inbox::usual(&dir.0, second, 5).exists());
-        assert_eq!(read_at(&dir.0, &repo_dir, second).1, "changes\nFix padding");
-        let (said, _) = send_at(&dir.0, &repo_dir, second, "Second").unwrap();
-        assert!(said.contains("revision 2."), "{said}");
-        assert!(short_dir.is_dir() && !inbox::usual(&dir.0, second, 5).exists(), "short folder kept in place");
-        let stories = inbox::load_all(&dir.0);
-        assert_eq!((stories.len(), stories[0].repo.as_str(), stories[0].revision), (1, first, 2));
-    }
-
-    // 4. Proof via `there.json` (no git remote, no projects.json): links `acme/app`, never `beta/app`.
-    let dir = Dir::new("proven-there");
-    send_at(&dir.0, &dir.0, "app", "First").unwrap();
-    let short_dir = inbox::folder(&dir.0, "app", 5);
-    inbox::keep_there(&short_dir, &inbox::There { repo: "acme/app".into(), state: crate::github::State::Open, since: 1 }).unwrap();
-    inbox::answer(&short_dir, Some(&about_five(None, 1, &["Check spacing"]))).unwrap();
-    // `beta/app` has no proof and `there.json` proves `acme/app`, so `beta/app` does not touch `app-5`.
-    assert!(send_at(&dir.0, &dir.0, "beta/app", "Beta").is_ok());
-    assert!(inbox::Story::load(&dir.0, "app", 5).unwrap().revision == 1);
-    // `acme/app` IS proven by `there.json`: blocked until read, then updates `app-5`.
-    assert!(send_at(&dir.0, &dir.0, "acme/app", "Second").unwrap_err().contains("has a request you haven't read"));
-    assert_eq!(read_at(&dir.0, &dir.0, "acme/app").1, "changes\nCheck spacing");
-    assert!(send_at(&dir.0, &dir.0, "acme/app", "Second").unwrap().0.contains("revision 2."));
-
-    // 5. Proof via learned projects (`projects.json`), with no git remote and no `there.json`.
-    let dir = Dir::new("proven-projects");
-    let work = dir.0.join("work");
-    std::fs::create_dir_all(&work).unwrap();
-    send_at(&dir.0, &dir.0, "app", "First").unwrap();
-    inbox::answer(&inbox::folder(&dir.0, "app", 5), Some(&about_five(None, 1, &["Use grid"]))).unwrap();
-    crate::wake::learn(&dir.0, "acme/app", &work).unwrap();
-    assert!(send_at(&dir.0, &work, "acme/app", "Second").unwrap_err().contains("has a request you haven't read"));
-    assert_eq!(read_at(&dir.0, &work, "acme/app").1, "changes\nUse grid");
-    assert!(send_at(&dir.0, &work, "acme/app", "Second").unwrap().0.contains("revision 2."));
-
-    // 6. Window rev-0 request without evidence, accessed with short name and git remote proof.
-    let dir = Dir::new("proven-rev0");
-    let repo_dir = git_repo(&dir.0, "checkout", "https://github.com/Acme/App.git");
-    inbox::answer(&inbox::folder(&dir.0, "Acme/App", 5), Some(&about_five(Some("Acme/App"), 0, &["Fix tests"]))).unwrap();
-    assert!(send_at(&dir.0, &repo_dir, "app", "Story").unwrap_err().contains("has a request you haven't read"));
-    assert_eq!(read_at(&dir.0, &repo_dir, "APP").1, "changes\nFix tests");
-    assert!(send_at(&dir.0, &repo_dir, "app", "Story").unwrap().0.contains("revision 1."));
-    let stories = inbox::load_all(&dir.0);
-    assert_eq!((stories.len(), stories[0].repo.as_str()), (1, "Acme/App"));
-}
-
-#[test]
-fn unproven_repos_stay_separate_and_emit_stderr_notes() {
-    let send_at = |root: &Path, at: &Path, repo: &str, title: &str| -> Result<(String, String), String> {
-        let mut err = Vec::new();
-        let out = cli::add_in(&strings(&["--repo", repo, "--pr", "5", "--title", title, "--metric", "Load,2,1,ms"]), root, at, &mut err)?;
-        Ok((out, String::from_utf8(err).unwrap()))
-    };
-    let reply_at = |root: &Path, at: &Path, repo: &str| -> Result<(i32, String, String), (String, String)> {
-        let (mut out, mut err) = (Vec::new(), Vec::new());
-        match cli::hand_over_in(&strings(&["--repo", repo, "--pr", "5"]), root, at, &mut out, &mut err) {
-            Ok(code) => Ok((code, String::from_utf8(out).unwrap().trim_end().to_owned(), String::from_utf8(err).unwrap())),
-            Err(e) => Err((e, String::from_utf8(err).unwrap())),
-        }
-    };
-
-    // Test with: no GitHub list, incomplete GitHub list, and stale GitHub list (showing only acme/app).
-    for mode in ["none", "incomplete", "stale"] {
-        // Direction A: `app` has unread request; `acme/app` (no proof) must NOT receive, mark read, or overwrite it.
-        let dir = Dir::new(&format!("unproven-s2f-{mode}"));
-        let write_gh = |pulls: Vec<crate::github::Pull>, more: u32| {
-            std::fs::create_dir_all(dir.0.join("github")).unwrap();
-            inbox::keep(&dir.0.join("github"), "inbox.json", &crate::github::Inbox { login: "me".into(), read: 0, pulls, more, refused: None }).unwrap();
-        };
-        match mode {
-            "none" => {}
-            "incomplete" => write_gh(vec![sample_pull("acme/app", 5)], 1),
-            "stale" => write_gh(vec![sample_pull("acme/app", 5)], 0),
-            _ => unreachable!(),
-        }
-        send_at(&dir.0, &dir.0, "app", "Beta really").unwrap();
-        let d = about_five(None, 1, &["Beta secret"]);
-        inbox::answer(&inbox::folder(&dir.0, "app", 5), Some(&d)).unwrap();
-
-        // `reply --repo acme/app`: does not deliver `app`'s request, does not mark it read, prints stderr note.
-        let got = reply_at(&dir.0, &dir.0, "acme/app");
-        let note = match (&got, mode) {
-            (Err((e, note)), "none") => {
-                assert!(e.contains("not in the inbox"), "{mode}: {e}");
-                note.clone()
-            }
-            (Ok((2, stdout, note)), "incomplete" | "stale") => {
-                assert_eq!(stdout, "waiting", "{mode}");
-                note.clone()
-            }
-            _ => panic!("unexpected reply for {mode}: {got:?}"),
-        };
-        assert!(note.contains("app #5") && note.contains("twoup reply --repo app --pr 5"), "{mode}: {note}");
-        assert!(!crate::wake::has(&inbox::folder(&dir.0, "app", 5), &d), "{mode}: app request must stay unread");
-
-        // `add --repo acme/app`: saves in its own folder, leaves `app-5` untouched and unread, prints stderr note.
-        let (stdout, note) = send_at(&dir.0, &dir.0, "acme/app", "Acme").unwrap();
-        assert!(stdout.contains("Added acme/app #5, revision 1."), "{mode}: {stdout}");
-        assert!(note.contains("app #5") && note.contains("twoup reply --repo app --pr 5"), "{mode}: {note}");
-        assert_eq!(inbox::Story::load(&dir.0, "app", 5).unwrap().title, "Beta really");
-        assert!(!crate::wake::has(&inbox::folder(&dir.0, "app", 5), &d), "{mode}: app request still unread after add");
-
-        // Direction B: `beta/app` has unread request; `add --repo app` (no proof, different folder) saves in `app-5`, never overwrites `beta/app`, emits stderr note.
-        let dir2 = Dir::new(&format!("unproven-f2s-{mode}"));
-        let beta_dir = dir2.0.join("beta_work");
-        let other_dir = dir2.0.join("other_work");
-        std::fs::create_dir_all(&beta_dir).unwrap();
-        std::fs::create_dir_all(&other_dir).unwrap();
-        match mode {
-            "none" => {}
-            "incomplete" => {
-                std::fs::create_dir_all(dir2.0.join("github")).unwrap();
-                inbox::keep(&dir2.0.join("github"), "inbox.json", &crate::github::Inbox { login: "me".into(), read: 0, pulls: vec![sample_pull("beta/app", 5)], more: 1, refused: None }).unwrap();
-            }
-            "stale" => {
-                std::fs::create_dir_all(dir2.0.join("github")).unwrap();
-                inbox::keep(&dir2.0.join("github"), "inbox.json", &crate::github::Inbox { login: "me".into(), read: 0, pulls: vec![sample_pull("beta/app", 5)], more: 0, refused: None }).unwrap();
-            }
-            _ => unreachable!(),
-        }
-        send_at(&dir2.0, &beta_dir, "beta/app", "Beta").unwrap();
-        let bd = about_five(None, 1, &["Beta fix"]);
-        inbox::answer(&inbox::folder(&dir2.0, "beta/app", 5), Some(&bd)).unwrap();
-
-        let (stdout, note) = send_at(&dir2.0, &other_dir, "app", "Short").unwrap();
-        assert!(stdout.contains("Added app #5, revision 1."), "{mode}: {stdout}");
-        assert!(note.contains("beta/app #5") && note.contains("twoup reply --repo beta/app --pr 5"), "{mode}: {note}");
-        assert_eq!(inbox::Story::load(&dir2.0, "beta/app", 5).unwrap().revision, 1);
-        assert!(!crate::wake::has(&inbox::folder(&dir2.0, "beta/app", 5), &bd), "{mode}: beta/app stays unread");
-        // Now `app-5` exists, so `reply --repo app` returns `waiting` on stdout (exit 2) and prints the stderr note for `beta/app`.
-        let (code, stdout, note) = reply_at(&dir2.0, &other_dir, "app").unwrap();
-        assert_eq!((code, stdout.as_str()), (2, "waiting"), "{mode}");
-        assert!(note.contains("beta/app #5") && note.contains("twoup reply --repo beta/app --pr 5"), "{mode}: {note}");
-        assert!(!crate::wake::has(&inbox::folder(&dir2.0, "beta/app", 5), &bd));
-    }
-
-    // Two full repos in inbox, no `app-5`, no proof: both `add --repo app` and `reply --repo app` stop with ambiguity error.
-    let dir = Dir::new("unproven-ambig");
-    let (acme_dir, beta_dir, other_dir) = (dir.0.join("acme_work"), dir.0.join("beta_work"), dir.0.join("other_work"));
-    for d in [&acme_dir, &beta_dir, &other_dir] {
-        std::fs::create_dir_all(d).unwrap();
-    }
-    send_at(&dir.0, &acme_dir, "acme/app", "Acme").unwrap();
-    send_at(&dir.0, &beta_dir, "beta/app", "Beta").unwrap();
-    let add_err = send_at(&dir.0, &other_dir, "app", "Third").unwrap_err();
-    assert!(add_err.contains("acme/app") && add_err.contains("beta/app"), "{add_err}");
-    assert!(!inbox::usual(&dir.0, "app", 5).exists());
-    let (reply_err, _) = reply_at(&dir.0, &other_dir, "app").unwrap_err();
-    assert!(reply_err.contains("acme/app") && reply_err.contains("beta/app"), "{reply_err}");
-
-    // Short-name-only repo without proof works identically to before.
-    let dir = Dir::new("short-only-unchanged");
-    assert!(send_at(&dir.0, &dir.0, "app", "First").unwrap().0.contains("Added app #5, revision 1."));
-    inbox::answer(&inbox::folder(&dir.0, "app", 5), Some(&about_five(None, 1, &["Smaller"]))).unwrap();
-    assert!(send_at(&dir.0, &dir.0, "app", "Second").unwrap_err().contains("has a request you haven't read"));
-    assert_eq!(reply_at(&dir.0, &dir.0, "app").unwrap().1, "changes\nSmaller");
-    assert!(send_at(&dir.0, &dir.0, "app", "Second").unwrap().0.contains("Added app #5, revision 2."));
-}
-
-#[test]
-fn presplit_folders_deliver_and_block_with_proof_and_note_without() {
-    let send_at = |root: &Path, at: &Path, repo: &str, title: &str| -> Result<(String, String), String> {
-        let mut err = Vec::new();
-        let out = cli::add_in(&strings(&["--repo", repo, "--pr", "5", "--title", title, "--metric", "Load,2,1,ms"]), root, at, &mut err)?;
-        Ok((out, String::from_utf8(err).unwrap()))
-    };
-    let read_at = |root: &Path, at: &Path, repo: &str| -> (i32, String, String) {
-        let (mut out, mut err) = (Vec::new(), Vec::new());
-        let code = cli::hand_over_in(&strings(&["--repo", repo, "--pr", "5"]), root, at, &mut out, &mut err).unwrap();
-        (code, String::from_utf8(out).unwrap().trim_end().to_owned(), String::from_utf8(err).unwrap())
-    };
-
-    // 1. Pre-split folders with proof: unread request in `app-5`, queried via `acme/app`.
-    let dir = Dir::new("presplit-short-req");
-    let repo_dir = git_repo(&dir.0, "checkout", "https://github.com/acme/app.git");
-    let (acme_seed, short_seed) = (dir.0.join("acme_seed"), dir.0.join("short_seed"));
-    std::fs::create_dir_all(&acme_seed).unwrap();
-    std::fs::create_dir_all(&short_seed).unwrap();
-    send_at(&dir.0, &acme_seed, "acme/app", "Full").unwrap();
-    send_at(&dir.0, &short_seed, "app", "Short").unwrap();
-    inbox::answer(&inbox::folder(&dir.0, "app", 5), Some(&about_five(None, 1, &["From short"]))).unwrap();
-    assert!(send_at(&dir.0, &repo_dir, "acme/app", "Full 2").unwrap_err().contains("From short"));
-    assert_eq!(read_at(&dir.0, &repo_dir, "acme/app").1, "changes\nFrom short");
-    assert!(send_at(&dir.0, &repo_dir, "acme/app", "Full 2").unwrap().0.contains("revision 2."));
-    assert_eq!(read_at(&dir.0, &repo_dir, "acme/app").1, "waiting");
-    // Neither folder was moved, renamed, or deleted.
-    assert!(inbox::usual(&dir.0, "app", 5).join("story.json").is_file());
-    assert!(inbox::usual(&dir.0, "acme/app", 5).join("story.json").is_file());
-
-    // 2. Pre-split folders with proof: unread request in `acme_app-5`, queried via `app`.
-    let dir = Dir::new("presplit-full-req");
-    let repo_dir = git_repo(&dir.0, "checkout", "https://github.com/acme/app.git");
-    let (acme_seed, short_seed) = (dir.0.join("acme_seed"), dir.0.join("short_seed"));
-    std::fs::create_dir_all(&acme_seed).unwrap();
-    std::fs::create_dir_all(&short_seed).unwrap();
-    send_at(&dir.0, &acme_seed, "acme/app", "Full").unwrap();
-    send_at(&dir.0, &short_seed, "app", "Short").unwrap();
-    inbox::answer(&inbox::folder(&dir.0, "acme/app", 5), Some(&about_five(None, 1, &["From full"]))).unwrap();
-    assert!(send_at(&dir.0, &repo_dir, "app", "Short 2").unwrap_err().contains("From full"));
-    assert_eq!(read_at(&dir.0, &repo_dir, "app").1, "changes\nFrom full");
-    assert!(send_at(&dir.0, &repo_dir, "app", "Short 2").is_ok());
-    assert!(inbox::usual(&dir.0, "app", 5).join("story.json").is_file());
-    assert!(inbox::usual(&dir.0, "acme/app", 5).join("story.json").is_file());
-
-    // 3. Pre-split folders WITHOUT proof: stays separate and emits stderr note.
-    let dir = Dir::new("presplit-no-proof");
-    let (acme_dir, short_dir, other_dir) = (dir.0.join("acme_work"), dir.0.join("short_work"), dir.0.join("other_work"));
-    for d in [&acme_dir, &short_dir, &other_dir] {
-        std::fs::create_dir_all(d).unwrap();
-    }
-    send_at(&dir.0, &acme_dir, "acme/app", "Full").unwrap();
-    send_at(&dir.0, &short_dir, "app", "Short").unwrap();
-    let d = about_five(None, 1, &["Only in short"]);
-    inbox::answer(&inbox::folder(&dir.0, "app", 5), Some(&d)).unwrap();
-    let (code, stdout, note) = read_at(&dir.0, &other_dir, "acme/app");
-    assert_eq!((code, stdout.as_str()), (2, "waiting"));
-    assert!(note.contains("app #5") && note.contains("twoup reply --repo app --pr 5"), "{note}");
-    assert!(!crate::wake::has(&inbox::folder(&dir.0, "app", 5), &d));
-}
-
 #[test]
 fn concurrent_adds_with_proof_leave_one_story_and_keep_requests() {
     let dir = Dir::new("concurrent-proven");
-    let repo_dir = git_repo(&dir.0, "checkout", "https://github.com/acme/app.git");
     let count = 6;
     let start = std::sync::Barrier::new(count);
     let mut revs: Vec<u64> = std::thread::scope(|s| {
         let adds: Vec<_> = (0..count as u32)
             .map(|i| {
-                let (dir, repo_dir, start) = (&dir, &repo_dir, &start);
+                let (dir, start) = (&dir, &start);
                 s.spawn(move || {
                     let repo = match i % 3 {
                         0 => "acme/app",
@@ -2180,7 +1877,7 @@ fn concurrent_adds_with_proof_leave_one_story_and_keep_requests() {
                     let args = strings(&["--repo", repo, "--pr", "5", "--title", &format!("Rev {i}"), "--metric", &format!("Load,10,{i},ms"), "--json"]);
                     start.wait();
                     let mut err = Vec::new();
-                    let said: serde_json::Value = serde_json::from_str(&cli::add_in(&args, &dir.0, repo_dir, &mut err).unwrap()).unwrap();
+                    let said: serde_json::Value = serde_json::from_str(&cli::add_from(&args, &dir.0, Some("acme/app"), &mut err).unwrap()).unwrap();
                     said["revision"].as_u64().unwrap()
                 })
             })
@@ -2192,13 +1889,12 @@ fn concurrent_adds_with_proof_leave_one_story_and_keep_requests() {
     let stories = inbox::load_all(&dir.0);
     assert_eq!((stories.len(), u64::from(stories[0].revision)), (1, count as u64));
 
-    // Concurrent rev-1 request vs `add` with the other name (proven by git remote).
+    // Concurrent rev-1 request vs `add` with the other name (the folder is of `acme/app`).
     for (first, second) in [("acme/app", "app"), ("app", "acme/app")] {
         let dir = Dir::new("race-proven-rev1");
-        let repo_dir = git_repo(&dir.0, "checkout", "https://github.com/acme/app.git");
-        // For `app` first, start with an existing short-name story so we test short->full racing too.
+        // For `app` first, start with an existing short-name story.
         let mut err = Vec::new();
-        cli::add_in(&strings(&["--repo", first, "--pr", "5", "--title", "First", "--metric", "Load,2,1,ms"]), &dir.0, &dir.0, &mut err).unwrap();
+        cli::add_from(&strings(&["--repo", first, "--pr", "5", "--title", "First", "--metric", "Load,2,1,ms"]), &dir.0, None, &mut err).unwrap();
         let root = dir.0.clone();
         let (thread_tx, thread_rx) = std::sync::mpsc::channel();
         struct Clear;
@@ -2222,7 +1918,7 @@ fn concurrent_adds_with_proof_leave_one_story_and_keep_requests() {
                 thread_tx.send(t).unwrap();
             }));
         });
-        let added = cli::add_in(&strings(&["--repo", second, "--pr", "5", "--title", "Second", "--metric", "Load,2,0.5,ms"]), &dir.0, &repo_dir, &mut err);
+        let added = cli::add_from(&strings(&["--repo", second, "--pr", "5", "--title", "Second", "--metric", "Load,2,0.5,ms"]), &dir.0, Some("acme/app"), &mut err);
         let answered = thread_rx.recv().unwrap().join().unwrap();
         drop(_clear);
         match (added, answered) {
@@ -2233,7 +1929,7 @@ fn concurrent_adds_with_proof_leave_one_story_and_keep_requests() {
             (Err(e), Ok(())) => {
                 assert!(e.contains("has a request you haven't read"), "{first}/{second}: {e}");
                 let (mut out, mut err2) = (Vec::new(), Vec::new());
-                cli::hand_over_in(&strings(&["--repo", second, "--pr", "5"]), &dir.0, &repo_dir, &mut out, &mut err2).unwrap();
+                cli::hand_over_from(&strings(&["--repo", second, "--pr", "5"]), &dir.0, Some("acme/app"), &mut out, &mut err2).unwrap();
                 assert_eq!(String::from_utf8(out).unwrap().trim_end(), "changes\nBigger");
                 assert_eq!(inbox::load_all(&dir.0).len(), 1);
             }

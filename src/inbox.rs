@@ -236,152 +236,15 @@ pub fn answer_late(dir: &Path, d: &Decision) -> io::Result<()> {
 /// The request made about a pull request nobody sent evidence for. An agent may leave the owner out,
 /// as long as only one repository can be meant.
 pub fn asked(root: &Path, repo: &str, pr: u32) -> Option<Decision> {
-    let of = |dir: &Path, expected: &str| {
-        read::<Decision>(&dir.join("decision.json"))
-            .filter(|d| d.revision == 0 && d.repo.as_deref().is_some_and(|r| r.eq_ignore_ascii_case(expected)))
-    };
+    let of = |dir: &Path| read::<Decision>(&dir.join("decision.json")).filter(|d| d.revision == 0);
+    let is = |d: &Decision, whole: bool| d.repo.as_deref().is_some_and(|r| r.eq_ignore_ascii_case(repo) || !whole && r.rsplit('/').next().unwrap_or(r).eq_ignore_ascii_case(repo));
     if repo.contains('/') {
-        return of(&folder(root, repo, pr), repo);
+        return of(&folder(root, repo, pr)).filter(|d| is(d, true));
     }
-    let resolved = whole(root, repo, pr).ok().filter(|r| r.contains('/'))?;
-    of(&folder(root, &resolved, pr), &resolved)
-}
-
-fn short_of(repo: &str) -> &str {
-    repo.rsplit('/').next().unwrap_or(repo)
-}
-
-/// The full repository name (`owner/name`) proven by the folder `at` (git remote or learned projects).
-fn proven_by_dir(root: &Path, short: &str, at: Option<&Path>) -> Option<String> {
-    let at = at?;
-    wake::owned(short, at).or_else(|| wake::learned_owner(root, short, at))
-}
-
-/// The full repository name (`owner/name`) recorded in `there.json` of the short-name folder.
-pub(crate) fn proven_by_there(root: &Path, short: &str, pr: u32) -> Option<String> {
-    there(&folder(root, short, pr))
-        .map(|t| t.repo)
-        .filter(|r| r.contains('/') && short_of(r).eq_ignore_ascii_case(short))
-}
-
-/// The full repository name (`owner/name`) proven for a short name `short` and PR `pr` when running in `at`.
-pub(crate) fn proven_owner(root: &Path, short: &str, pr: u32, at: Option<&Path>) -> Option<String> {
-    proven_by_dir(root, short, at).or_else(|| proven_by_there(root, short, pr))
-}
-
-/// Whether the short-name folder for `short` and `pr` is proven to belong to `full` (`owner/name`).
-pub(crate) fn short_belongs_to(root: &Path, short: &str, pr: u32, full: &str, at: Option<&Path>) -> bool {
-    if let Some(t) = proven_by_there(root, short, pr) {
-        return t.eq_ignore_ascii_case(full);
-    }
-    proven_by_dir(root, short, at).is_some_and(|p| p.eq_ignore_ascii_case(full))
-}
-
-/// If both a short-name folder and its proven full-name folder exist (legacy split), returns the other
-/// repository name so `add` and `reply` check unread requests in both without moving either folder.
-pub(crate) fn proven_sibling(root: &Path, chosen: &str, pr: u32, at: Option<&Path>) -> Option<String> {
-    if chosen.contains('/') {
-        let short = short_of(chosen);
-        let s = Story::load(root, short, pr).filter(|s| s.repo.eq_ignore_ascii_case(short))?;
-        short_belongs_to(root, short, pr, chosen, at).then_some(s.repo)
-    } else {
-        let full = proven_owner(root, chosen, pr, at)?;
-        if !short_belongs_to(root, chosen, pr, &full, at) {
-            return None;
-        }
-        if let Some(s) = Story::load(root, &full, pr).filter(|s| s.repo.eq_ignore_ascii_case(&full)) {
-            return Some(s.repo);
-        }
-        names(root, pr).into_iter().find(|r| r.eq_ignore_ascii_case(&full))
-    }
-}
-
-/// Resolves `repo` for `twoup add`, linking short and full names only when there is proof they are
-/// the same repository. Without proof, each name stays in its own folder, and a short name with no
-/// story of its own stops with an error when the inbox has two or more matching `owner/name` repos.
-pub(crate) fn resolve_for_add(root: &Path, repo: &str, pr: u32, at: Option<&Path>) -> Result<String, String> {
-    if let Some(s) = Story::load(root, repo, pr).filter(|s| s.repo.eq_ignore_ascii_case(repo)) {
-        // With proof for a short name, prefer an already-existing full-name folder when both exist,
-        // while still checking the short folder via `proven_sibling`.
-        if !repo.contains('/')
-            && let Some(full) = proven_owner(root, repo, pr, at)
-            && short_belongs_to(root, repo, pr, &full, at)
-        {
-            if let Some(fs) = Story::load(root, &full, pr).filter(|s| s.repo.eq_ignore_ascii_case(&full)) {
-                return Ok(fs.repo);
-            }
-            if let Some(found) = names(root, pr).into_iter().find(|r| r.eq_ignore_ascii_case(&full)) {
-                return Ok(found);
-            }
-        }
-        return Ok(s.repo);
-    }
-    let stored = names(root, pr);
-    if repo.contains('/') {
-        if let Some(found) = stored.iter().find(|r| r.eq_ignore_ascii_case(repo)) {
-            return Ok(found.clone());
-        }
-        let short = short_of(repo);
-        if let Some(s) = Story::load(root, short, pr).filter(|s| s.repo.eq_ignore_ascii_case(short))
-            && short_belongs_to(root, short, pr, repo, at)
-        {
-            return Ok(s.repo);
-        }
-        return Ok(repo.to_owned());
-    }
-    if let Some(full) = proven_owner(root, repo, pr, at) {
-        if let Some(s) = Story::load(root, &full, pr).filter(|s| s.repo.eq_ignore_ascii_case(&full)) {
-            return Ok(s.repo);
-        }
-        if let Some(found) = stored.iter().find(|r| r.eq_ignore_ascii_case(&full)) {
-            return Ok(found.clone());
-        }
-        return Ok(full);
-    }
-    let mut matches: Vec<String> = stored
-        .into_iter()
-        .filter(|r| r.contains('/') && short_of(r).eq_ignore_ascii_case(repo))
-        .collect();
-    matches.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
-    if matches.len() > 1 {
-        return Err(format!("{repo} #{pr} could be {}; say which with --repo", matches.join(" or ")));
-    }
-    Ok(repo.to_owned())
-}
-
-/// Resolves `repo` for `twoup reply`, linking short and full names when proven and preserving
-/// `whole`'s single-match inbox lookup when there is no proof.
-pub(crate) fn resolve_for_reply(root: &Path, repo: &str, pr: u32, at: Option<&Path>) -> Result<String, String> {
-    if repo.contains('/') {
-        if let Some(s) = Story::load(root, repo, pr).filter(|s| s.repo.eq_ignore_ascii_case(repo)) {
-            return Ok(s.repo);
-        }
-        if let Some(found) = names(root, pr).into_iter().find(|r| r.eq_ignore_ascii_case(repo)) {
-            return Ok(found);
-        }
-        let short = short_of(repo);
-        if let Some(s) = Story::load(root, short, pr).filter(|s| s.repo.eq_ignore_ascii_case(short))
-            && short_belongs_to(root, short, pr, repo, at)
-        {
-            return Ok(s.repo);
-        }
-        return Ok(repo.to_owned());
-    }
-    if let Some(full) = proven_owner(root, repo, pr, at) {
-        if let Some(s) = Story::load(root, &full, pr).filter(|s| s.repo.eq_ignore_ascii_case(&full)) {
-            return Ok(s.repo);
-        }
-        if let Some(found) = names(root, pr).into_iter().find(|r| r.eq_ignore_ascii_case(&full)) {
-            return Ok(found);
-        }
-        if let Some(s) = Story::load(root, repo, pr).filter(|s| s.repo.eq_ignore_ascii_case(repo))
-            && short_belongs_to(root, repo, pr, &full, at)
-        {
-            return Ok(s.repo);
-        }
-        return Ok(full);
-    }
-    whole(root, repo, pr)
+    let end = format!("-{pr}");
+    let dirs = fs::read_dir(root).ok()?.flatten().filter(|e| e.file_name().to_string_lossy().ends_with(&end));
+    let mut found = dirs.filter_map(|e| of(&e.path())).filter(|d| is(d, false));
+    found.next().filter(|_| found.next().is_none())
 }
 
 /// The whole name of the repository meant by `repo`, which may lack its owner or its capitals. The same
@@ -401,21 +264,81 @@ pub fn whole(root: &Path, repo: &str, pr: u32) -> Result<String, String> {
     }
 }
 
+/// Where a command goes on with a pull request.
+#[derive(Debug, PartialEq)]
+pub struct Place {
+    /// The repository, by the name it has in the inbox.
+    pub repo: String,
+    /// The other name the same repository has there, if its evidence was sent under both.
+    pub other: Option<String>,
+    /// The name for a new story, while there is nothing to go on with.
+    pub new: Option<String>,
+}
+
+/// Where the pull request `repo` is, which may lack its owner. `owner` is the whole name of the repository
+/// of the folder the command runs in. A short name and a whole one are only the same with proof of it.
+pub fn place(root: &Path, repo: &str, pr: u32, owner: Option<&str>) -> Result<Place, String> {
+    let short = short(repo);
+    let story = Story::load(root, short, pr).map(|s| s.repo);
+    let owner = owner.filter(|o| self::short(o).eq_ignore_ascii_case(short));
+    let said = said(root, short, pr);
+    let Some(meant) = Some(repo).filter(|r| r.contains('/')).or(owner).or(said.as_deref()) else {
+        let new = story.is_none().then(|| repo.to_owned());
+        return Ok(Place { repo: whole(root, repo, pr)?, other: None, new });
+    };
+    // What GitHub said about the short one goes before the folder this runs in.
+    let mine = story.clone().filter(|_| said.as_deref().or(owner).is_some_and(|o| o.eq_ignore_ascii_case(meant)));
+    let full = whole(root, meant, pr)?;
+    let there = names(root, pr).iter().any(|r| r.eq_ignore_ascii_case(&full));
+    Ok(match mine {
+        // Evidence goes on where it is, also if there is only a request under the whole name.
+        Some(mine) if Story::load(root, &full, pr).is_none() => Place { repo: mine, other: there.then_some(full), new: None },
+        other => {
+            // The short name would write over the story of another repository.
+            let new = if story.is_some() { meant } else { repo };
+            Place { repo: full, other, new: (!there).then(|| new.to_owned()) }
+        }
+    })
+}
+
+fn short(repo: &str) -> &str {
+    repo.rsplit('/').next().unwrap_or(repo)
+}
+
+/// The whole name GitHub gave for the story sent under a short one.
+fn said(root: &Path, short: &str, pr: u32) -> Option<String> {
+    Story::load(root, short, pr)?;
+    there(&folder(root, short, pr)).map(|t| t.repo).filter(|r| r.contains('/') && self::short(r).eq_ignore_ascii_case(short))
+}
+
+/// How to call `repo` in a command that runs in a folder of `owner`, where a short name may be another one.
+pub fn callable(root: &Path, repo: &str, pr: u32, owner: Option<&str>) -> String {
+    let said = if repo.contains('/') { None } else { said(root, repo, pr) };
+    said.filter(|s| owner.is_some_and(|o| !o.eq_ignore_ascii_case(s))).unwrap_or_else(|| repo.to_owned())
+}
+
+/// The names in the inbox that `repo` could be written as, or be mistaken for.
+pub fn alike(root: &Path, repo: &str, pr: u32) -> Vec<String> {
+    let mut all = names(root, pr);
+    all.retain(|r| short(r).eq_ignore_ascii_case(short(repo)));
+    all.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    all
+}
+
 /// The repositories with a pull request `pr` in the inbox, in order.
-pub(crate) fn names(root: &Path, pr: u32) -> Vec<String> {
+fn names(root: &Path, pr: u32) -> Vec<String> {
     let end = format!("-{pr}");
     let dirs = fs::read_dir(root).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(&end)).map(|e| e.path());
-    let mut all: Vec<String> = dirs
-        .flat_map(|d| [read::<Story>(&d.join("story.json")).map(|s| s.repo), read::<Decision>(&d.join("decision.json")).and_then(|d| d.repo)])
-        .flatten()
-        .collect();
+    let of = |d: PathBuf| read::<Story>(&d.join("story.json")).map(|s| s.repo).or_else(|| read::<Decision>(&d.join("decision.json"))?.repo);
+    let mut all: Vec<String> = dirs.filter_map(of).collect();
     all.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)));
     all
 }
 
 /// What to say after "not in the inbox": the same number in other repositories, or how to send it.
-pub fn near(root: &Path, repo: &str, pr: u32) -> String {
-    let mut others: Vec<String> = names(root, pr).into_iter().filter(|r| !r.eq_ignore_ascii_case(repo)).collect();
+pub fn near(root: &Path, repo: &str, pr: u32, owner: Option<&str>) -> String {
+    let mut others: Vec<String> = names(root, pr).into_iter().filter(|r| !r.eq_ignore_ascii_case(repo)).map(|r| callable(root, &r, pr, owner)).collect();
+    others.sort_by_key(|r| r.to_lowercase());
     others.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
     let others: Vec<String> = others.into_iter().take(3).map(|r| format!("{r} #{pr}")).collect();
     if others.is_empty() { "; send it first with twoup add".into() } else { format!("; there is {}. Say which with --repo", others.join(", ")) }
