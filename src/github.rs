@@ -1474,15 +1474,23 @@ pub fn kept(root: &Path, n: usize) -> Vec<News> {
     [News::Inbox(i)].into_iter().chain(pull).collect()
 }
 
+/// What the list said last about a pull request, or nothing if it isn't there. An error if it
+/// can't be told, because there is no list, it isn't whole, or two repositories share that short name.
+pub fn known(root: &Path, repo: &str, number: u32) -> Result<Option<Pull>, ()> {
+    let i: Inbox = read(&root.join("github/inbox.json")).ok_or(())?;
+    let mut found = i.pulls.into_iter().filter(|p| p.named(repo, number));
+    match (found.next(), found.next()) {
+        (Some(p), None) => Ok(Some(p)),
+        (Some(_), Some(_)) => Err(()),
+        (None, _) if i.more == 0 && i.refused.is_none() => Ok(None),
+        (None, _) => Err(()),
+    }
+}
+
 /// What the list said last about a pull request: the commit it is at, or nothing if it isn't there.
 /// An error if it can't be told, because there is no list or it isn't whole.
 pub fn head(root: &Path, repo: &str, number: u32) -> Result<Option<String>, ()> {
-    let i: Inbox = read(&root.join("github/inbox.json")).ok_or(())?;
-    match i.pulls.into_iter().find(|p| p.named(repo, number)) {
-        Some(p) => Ok(Some(p.head_sha)),
-        None if i.more == 0 && i.refused.is_none() => Ok(None),
-        None => Err(()),
-    }
+    known(root, repo, number).map(|p| p.map(|p| p.head_sha))
 }
 
 /// A request that GitHub can tell is done, and whose it is.
