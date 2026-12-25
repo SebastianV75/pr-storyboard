@@ -202,10 +202,12 @@ pub fn hand_over(args: &[String], root: &Path, out: &mut impl Write) -> Result<i
 /// repository of the folder this runs in, and `err` takes what isn't the answer.
 pub fn hand_over_from(args: &[String], root: &Path, at: Option<&str>, out: &mut impl Write, err: &mut impl Write) -> Result<i32, String> {
     let (code, said, read) = read_reply(args, root, at, err)?;
+    // Looked up before it is out: what the agent pushes once it has it comes after.
+    let read = read.map(|(dir, d)| (wake::commit(root, &dir, &d), dir, d));
     if say(out, &said)?
-        && let Some((dir, d)) = read
+        && let Some((commit, dir, d)) = read
     {
-        wake::heard(&dir, &d);
+        wake::heard(&dir, &d, commit);
     }
     Ok(code)
 }
@@ -699,6 +701,7 @@ pub fn look(root: &Path, repo: &str, pr: u32, at: Option<&str>) -> Result<Option
         head: listed.map(|g| g.map(|g| g.head_sha)),
         ended: inbox::over(root, whole, pr).is_some(),
         got,
+        since: wake::got_at(&dir, &d),
     };
     Ok(Some((d, known)))
 }

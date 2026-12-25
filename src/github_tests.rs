@@ -2651,11 +2651,18 @@ fn a_request_reaches_the_agent_whatever_was_pushed_before_it_was_read() {
             assert_eq!(hand_4(&fake), (0, ASKED.into()), "{case}");
         }
         // It has it now. Without evidence, a push is what answers it.
-        let then = if pushed && !evidence { (2, "waiting".into()) } else { (0, ASKED.into()) };
+        let then = if pushed && read && !evidence { (2, "waiting".into()) } else { (0, ASKED.into()) };
         assert_eq!(hand_4(&fake), then, "{case}");
         // The window hears it from the folder, without reading GitHub again.
         s.hear_told(crate::wake::told(&fake.0));
-        assert_eq!(s.group(at), Some(if pushed { Group::Decide } else { Group::Waiting }), "{case}");
+        assert_eq!(s.group(at), Some(waits), "{case}");
+        // What was pushed before it got the request isn't its answer. What is pushed after is.
+        if pushed && !read {
+            reads(&fake, &mut s, "SUCCESS", "MERGEABLE", "abc2");
+            assert_eq!(s.group(at), Some(Group::Decide), "{case}");
+            let after = if evidence { (0, ASKED.into()) } else { (2, "waiting".into()) };
+            assert_eq!(hand_4(&fake), after, "{case}");
+        }
         assert!(add_4(&fake).is_ok(), "{case}");
     }
 }
