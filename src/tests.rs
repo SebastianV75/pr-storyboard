@@ -3260,6 +3260,14 @@ mod delicate {
     #[test]
     fn one_zone_is_on_the_row_on_the_page_and_heard() {
         let mut rt = with(vec![pull(1, 3, &["models/auth/oauth2.go", "modules/setting/oauth2.go", "README.md"], Reading::All)]);
+        // Under the pointer the label says where it comes from, and what its absence doesn't mean.
+        let [x, y, w, h] = rect(&rt, "zone-acme/shop-1");
+        rt.pointer_move(x + w / 2.0, y + h / 2.0);
+        for _ in 0..3 {
+            settle(&mut rt);
+        }
+        let shown = rt.help_tooltip().map(|t| t.0.to_owned());
+        assert_eq!(shown.as_deref(), Some("Found by file path. A pull request without this label can still touch auth, data, payments or infrastructure."));
         let (label, name, description, page) = said(&mut rt, 1);
         assert_eq!(label.as_deref(), Some("Auth"));
         assert_eq!(name, "#1 Change 1. Checks pass. Changes oauth2.go and 1 more.");
