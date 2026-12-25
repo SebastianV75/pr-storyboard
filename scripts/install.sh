@@ -17,12 +17,33 @@ refresh() {
     fi
 }
 
-if [[ "${1:-}" == --uninstall ]]; then
+usage() {
+    cat <<'USAGE'
+Usage:
+  ./install.sh               Install Twoup, or update an installed copy
+  ./install.sh --uninstall   Remove the app (keeps the inbox in ~/.local/share/twoup)
+  ./install.sh -h, --help    Show this help
+USAGE
+}
+
+case "$#:${1-}" in
+0:) ;;
+1:-h | 1:--help)
+    usage
+    exit 0
+    ;;
+1:--uninstall)
     rm -f "$bin_dir/twoup" "$desktop" "$icon"
     refresh
     echo "Removed the app. Your inbox was kept."
     exit 0
-fi
+    ;;
+*)
+    echo "install.sh: unknown arguments: $*" >&2
+    usage >&2
+    exit 1
+    ;;
+esac
 
 if ! "$here/twoup" help > /dev/null; then
     echo "Twoup could not run (see the error above), so nothing was installed. It needs x86_64 Linux with glibc 2.39 or newer." >&2

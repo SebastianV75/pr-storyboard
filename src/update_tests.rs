@@ -2,6 +2,7 @@
 //! here is a small script in a temporary folder.
 
 use super::*;
+use crate::github::tests::write_program;
 use crate::update::Trouble;
 use crate::view;
 use rune::{Env, Key, KeyEvent, Runtime};
@@ -185,9 +186,7 @@ fn write_app(at: &Path, v: &str) {
         );
         fs::write(at.join("Contents/Info.plist"), plist).unwrap();
     }
-    // Written by another process, so no thread that starts a program meanwhile holds it open.
-    let script = format!("#!/bin/sh\necho \"twoup {v}\"\n");
-    ok(Command::new("sh").args(["-c", "printf %s \"$1\" > \"$2\" && chmod 755 \"$2\"", "sh", &script]).arg(&program));
+    write_program(&program, &format!("#!/bin/sh\necho \"twoup {v}\"\n"));
 }
 
 fn frames(rt: &mut Rt) {
@@ -676,7 +675,7 @@ fn a_window_keeps_what_another_was_writing() {
     // Another that opened the same one without writing anything leaves it.
     let mut idle = w.window();
     idle.update(|s, _| {
-        s.drafts.insert(s.sel, (vec![], String::new()));
+        s.drafts.insert(s.sel, Default::default());
         s.keep_drafts().unwrap();
     });
     assert!(there().contains("Mine"));

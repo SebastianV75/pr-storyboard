@@ -5,13 +5,14 @@
 //! What was read is kept next to the inbox, so the window opens with it and works without network.
 
 use crate::data::{Evidence, Pr};
-use crate::inbox::{keep, now, read};
+use crate::inbox::{self, Decision, There, Verdict, keep, now, read};
+use zones::{Reading, Touched, touched};
 use rune::Waker;
 use rune_kit::diff::{FileDiff, FileStatus, parse};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, ErrorKind, Read, Seek, Write};
@@ -20,6 +21,9 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
+
+#[path = "zones.rs"]
+pub mod zones;
 
 /// Apps opened from Finder or a launcher don't get the shell's `PATH`.
 const PLACES: &[&str] = &["/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/opt/local/bin/gh", "/home/linuxbrew/.linuxbrew/bin/gh", "/usr/bin/gh"];
@@ -43,6 +47,8 @@ pub fn too_much(e: &Trouble, took: Duration) -> bool {
 }
 /// The description is cut here, in characters, so the evidence stays in the window.
 const LONG: usize = 320;
+/// Why GitHub said no is cut here, in characters: room for every rule of a branch, not for an endless answer.
+const REASON: usize = 2000;
 
 /// What a [`Pull`] is made of.
 macro_rules! fields {
@@ -56,9 +62,11 @@ macro_rules! fields {
     };
 }
 
-/// The list: your open pull requests, and the ones waiting for your review.
-const QUERY: &str = concat!(
-    "\
+/// The list: your open pull requests, and the ones waiting for your review. With `$more` about each.
+macro_rules! list {
+    ($more:literal) => {
+        concat!(
+            "\
 query {
   viewer { login }
   mine: search(type: ISSUE, first: 50, query: \"is:pr is:open archived:false author:@me sort:updated-desc\") { ...found }
@@ -69,12 +77,21 @@ fragment found on SearchResultItemConnection {
   nodes {
     ... on PullRequest {
 ",
-    fields!(),
-    "
+            fields!(),
+            $more,
+            "
     }
   }
 }"
-);
+        )
+    };
+}
+
+/// The paths come with the list, so they are always about the commit it names. GitHub gives no more than
+/// a hundred at once, and doesn't say here what a renamed file was called.
+const QUERY: &str = list!("\n      files(first: 100) { totalCount nodes { path changeType } }");
+/// For when that is too much for GitHub.
+const WITHOUT_FILES: &str = list!("");
 
 /// One pull request as it is right now, with what has to be known before writing to it.
 const ONE: &str = concat!(
@@ -96,6 +113,43 @@ query($owner: String!, $name: String!, $number: Int!, $me: String!) {
 }"
 );
 
+/// The newest of a long conversation, and how much of it there is. GitHub gives reviews and comments
+/// oldest first, a hundred at a time, and only this way the last ones come in one request.
+const NEWEST: &str = "\
+query newest($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      totalCommentsCount
+      reviews(last: 100) { totalCount nodes { fullDatabaseId author { login } state body submittedAt } }
+      comments(last: 100) { totalCount nodes { fullDatabaseId author { login } body createdAt } }
+    }
+  }
+}";
+/// The checks of a commit that fail, which REST can't be asked for: it gives every check, the newest
+/// first and a hundred at a time. GitHub keeps counting a run that failed after its workflow ran again
+/// for the same commit, so the names of the last runs come too.
+const FAILING: &str = "\
+query failing($owner: String!, $name: String!, $sha: GitObjectID!) {
+  repository(owner: $owner, name: $name) {
+    object(oid: $sha) {
+      ... on Commit {
+        checkSuites(first: 100) {
+          totalCount
+          nodes {
+            app { databaseId }
+            workflowRun { event workflow { databaseId } }
+            bad: checkRuns(first: 100, filterBy: { checkType: LATEST, conclusions: [ACTION_REQUIRED, TIMED_OUT, CANCELLED, FAILURE, STARTUP_FAILURE, STALE] }) { totalCount nodes { databaseId name conclusion url } }
+            last: checkRuns(first: 100, filterBy: { checkType: LATEST }) { nodes { databaseId name } }
+          }
+        }
+        status { contexts { context state } }
+      }
+    }
+  }
+}";
+/// The most of each kind GitHub gives at once.
+const PAGE: usize = 100;
+
 /// Where every address the window opens for a pull request starts.
 pub const SITE: &str = "https://github.com/";
 
@@ -113,14 +167,15 @@ pub enum Trouble {
 }
 
 impl Trouble {
+    /// In one line. The whole reason of a decision that came back is on its page.
     pub fn say(&self) -> String {
         match self {
             Trouble::Missing => "Install GitHub CLI (gh) to see your pull requests".into(),
             Trouble::SignedOut => "Run gh auth login to see your pull requests".into(),
             Trouble::Offline => "Can't reach GitHub".into(),
             Trouble::Limited(until) => format!("GitHub's hourly limit is close. Trying again in {} min", until.saturating_sub(now()).div_ceil(60).max(1)),
-            Trouble::Refused(status, why) => format!("GitHub: {why} ({status})"),
-            Trouble::Other(why) => format!("GitHub: {why}"),
+            Trouble::Refused(status, why) => format!("GitHub: {} ({status})", brief(why)),
+            Trouble::Other(why) => format!("GitHub: {}", brief(why)),
         }
     }
 }
@@ -179,6 +234,9 @@ pub struct Pull {
     pub additions: u32,
     pub deletions: u32,
     pub files: u32,
+    /// The delicate zones it touches, by the paths of its files.
+    #[serde(default)]
+    pub touched: Touched,
     pub ci: Ci,
     pub fits: Fits,
     pub review: Review,
@@ -301,6 +359,30 @@ pub struct Detail {
     pub checks: Vec<Check>,
     /// Newest first.
     pub notes: Vec<Note>,
+    pub unseen: Unseen,
+    pub missed: Missed,
+}
+
+/// Why `checks` may not name what fails.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Missed {
+    #[default]
+    Nothing,
+    /// There may be more that fail: GitHub didn't give them all.
+    Unread,
+    /// GitHub says they fail, but only because of runs that others came after.
+    Replaced,
+}
+
+/// The reviews and comments there are on GitHub that were not read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Unseen {
+    #[default]
+    Nothing,
+    /// How many, and the newest are not among them.
+    Older(usize),
+    /// The newest, because GitHub didn't give them.
+    Newest,
 }
 
 pub enum News {
@@ -492,10 +574,30 @@ impl Gh {
         self.get(path, None).map(|(page, until)| (page.map(|p| p.body).unwrap_or_default(), until))
     }
 
-    /// The list, and until when to leave GitHub alone.
+    /// The list, and until when to leave GitHub alone. The files are the first thing to go: if they are
+    /// too much for GitHub, the list is asked for once more without them.
     pub fn inbox(&self) -> Result<(Inbox, Option<u64>), Trouble> {
-        let a = self.api(&["graphql", "--raw-field", &format!("query={QUERY}")])?;
+        let ask = |query| self.api(&["graphql", "--raw-field", &format!("query={query}")]);
+        let start = Instant::now();
+        let a = match ask(QUERY) {
+            Err(e) if e == problems(502) || e == problems(504) || too_much(&e, start.elapsed()) => ask(WITHOUT_FILES)?,
+            a => a?,
+        };
         Ok((listed(&a.body)?, a.until))
+    }
+
+    /// What each of these is now, by repository and number, and until when to leave GitHub alone. Nothing
+    /// for one it doesn't tell about.
+    fn states(&self, of: &[(String, u32)]) -> Result<(Vec<Option<State>>, Option<u64>), Trouble> {
+        let mut query = "query states {".to_owned();
+        for (i, (repo, number)) in of.iter().enumerate() {
+            // The names go into the query, so nothing else may.
+            let (owner, name) = repo.split_once('/').filter(|_| own_name(repo)).ok_or_else(odd_name)?;
+            query += &format!(" p{i}: repository(owner: \"{owner}\", name: \"{name}\") {{ pullRequest(number: {number}) {{ state }} }}");
+        }
+        let a = self.api(&["graphql", "--raw-field", &format!("query={query} }}")])?;
+        let v: Value = serde_json::from_str(&a.body).map_err(|_| Trouble::Other("the answer could not be read".into()))?;
+        Ok(((0..of.len()).map(|i| state(&v["data"][format!("p{i}")]["pullRequest"])).collect(), a.until))
     }
 
     /// Asks `query` about a pull request, and until when to leave GitHub alone.
@@ -506,6 +608,24 @@ impl Gh {
         Ok((a.body, a.until))
     }
 
+    /// The newest reviews and comments of a long conversation, and until when to leave GitHub alone.
+    fn newest(&self, p: &Pull) -> Result<(Newest, Option<u64>), Trouble> {
+        let (body, until) = self.about(NEWEST, p)?;
+        Ok((newest(&body)?, until))
+    }
+
+    /// The checks that fail on the commit of `p`, and until when to leave GitHub alone.
+    /// Also why some of them are missing, if asking again may bring them.
+    fn failing(&self, p: &Pull) -> Result<(Failing, Option<Trouble>, Option<u64>), Trouble> {
+        p.api().ok_or_else(odd_name)?;
+        let (owner, name) = p.repo.split_once('/').ok_or_else(odd_name)?;
+        let vars = [format!("query={FAILING}"), format!("owner={owner}"), format!("name={name}"), format!("sha={}", p.head_sha)];
+        let [query, owner, name, sha] = &vars;
+        let a = self.api(&["graphql", "--raw-field", query, "--raw-field", owner, "--raw-field", name, "--raw-field", sha])?;
+        let (f, trouble) = failing(&a.body)?;
+        Ok((f, trouble, a.until))
+    }
+
     /// The pull request as it is now. `me` is whose reviews matter.
     pub fn now(&self, p: &Pull, me: &str) -> Result<Now, Trouble> {
         p.api().ok_or_else(odd_name)?;
@@ -513,7 +633,12 @@ impl Gh {
         let vars = [format!("query={ONE}"), format!("owner={owner}"), format!("name={name}"), format!("me={me}"), format!("number={}", p.number)];
         let [query, owner, name, me, number] = &vars;
         let a = self.api(&["graphql", "--raw-field", query, "--raw-field", owner, "--raw-field", name, "--raw-field", me, "--field", number])?;
-        one(&a.body)
+        let mut now = one(&a.body)?;
+        if (&now.pull.head_sha, &now.pull.base) == (&p.head_sha, &p.base) {
+            // The files are not asked for again: the same commit into the same branch touches the same.
+            now.pull.touched.clone_from(&p.touched);
+        }
+        Ok(now)
     }
 
     /// Merges it, only if `p` is still at the commit that was seen. `hold` stays locked until it is over.
@@ -542,6 +667,11 @@ fn odd_name() -> Trouble {
     Trouble::Other("unexpected repository name".into())
 }
 
+/// GitHub did not manage to answer. It says so with 502 or 504 when it ran out of time.
+fn problems(status: u16) -> Trouble {
+    Trouble::Other(format!("it is having problems ({status})"))
+}
+
 /// What came of running `gh`, from its exit code and what it printed.
 fn judge(code: Option<i32>, out: &str, err: &str) -> Result<Answer, Trouble> {
     let Some(a) = answer(out) else {
@@ -558,15 +688,15 @@ fn judge(code: Option<i32>, out: &str, err: &str) -> Result<Answer, Trouble> {
     let said = || {
         let v: Value = serde_json::from_str(&a.body).unwrap_or_default();
         // Some answers keep the reason in a list, under a message that only says it failed.
-        let e = &v["errors"][0];
-        let why = e.as_str().or(e["message"].as_str()).or(v["message"].as_str()).unwrap_or("no reason given");
-        short(why, 160)
+        let list: Vec<&str> = v["errors"].as_array().into_iter().flatten().filter_map(|e| e.as_str().or(e["message"].as_str())).collect();
+        let why = if list.is_empty() { v["message"].as_str().unwrap_or("no reason given").to_owned() } else { list.join("\n") };
+        reason(&why)
     };
     match a.status {
         200..300 | 304 => Ok(a),
         401 => Err(Trouble::SignedOut),
-        403 | 429 if a.spent || said().to_lowercase().contains("rate limit") => Err(Trouble::Limited(a.until.unwrap_or(now() + SOON))),
-        500.. => Err(Trouble::Other(format!("it is having problems ({})", a.status))),
+        403 | 429 if a.spent || brief(&said()).to_lowercase().contains("rate limit") => Err(Trouble::Limited(a.until.unwrap_or(now() + SOON))),
+        500.. => Err(problems(a.status)),
         s => Err(Trouble::Refused(s, said())),
     }
 }
@@ -612,6 +742,8 @@ fn listed(body: &str) -> Result<Inbox, Trouble> {
             e => Trouble::Other(short(e.and_then(|e| e["message"].as_str()).unwrap_or("the answer had no pull requests"), 120)),
         });
     };
+    // Files that didn't come leave no pull request out, and each one says so itself.
+    let error = v["errors"].as_array().into_iter().flatten().find(|e| !e["path"].as_array().is_some_and(|p| p.iter().any(|at| at == "files")));
     let mut i = Inbox { login: login.into(), read: now(), refused: error.map(|e| short(e["message"].as_str().unwrap_or("something was left out"), 120)), ..Inbox::default() };
     for part in ["mine", "asked"] {
         let Some(nodes) = v["data"][part]["nodes"].as_array() else {
@@ -630,7 +762,7 @@ fn listed(body: &str) -> Result<Inbox, Trouble> {
 
 /// Why something is not in an answer, from the error that came with it.
 pub fn left_out(error: &Value, or: &str) -> Trouble {
-    let said = short(error["message"].as_str().unwrap_or(or), 160);
+    let said = reason(error["message"].as_str().unwrap_or(or));
     match error["type"].as_str() {
         Some("RATE_LIMITED" | "RATE_LIMIT") => Trouble::Limited(now() + LATE),
         Some("NOT_FOUND") => Trouble::Refused(404, said),
@@ -645,12 +777,7 @@ fn one(body: &str) -> Result<Now, Trouble> {
     let p = &repo["pullRequest"];
     let login = v["data"]["viewer"]["login"].as_str().unwrap_or_default();
     let Some(pull) = pull(p, login).filter(|_| !login.is_empty()) else { return Err(left_out(error, "the pull request was not in the answer")) };
-    let state = match p["state"].as_str() {
-        Some("OPEN") => State::Open,
-        Some("MERGED") => State::Merged,
-        Some("CLOSED") => State::Closed,
-        _ => return Err(Trouble::Other("the answer could not be read".into())),
-    };
+    let state = state(p).ok_or_else(|| Trouble::Other("the answer could not be read".into()))?;
     let ways = [("SQUASH", "squashMergeAllowed", "squash"), ("MERGE", "mergeCommitAllowed", "merge"), ("REBASE", "rebaseMergeAllowed", "rebase")];
     let allowed = || ways.iter().filter(|w| repo[w.1] == true);
     let method = allowed().find(|w| repo["viewerDefaultMergeMethod"] == w.0).or(allowed().next()).map_or("merge", |w| w.2);
@@ -666,6 +793,81 @@ fn one(body: &str) -> Result<Now, Trouble> {
         method,
         review: last.map(|r| (text(&r["state"]), text(&r["body"]), text(&r["commit"]["oid"]))),
     })
+}
+
+fn newest(body: &str) -> Result<Newest, Trouble> {
+    let v: Value = serde_json::from_str(body).map_err(|_| Trouble::Other("the answer could not be read".into()))?;
+    let p = &v["data"]["repository"]["pullRequest"];
+    let text = |v: &Value| v.as_str().map(str::to_owned);
+    let count = |v: &Value| v.as_u64().map(|n| n as usize);
+    let raw = |n: &Value| RawNote {
+        id: n["fullDatabaseId"].as_str().and_then(|id| id.parse().ok()),
+        user: text(&n["author"]["login"]).map(|login| RawUser { login }),
+        body: text(&n["body"]),
+        state: text(&n["state"]),
+        path: None,
+        created_at: text(&n["createdAt"]),
+        submitted_at: text(&n["submittedAt"]),
+    };
+    let part = |v: &Value| Some(Part { total: count(&v["totalCount"])?, last: v["nodes"].as_array()?.iter().filter(|n| !n.is_null()).map(raw).collect() });
+    let all = || Some(Newest { total: count(&p["totalCommentsCount"])?, reviews: part(&p["reviews"])?, comments: part(&p["comments"])? });
+    all().ok_or_else(|| left_out(&v["errors"][0], "the newest comments were not in the answer"))
+}
+
+fn failing(body: &str) -> Result<(Failing, Option<Trouble>), Trouble> {
+    let v: Value = serde_json::from_str(body).map_err(|_| Trouble::Other("the answer could not be read".into()))?;
+    let commit = &v["data"]["repository"]["object"];
+    let suites = &commit["checkSuites"];
+    let Some(all) = suites["nodes"].as_array() else { return Err(left_out(&v["errors"][0], "the failing checks were not in the answer")) };
+    // What GitHub could not work out is null.
+    let nodes = |v: &Value| v["nodes"].as_array().into_iter().flatten().filter(|n| !n.is_null()).cloned().collect::<Vec<_>>();
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+    // Names repeat between workflows, so a run only takes the place of another of the same one.
+    let same = |s: &Value, name: &Value| {
+        let w = &s["workflowRun"];
+        w["workflow"]["databaseId"].as_u64().map(|id| (id, text(&w["event"]), text(name)))
+    };
+    // The newest run of each, and the suite it is in: two jobs of one may share a name.
+    let mut newest = HashMap::new();
+    for (i, s) in all.iter().enumerate() {
+        for r in nodes(&s["last"]).iter().chain(&nodes(&s["bad"])) {
+            if let Some(k) = same(s, &r["name"]) {
+                let at = newest.entry(k).or_insert((0, i));
+                *at = (*at).max((r["databaseId"].as_u64().unwrap_or(0), i));
+            }
+        }
+    }
+    let count = |v: &Value| v["totalCount"].as_u64().unwrap_or(u64::MAX);
+    let mut f = Failing { cut: count(suites) > all.len() as u64, ..Failing::default() };
+    let mut broken = !v["errors"].is_null() || all.iter().any(Value::is_null);
+    for (i, s) in all.iter().enumerate() {
+        let bad = nodes(&s["bad"]);
+        broken |= s["bad"]["nodes"].as_array().is_none_or(|n| n.len() > bad.len());
+        f.cut |= count(&s["bad"]) > bad.len() as u64;
+        for r in bad {
+            let id = r["databaseId"].as_u64();
+            f.seen.extend(id);
+            if same(s, &r["name"]).is_some_and(|k| newest[&k].1 != i) {
+                f.replaced = true;
+                continue;
+            }
+            f.runs.push(RawRun { id, name: text(&r["name"]), conclusion: Some(text(&r["conclusion"]).to_lowercase()), html_url: r["url"].as_str().map(str::to_owned) });
+        }
+    }
+    let contexts = commit["status"]["contexts"].as_array().map_or(&[][..], Vec::as_slice);
+    f.of = contexts.len();
+    f.statuses = contexts.iter().map(|s| RawStatus { context: text(&s["context"]), state: text(&s["state"]).to_lowercase() }).filter(|s| s.passed() == Some(false)).collect();
+    f.cut |= broken;
+    Ok((f, broken.then(|| left_out(&v["errors"][0], "some failing checks were not in the answer"))))
+}
+
+fn state(p: &Value) -> Option<State> {
+    match p["state"].as_str()? {
+        "OPEN" => Some(State::Open),
+        "MERGED" => Some(State::Merged),
+        "CLOSED" => Some(State::Closed),
+        _ => None,
+    }
 }
 
 fn warnings(p: &Value) -> Option<Vec<Warning>> {
@@ -709,6 +911,7 @@ fn pull(v: &Value, login: &str) -> Option<Pull> {
         additions: count("additions"),
         deletions: count("deletions"),
         files: count("changedFiles"),
+        touched: paths(&v["files"]).unwrap_or_default(),
         ci: match v["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"].as_str() {
             None => Ci::None,
             Some("SUCCESS") => Ci::Pass,
@@ -727,6 +930,29 @@ fn pull(v: &Value, login: &str) -> Option<Pull> {
             _ => Review::None,
         },
     })
+}
+
+/// What the files of a pull request touch. Nothing if they did not come.
+fn paths(files: &Value) -> Option<Touched> {
+    let (of, nodes) = (files["totalCount"].as_u64()? as u32, files["nodes"].as_array()?);
+    let read: Vec<&str> = nodes.iter().filter_map(|f| f["path"].as_str()).collect();
+    let reading = match read.len() as u32 {
+        0 if of > 0 => return None,
+        n if n < of => Reading::Part { read: n, of },
+        _ if nodes.iter().any(|f| f["changeType"] == "RENAMED") => Reading::Renamed,
+        _ => Reading::All,
+    };
+    Some(Touched { zones: touched(read), reading })
+}
+
+/// Why GitHub said no, whole, with each of its reasons on a line.
+fn reason(s: &str) -> String {
+    short(&s.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n"), REASON)
+}
+
+/// The start of a reason, for where only a line fits.
+pub fn brief(s: &str) -> String {
+    short(&s.split_whitespace().collect::<Vec<_>>().join(" "), 160)
 }
 
 fn short(s: &str, most: usize) -> String {
@@ -776,8 +1002,11 @@ struct RawRuns {
     check_runs: Vec<RawRun>,
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 struct RawRun {
+    /// Missing in what an older version kept.
+    #[serde(default)]
+    id: Option<u64>,
     name: String,
     conclusion: Option<String>,
     /// Missing in what an older version kept.
@@ -785,26 +1014,59 @@ struct RawRun {
     html_url: Option<String>,
 }
 
+impl RawRun {
+    fn passed(&self) -> Option<bool> {
+        self.conclusion.as_deref().map(|c| matches!(c, "success" | "neutral" | "skipped"))
+    }
+}
+
 /// Results reported the older way, by services outside GitHub Actions.
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct RawStatuses {
+    /// Missing in what an older version kept.
+    #[serde(default)]
+    total_count: usize,
     statuses: Vec<RawStatus>,
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 struct RawStatus {
     context: String,
     state: String,
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+impl RawStatus {
+    fn passed(&self) -> Option<bool> {
+        (!matches!(self.state.as_str(), "pending" | "expected")).then_some(self.state == "success")
+    }
+}
+
+/// The checks that fail, when there are more checks than fit in a page.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+struct Failing {
+    runs: Vec<RawRun>,
+    statuses: Vec<RawStatus>,
+    /// How many statuses these were taken from.
+    of: usize,
+    /// Every run that failed, also the ones left out.
+    seen: HashSet<u64>,
+    /// GitHub had more to say than it did.
+    cut: bool,
+    /// Some that failed are left out, because they ran again.
+    replaced: bool,
+}
+
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 struct RawUser {
     login: String,
 }
 
 /// A review, a comment on a line, or a comment on the PR.
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 struct RawNote {
+    /// Missing in what an older version kept.
+    #[serde(default)]
+    id: Option<u64>,
     user: Option<RawUser>,
     #[serde(default)]
     body: Option<String>,
@@ -816,6 +1078,29 @@ struct RawNote {
     created_at: Option<String>,
     #[serde(default)]
     submitted_at: Option<String>,
+}
+
+/// The end of a conversation that doesn't fit in one page.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct Newest {
+    /// Everything with words in it: comments, comments on lines, and reviews that say something.
+    total: usize,
+    reviews: Part,
+    comments: Part,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct Part {
+    total: usize,
+    last: Vec<RawNote>,
+}
+
+impl Part {
+    /// The ones that are not in the first page.
+    fn after<'a>(&'a self, first: &[RawNote]) -> Vec<&'a RawNote> {
+        let there: HashSet<_> = first.iter().map(|n| n.id).collect();
+        self.last.iter().filter(|n| !there.contains(&n.id)).collect()
+    }
 }
 
 /// Everything read about one PR, as it is kept on disk. The list tells when it is out of date, so
@@ -838,6 +1123,18 @@ pub struct Kept {
     reviews: Page<Vec<RawNote>>,
     lines: Page<Vec<RawNote>>,
     comments: Page<Vec<RawNote>>,
+    /// Nothing if the pages above have all of it.
+    #[serde(default)]
+    newest: Option<Newest>,
+    /// The end of a long conversation could not be read the last time.
+    #[serde(default)]
+    late: bool,
+    /// Nothing if none fails or the pages above have all of them.
+    #[serde(default)]
+    failing: Option<Failing>,
+    /// The checks that fail could not be read the last time.
+    #[serde(default)]
+    unnamed: bool,
 }
 
 impl Kept {
@@ -848,7 +1145,11 @@ impl Kept {
     /// Whether the code and comments, and the checks, may be other ones by now.
     fn old(&self, p: &Pull) -> (bool, bool) {
         let pushed = self.checked != p.head_sha;
-        (pushed || self.updated != Some(p.updated), pushed || p.ci == Ci::Running || self.ci != Some(p.ci))
+        // An older version kept the first page of a long conversation as if it were all of it.
+        let cut = self.newest.is_none() && self.long();
+        // And the first page of many checks.
+        let hidden = p.ci == Ci::Fail && self.failing.is_none() && self.crowded();
+        (pushed || cut || self.updated != Some(p.updated), pushed || hidden || p.ci == Ci::Running || self.ci != Some(p.ci))
     }
 
     /// Asks for what may have changed. Returns whether anything did, until when to stop, and what failed.
@@ -857,9 +1158,14 @@ impl Kept {
         let (talk, checks) = self.old(p);
         (self.repo, self.number) = (p.repo.clone(), p.number);
         let mut changed = false;
+        for page in [&mut self.reviews, &mut self.comments] {
+            // Without numbers there is no telling which ones the newest repeat.
+            page.etag.take_if(|_| page.body.iter().any(|n| n.id.is_none()));
+        }
         if self.checked != p.head_sha {
             self.checked.clone_from(&p.head_sha);
             (self.runs, self.statuses) = (Page::default(), Page::default());
+            (self.failing, self.unnamed) = (None, false);
             changed = true;
         }
         let (n, sha) = (p.number, &p.head_sha);
@@ -896,15 +1202,50 @@ impl Kept {
             let done = |h: Option<thread::ScopedJoinHandle<_>>| h.map_or(Ok((false, None)), |h| h.join().unwrap_or(Err(Trouble::Other("the request failed".into()))));
             (done(files), said.map(done), ran.map(done))
         });
+        // The tag of a full first page stays the same when something is written after it, so this is
+        // asked for whatever the pages said.
+        let end = if !talk || said.iter().any(Result::is_err) {
+            Ok((false, None))
+        } else if self.long() {
+            gh.newest(p).map(|(new, until)| {
+                let changed = self.newest.as_ref() != Some(&new);
+                self.newest = Some(new);
+                (changed, until)
+            })
+        } else {
+            Ok((self.newest.take().is_some(), None))
+        };
+        if talk {
+            let late = self.long() && said.iter().chain([&end]).any(Result::is_err);
+            changed |= std::mem::replace(&mut self.late, late) != late;
+        }
+        // A tag says nothing about the checks after the first page either.
+        let named = if !checks || ran.iter().any(Result::is_err) {
+            Ok((false, None))
+        } else if p.ci == Ci::Fail && self.crowded() {
+            gh.failing(p).and_then(|(new, trouble, until)| {
+                let new = Some(new);
+                let differs = self.failing != new;
+                changed |= differs;
+                self.failing = new;
+                trouble.map_or(Ok((differs, until)), Err)
+            })
+        } else {
+            Ok((self.failing.take().is_some(), None))
+        };
+        if checks {
+            let unnamed = self.crowded() && ran.iter().chain([&named]).any(Result::is_err);
+            changed |= std::mem::replace(&mut self.unnamed, unnamed) != unnamed;
+        }
         if files.is_ok() {
             // A push since the list was read makes these the files of another commit.
             let of = self.files.body.first().and_then(|f| f.contents_url.rsplit_once("?ref=")).map_or(p.head_sha.as_str(), |(_, sha)| sha);
             changed |= self.head != of;
             self.head = of.to_owned();
         }
-        self.updated = (files.is_ok() && self.head == p.head_sha && said.iter().all(Result::is_ok)).then_some(p.updated);
-        self.ci = ran.iter().all(Result::is_ok).then_some(p.ci);
-        for r in [files].into_iter().chain(said).chain(ran) {
+        self.updated = (files.is_ok() && self.head == p.head_sha && said.iter().chain([&end]).all(Result::is_ok)).then_some(p.updated);
+        self.ci = ran.iter().chain([&named]).all(Result::is_ok).then_some(p.ci);
+        for r in [files].into_iter().chain(said).chain([end]).chain(ran).chain([named]) {
             match r {
                 Ok((c, u)) => {
                     changed |= c;
@@ -921,18 +1262,52 @@ impl Kept {
         (changed, until, trouble)
     }
 
+    /// Whether a page is full, so there may be more than was read.
+    fn long(&self) -> bool {
+        [&self.reviews, &self.lines, &self.comments].iter().any(|p| p.body.len() >= PAGE)
+    }
+
+    /// Whether there may be more checks than were read.
+    fn crowded(&self) -> bool {
+        self.runs.body.check_runs.len() >= PAGE || self.statuses.body.statuses.len() >= PAGE
+    }
+
     pub fn detail(&self) -> Detail {
-        let mut checks: Vec<Check> = self
-            .runs
-            .body
-            .check_runs
-            .iter()
-            .map(|r| Check { name: r.name.clone(), url: r.html_url.clone().filter(|u| u.starts_with(SITE)), passed: r.conclusion.as_deref().map(|c| matches!(c, "success" | "neutral" | "skipped")) })
+        let (runs, statuses) = (&self.runs.body.check_runs, &self.statuses.body);
+        let f = self.failing.as_ref();
+        let cut = f.is_some_and(|f| self.unnamed || f.cut || f.of < statuses.total_count);
+        // What fails was asked for on its own. If not all of it came, the pages may have more.
+        let known = |f: &Failing, r: &RawRun| r.id.map_or_else(|| f.runs.iter().any(|o| o.name == r.name), |id| f.seen.contains(&id));
+        let ran = runs.iter().filter(|r| r.passed() != Some(false) || f.is_none_or(|f| cut && !known(f, r)));
+        let told = statuses.statuses.iter().filter(|s| s.passed() != Some(false) || f.is_none_or(|f| cut && !f.statuses.iter().any(|o| o.context == s.context)));
+        let mut checks: Vec<Check> = ran
+            .chain(f.iter().flat_map(|f| &f.runs))
+            .map(|r| Check { name: r.name.clone(), url: r.html_url.clone().filter(|u| u.starts_with(SITE)), passed: r.passed() })
             .collect();
-        checks.extend(self.statuses.body.statuses.iter().map(|s| Check { name: s.context.clone(), url: None, passed: (s.state != "pending").then_some(s.state == "success") }));
-        let mut notes: Vec<Note> = [&self.reviews, &self.lines, &self.comments].iter().flat_map(|p| &p.body).filter_map(note).collect();
+        checks.extend(told.chain(f.iter().flat_map(|f| &f.statuses)).map(|s| Check { name: s.context.clone(), url: None, passed: s.passed() }));
+        let missed = if cut || self.unnamed || f.is_none() && self.ci == Some(Ci::Fail) && self.crowded() {
+            Missed::Unread
+        } else if f.is_some_and(|f| f.replaced) && checks.iter().all(|c| c.passed != Some(false)) {
+            Missed::Replaced
+        } else {
+            Missed::Nothing
+        };
+        let (mut reviews, mut comments): (Vec<_>, Vec<_>) = (self.reviews.body.iter().collect(), self.comments.body.iter().collect());
+        let mut unseen = Unseen::Nothing;
+        if let Some(n) = &self.newest {
+            reviews.extend(n.reviews.after(&self.reviews.body));
+            comments.extend(n.comments.after(&self.comments.body));
+            let words = reviews.iter().filter(|r| r.body.as_ref().is_some_and(|b| !b.is_empty())).count() + self.lines.body.len() + comments.len();
+            // GitHub leaves reviews without words out of its total, so those are counted on their own.
+            let silent = n.reviews.total.saturating_sub(reviews.len()) + n.comments.total.saturating_sub(comments.len());
+            unseen = Some(n.total.saturating_sub(words).max(silent)).filter(|&n| n > 0).map_or(Unseen::Nothing, Unseen::Older);
+        }
+        if self.late || self.newest.is_none() && self.long() {
+            unseen = Unseen::Newest;
+        }
+        let mut notes: Vec<Note> = reviews.into_iter().chain(&self.lines.body).chain(comments).filter_map(note).collect();
         notes.sort_by_key(|n| std::cmp::Reverse(n.at));
-        Detail { head: self.head.clone(), checked: self.checked.clone(), files: self.files.body.iter().map(file).collect(), checks, notes }
+        Detail { head: self.head.clone(), checked: self.checked.clone(), files: self.files.body.iter().map(file).collect(), checks, notes, unseen, missed }
     }
 }
 
@@ -1099,14 +1474,46 @@ pub fn kept(root: &Path, n: usize) -> Vec<News> {
     [News::Inbox(i)].into_iter().chain(pull).collect()
 }
 
+/// What the list said last about a pull request, or nothing if it isn't there. An error if it
+/// can't be told, because there is no list, it isn't whole, or two repositories share that short name.
+pub fn known(root: &Path, repo: &str, number: u32) -> Result<Option<Pull>, ()> {
+    let i: Inbox = read(&root.join("github/inbox.json")).ok_or(())?;
+    let mut found = i.pulls.into_iter().filter(|p| p.named(repo, number));
+    match (found.next(), found.next()) {
+        (Some(p), None) => Ok(Some(p)),
+        (Some(_), Some(_)) => Err(()),
+        (None, _) if i.more == 0 && i.refused.is_none() => Ok(None),
+        (None, _) => Err(()),
+    }
+}
+
 /// What the list said last about a pull request: the commit it is at, or nothing if it isn't there.
 /// An error if it can't be told, because there is no list or it isn't whole.
 pub fn head(root: &Path, repo: &str, number: u32) -> Result<Option<String>, ()> {
-    let i: Inbox = read(&root.join("github/inbox.json")).ok_or(())?;
-    match i.pulls.into_iter().find(|p| p.named(repo, number)) {
-        Some(p) => Ok(Some(p.head_sha)),
-        None if i.more == 0 && i.refused.is_none() => Ok(None),
-        None => Err(()),
+    known(root, repo, number).map(|p| p.map(|p| p.head_sha))
+}
+
+/// A request that GitHub can tell is done, and whose it is.
+type Asked = (String, u32, Decision);
+
+/// The requests there are now that GitHub can tell are done.
+fn asked(root: &Path) -> Vec<Asked> {
+    let all = inbox::everything(root);
+    let stories = all.stories.into_iter().filter_map(|(s, d)| Some((s.repo, s.pr, d?)));
+    let bare = all.asked.into_iter().filter_map(|(pr, d)| Some((d.repo.clone()?, pr, d)));
+    stories.chain(bare).filter(|(.., d)| !d.only.is_empty()).collect()
+}
+
+/// Takes back the ones among `before` that are done by this list. They are from before it was read: a
+/// list can't say that something asked later is done. One that can't be taken back still counts, for
+/// the window and for the agent, until the next list.
+fn take_solved(root: &Path, before: &[Asked], i: &Inbox) {
+    for (repo, pr, d) in before {
+        let mut found = i.pulls.iter().filter(|p| p.named(repo, *pr));
+        // Two could be meant when the owner was left out.
+        if found.next().is_some_and(|g| d.solved(g)) && found.next().is_none() {
+            let _ = inbox::retire(&inbox::folder(root, repo, *pr), d);
+        }
     }
 }
 
@@ -1190,10 +1597,15 @@ pub fn watch_list(dir: &Path, gh: impl Fn() -> Option<Gh>, looks: &Receiver<Look
         if pace.look == Look::Away {
             continue;
         }
+        let before = dir.parent().map(asked).unwrap_or_default();
         let got = gh().ok_or(Trouble::Missing).and_then(|gh| gh.inbox());
         (pace.tried, pace.failed) = (now(), got.is_err());
         let news = match got {
             Ok((mut i, until)) => {
+                if let Some(root) = dir.parent() {
+                    // By what GitHub says now, without what it said before.
+                    take_solved(root, &before, &i);
+                }
                 settle(&mut i, last.as_ref());
                 let same = last.as_ref().is_some_and(|l| (&l.pulls, &l.login) == (&i.pulls, &i.login));
                 pace.quiet = if same { pace.quiet + 1 } else { 0 };
@@ -1206,6 +1618,9 @@ pub fn watch_list(dir: &Path, gh: impl Fn() -> Option<Gh>, looks: &Receiver<Look
                     let _ = keep(dir, "inbox.json", &i);
                 }
                 forget(dir, &i);
+                if let (None, Some(gh), Some(root)) = (until, gh(), dir.parent()) {
+                    pace.until = follow(root, &gh, &i, last.as_ref());
+                }
                 last = Some(i.clone());
                 News::Inbox(i)
             }
@@ -1226,6 +1641,59 @@ pub fn watch_list(dir: &Path, gh: impl Fn() -> Option<Gh>, looks: &Receiver<Look
     }
 }
 
+/// Finds out what became of the PRs in the inbox that still wait and aren't in the list. Not being
+/// there says little: it may only be that nobody asks for your review anymore. Returns until when to
+/// leave GitHub alone. What can't be read now is asked for again with the next list.
+fn follow(root: &Path, gh: &Gh, i: &Inbox, last: Option<&Inbox>) -> Option<u64> {
+    const AT_ONCE: usize = 50;
+    let all = inbox::everything(root);
+    let stories = all.stories.iter().filter(|(_, d)| d.as_ref().is_none_or(|d| d.verdict == Verdict::Changes)).map(|(s, _)| (s.repo.as_str(), s.pr));
+    let asked = all.asked.iter().filter(|(_, d)| d.verdict == Verdict::Changes).filter_map(|(pr, d)| Some((d.repo.as_deref()?, *pr)));
+    let mut todo = Vec::new();
+    for (repo, pr) in stories.chain(asked) {
+        let dir = inbox::folder(root, repo, pr);
+        let was = inbox::there(&dir).filter(|t| crate::wake::same_repo(&t.repo, repo));
+        if i.pulls.iter().any(|p| p.named(repo, pr)) {
+            if let Some(t) = was.filter(|t| t.state != State::Open) {
+                // Opened again.
+                let _ = inbox::keep_there(&dir, &There { state: State::Open, since: now(), ..t });
+            }
+            continue;
+        }
+        if was.as_ref().is_some_and(|t| t.state == State::Merged) {
+            continue;
+        }
+        let known = || {
+            let mut found = last?.pulls.iter().filter(|p| p.named(repo, pr));
+            let p = found.next().filter(|_| found.next().is_none())?;
+            // The next list won't know its whole name anymore.
+            let _ = inbox::keep_there(&dir, &There { repo: p.repo.clone(), state: State::Open, since: now() });
+            Some(p.repo.clone())
+        };
+        let whole = was.as_ref().map(|t| t.repo.clone()).or_else(|| own_name(repo).then(|| repo.to_owned())).or_else(known);
+        if let Some(whole) = whole.filter(|r| own_name(r)) {
+            todo.push((dir, was.map(|t| t.state), (whole, pr)));
+        }
+    }
+    for some in todo.chunks(AT_ONCE) {
+        let of: Vec<_> = some.iter().map(|t| t.2.clone()).collect();
+        let (states, until) = match gh.states(&of) {
+            Ok(v) => v,
+            Err(Trouble::Limited(u)) => return Some(u),
+            Err(_) => return None,
+        };
+        for ((dir, was, (repo, _)), state) in some.iter().zip(states) {
+            if let Some(state) = state.filter(|s| *s != was.unwrap_or(State::Open)) {
+                let _ = inbox::keep_there(dir, &There { repo: repo.clone(), state, since: now() });
+            }
+        }
+        if until.is_some() {
+            return until;
+        }
+    }
+    None
+}
+
 /// After each push GitHub takes a while to say whether it can be merged, and it asks itself again
 /// now and then. What it said about the same two commits stands until then.
 fn settle(i: &mut Inbox, last: Option<&Inbox>) {
@@ -1243,7 +1711,7 @@ fn forget(dir: &Path, i: &Inbox) {
         let at = e.path();
         if at.extension().is_some_and(|x| x == "json") && !open.contains(&at) {
             let _ = fs::remove_file(at);
-        } else if at.extension().is_some_and(|x| x == "asked") && !open.contains(&at.with_extension("json")) {
+        } else if at.extension().is_some_and(|x| x == "asked" || x == "code") && !open.contains(&at.with_extension("json")) {
             let _ = fs::remove_file(at);
         } else if at.extension().is_some_and(|x| x == "artifacts") && !open.contains(&at.with_extension("json")) && e.file_type().is_ok_and(|t| t.is_dir()) {
             let _ = fs::remove_dir_all(at);

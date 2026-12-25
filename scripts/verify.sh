@@ -16,13 +16,60 @@ Usage:
 
 Commands:
   doctor              Check required tools and repo files
-  cli                 Build twoup (-j4) and drive add, reply and setup in throwaway folders
+  cli                 Build twoup and drive add, reply and setup in throwaway folders
   site                Build the website, then run its tests
   clean [--dry-run]   Remove this task's evidence folder; --dry-run lists all of them
 
 The evidence goes to ~/.cache/agent-scratch/twoup-verify-<task>/. <task> is VERIFY_TASK,
-or the name of this checkout's folder.
+or the name of this checkout's folder. Each command has its own --help, with examples.
+
+Where `heavy` is installed, it decides when there is room for the heavy parts.
 EOT
+}
+
+# help_for COMMAND : what it does, with calls that can be copied.
+help_for() {
+  case "$1" in
+    doctor)
+      cat <<'EOT'
+Usage: scripts/verify.sh doctor
+Checks the required tools and repo files. Changes nothing.
+
+Examples:
+  scripts/verify.sh doctor
+EOT
+      ;;
+    cli)
+      cat <<'EOT'
+Usage: scripts/verify.sh cli
+Builds twoup and drives add, reply and setup in throwaway folders. Never reaches GitHub or your inbox.
+
+Examples:
+  scripts/verify.sh cli
+  VERIFY_TASK=reply-fix scripts/verify.sh cli
+EOT
+      ;;
+    site)
+      cat <<'EOT'
+Usage: scripts/verify.sh site
+Builds the website, then runs its tests. Needs Chrome or Chromium.
+
+Examples:
+  scripts/verify.sh site
+  CHROME=/usr/bin/chromium scripts/verify.sh site
+EOT
+      ;;
+    clean)
+      cat <<'EOT'
+Usage: scripts/verify.sh clean [--dry-run]
+Removes this task's evidence folder. --dry-run only lists what it would remove and keep.
+
+Examples:
+  scripts/verify.sh clean --dry-run
+  scripts/verify.sh clean
+EOT
+      ;;
+  esac
 }
 
 die() {
@@ -71,18 +118,41 @@ cmd_doctor() {
   printf 'status: ok\n'
 }
 
+# run_heavy KIND COMMAND... : runs it through `heavy`, which waits until this computer has room for it.
+# Without `heavy`, it just runs.
+run_heavy() {
+  local kind=$1
+  shift
+  if command -v heavy >/dev/null 2>&1; then
+    heavy "twoup:$kind" -- "$@"
+  else
+    "$@"
+  fi
+}
+
 # Builds this checkout and keeps a copy of the binary in the evidence folder. Cargo's target
 # folder may be shared between checkouts (build.target-dir), so target/debug/twoup may not
 # exist here, or may be another branch's by the time it runs.
 build() {
   mkdir -p "$EVIDENCE/bin"
+  local target lock jobs=()
+  target=$(cd "$ROOT" && cargo metadata --locked --no-deps --format-version 1 |
+    node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).target_directory') || die "cargo metadata failed"
+  if command -v heavy >/dev/null 2>&1; then
+    # Only builds into the same folder take turns: another one could replace the binary before it is copied.
+    mkdir -p "$target"
+    lock="$target/.twoup-verify.lock"
+  else
+    lock="${SCRATCH_ROOT}/heavy-build-twoup.lock"
+    jobs=(-j4)
+  fi
   if command -v flock >/dev/null 2>&1; then
-    exec 9>"${SCRATCH_ROOT}/heavy-build.lock"
-    flock -n 9 || { printf 'waiting for another heavy build...\n'; flock 9; }
+    exec 9>"$lock"
+    flock -n 9 || { printf 'waiting for another build of Twoup...\n'; flock 9; }
   fi
   # In a shared target folder, another checkout's newer build would pass for this one's.
   touch "${ROOT}/src/main.rs"
-  (cd "$ROOT" && cargo build --locked -j4 --message-format=json-render-diagnostics) >"$EVIDENCE/build.json" || die "cargo build failed"
+  (cd "$ROOT" && run_heavy build cargo build --locked ${jobs[@]+"${jobs[@]}"} --message-format=json-render-diagnostics) >"$EVIDENCE/build.json" || die "cargo build failed"
   local built
   built=$(node -e '
     for (const line of require("fs").readFileSync(process.argv[1], "utf8").split("\n")) {
@@ -182,7 +252,7 @@ cmd_site() {
     npm ci
   fi
   # The tests open the built pages in dist/, so the build comes first.
-  { npm run build && npm test; } 2>&1 | tee "$EVIDENCE/site.log" || die "see $EVIDENCE/site.log"
+  run_heavy site bash -c 'npm run build && npm test' 2>&1 | tee "$EVIDENCE/site.log" || die "see $EVIDENCE/site.log"
   printf 'status: ok\nevidence: %s\nduration: %ds\n' "$EVIDENCE" "$((SECONDS - start))"
 }
 
@@ -215,6 +285,19 @@ cmd_clean() {
 
 cmd="${1:-}"
 shift || true
+
+case "$cmd" in
+  doctor | cli | site | clean)
+    case "${1:-}" in
+      -h | --help) help_for "$cmd"; exit 0 ;;
+    esac
+    ;;
+esac
+case "$cmd" in
+  doctor | cli | site)
+    [[ $# -eq 0 ]] || die "'$cmd' takes no arguments, got '$1'; try scripts/verify.sh $cmd --help"
+    ;;
+esac
 
 case "$cmd" in
   cli | site | clean)

@@ -21,6 +21,25 @@ offline)
   ;;
 esac
 
+# Asking for the files of the whole list can be too much for GitHub: `no-files` has the status it
+# answers with then, or `slow` to never answer.
+if [ -f "$dir/no-files" ]; then
+  case "$*" in
+  *"changeType"*)
+    no=$(cat "$dir/no-files")
+    [ "$no" = slow ] && exec sleep 60
+    printf 'HTTP/2.0 %s No\r\n\r\n{"message":"Something went wrong"}' "$no"
+    echo "gh: no (HTTP $no)" >&2
+    exit 1
+    ;;
+  esac
+fi
+
+# The pull request of the branch, which only a test that has one says: `view.json`.
+case "$*" in
+"pr view "*) [ -f "$dir/view.json" ] && exec cat "$dir/view.json" ;;
+esac
+
 case "$*" in
 *"--input -"*)
   body=$(cat)
@@ -56,6 +75,11 @@ case "$*" in
   exit 1
   ;;
 *closingIssuesReferences*) name=request ;;
+*"query states"*) name=states ;;
+# Only asked about a long conversation, and a test that has one says what is in it.
+*"query newest"*) name=newest ;;
+# Only asked when there are more checks than fit in a page and one fails, and the test says which.
+*"query failing"*) name=failing ;;
 *graphql*number=*)
   name=one-$(printf '%s' "$*" | sed 's/.*number=\([0-9]*\).*/\1/' | tail -n 1)
   one=$(cat "$dir/$name.json" 2>/dev/null || cat "$recorded/$name.json")
@@ -113,4 +137,9 @@ case "$*" in
   ;;
 esac
 printf 'HTTP/2.0 200 OK\r\nEtag: %s\r\n%s\r\n\r\n' "$etag" "$limits"
-cat "$file"
+case "$name $*" in
+inbox*changeType*) cat "$file" ;;
+# Files nobody asked for don't come.
+inbox*) sed 's/"files":/"unasked":/' "$file" ;;
+*) cat "$file" ;;
+esac

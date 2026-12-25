@@ -3,7 +3,8 @@
 //! written once GitHub has it.
 
 use crate::data::{Capture, Evidence, Mark, Metric, Perf, Pr, Shots, Spot};
-use crate::flow::Seen;
+use crate::flow::{Fault, Seen};
+use crate::github::{Pull, State};
 use crate::wake;
 use crate::wire::Inbox;
 use serde::{Deserialize, Serialize};
@@ -40,9 +41,21 @@ pub struct Number {
     pub up: bool,
 }
 
+/// The name kept for an agent Twoup doesn't know.
+pub const UNNAMED: &str = "An agent";
+
+/// An agent's name where it doesn't start the sentence.
+pub fn mid_sentence(agent: &'static str) -> &'static str {
+    if agent == UNNAMED { "an agent" } else { agent }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Story {
     pub repo: String,
+    /// The whole name of the repository, if the agent left the owner out and the folder it was sent from
+    /// told it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
     pub pr: u32,
     pub title: String,
     pub ask: String,
@@ -85,11 +98,102 @@ pub struct Decision {
     /// It was merged on GitHub from here. The list there may take a while to say so.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub merged: bool,
+    /// All that was asked for is that these are gone, so GitHub can tell when it is done. Empty when the
+    /// person asked for anything else, and for answers from before Twoup wrote this down.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub only: Vec<Fault>,
+}
+
+impl Decision {
+    /// GitHub says that all it asked for is done, on that commit or on a later one.
+    pub fn solved(&self, g: &Pull) -> bool {
+        self.verdict == Verdict::Changes && self.head.is_some() && !self.only.is_empty() && self.only.iter().all(|f| f.gone(g))
+    }
+}
+
+/// What GitHub says about a pull request that isn't in the list there, kept in its folder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct There {
+    /// `owner/name`: the agent may have left the owner out.
+    pub repo: String,
+    pub state: State,
+    /// When Twoup found out, in seconds since 1970.
+    pub since: u64,
+}
+
+const THERE: &str = "there.json";
+
+pub fn there(dir: &Path) -> Option<There> {
+    read(&dir.join(THERE))
+}
+
+/// How this pull request ended there, if it did.
+pub fn over(root: &Path, repo: &str, pr: u32) -> Option<There> {
+    ended(&folder(root, repo, pr)).filter(|t| wake::same_repo(&t.repo, repo))
+}
+
+pub fn keep_there(dir: &Path, t: &There) -> io::Result<()> {
+    keep(dir, THERE, t)
+}
+
+/// The same, if it was merged or closed there.
+fn ended(dir: &Path) -> Option<There> {
+    there(dir).filter(|t| t.state != State::Open)
 }
 
 /// Records an answer in a pull request's folder, or takes it back.
 pub fn answer(dir: &Path, d: Option<&Decision>) -> io::Result<()> {
-    write_answer(dir, d, wake::WAIT)
+    // An answer is worth more than its turn: it is written also where the disk can't lock.
+    let _turn = answering(dir.parent().unwrap_or(dir));
+    let dir = target(dir, d);
+    if let Some(d) = d && newer_story(&dir, d) {
+        return Err(io::Error::other("this pull request changed in the meantime. Look at it again"));
+    }
+    write_answer(&dir, d, wake::WAIT)
+}
+
+/// Seconds in which the window surely read a story that arrived.
+const READ: u64 = 60;
+
+/// Whether a story newer than `d` already arrived for the same pull request, including one sent with
+/// the short name of the repository (without its owner) before the window read it.
+fn newer_story(dir: &Path, d: &Decision) -> bool {
+    if read::<Story>(&dir.join("story.json")).is_some_and(|s| s.revision > d.revision && d.repo.as_deref().is_none_or(|r| s.repo.eq_ignore_ascii_case(r))) {
+        return true;
+    }
+    let Some(repo) = d.repo.as_deref().filter(|r| d.revision == 0 && r.contains('/')) else { return false };
+    let Some(short) = repo.rsplit('/').next().filter(|s| !s.is_empty()) else { return false };
+    let (Some(root), Some(pr)) = (dir.parent(), pr_number(dir)) else { return false };
+    // An older one was read and is shown apart, so looking again would change nothing.
+    if Story::load(root, short, pr).is_none_or(|s| s.revision <= d.revision || now().saturating_sub(s.added) > READ) {
+        return false;
+    }
+    // The window only attaches a short-name story when only one open pull request on GitHub has that name.
+    let ambiguous = read::<crate::github::Inbox>(&root.join("github/inbox.json")).is_some_and(|i| i.pulls.iter().filter(|p| p.named(short, pr)).count() > 1);
+    !ambiguous
+}
+
+fn pr_number(dir: &Path) -> Option<u32> {
+    dir.file_name()?.to_str()?.rsplit_once('-')?.1.parse().ok()
+}
+
+/// Takes back `d` because what it asked for is done, unless there is another answer by now.
+pub fn retire(dir: &Path, d: &Decision) -> io::Result<()> {
+    let _turn = answering(dir.parent().unwrap_or(dir))?;
+    if read::<Decision>(&dir.join("decision.json")).as_ref() == Some(d) { write_answer(dir, None, wake::WAIT) } else { Ok(()) }
+}
+
+/// Waits until no other window is writing an answer, nor `add` is saving a story.
+pub fn answering(root: &Path) -> io::Result<fs::File> {
+    lock(root, "answers.lock")
+}
+
+/// Where an answer belongs now, inside the lock: `add` may have taken the usual folder since the
+/// window chose it.
+fn target(dir: &Path, d: Option<&Decision>) -> PathBuf {
+    let Some(repo) = d.and_then(|d| d.repo.as_deref()) else { return dir.to_path_buf() };
+    let (Some(root), Some(pr)) = (dir.parent(), pr_number(dir)) else { return dir.to_path_buf() };
+    folder(root, repo, pr)
 }
 
 fn write_answer(dir: &Path, d: Option<&Decision>, wait: u64) -> io::Result<()> {
@@ -128,7 +232,9 @@ fn put_answer(dir: &Path, d: Option<&Decision>) -> io::Result<()> {
 
 /// The same for one that comes back from GitHub: it may be late, and then a newer answer stays.
 pub fn answer_late(dir: &Path, d: &Decision) -> io::Result<()> {
-    if read::<Decision>(&dir.join("decision.json")).is_some_and(|now| now.revision > d.revision) { Ok(()) } else { write_answer(dir, Some(d), 2) }
+    let _turn = answering(dir.parent().unwrap_or(dir));
+    let dir = target(dir, Some(d));
+    if read::<Decision>(&dir.join("decision.json")).is_some_and(|now| now.revision > d.revision) { Ok(()) } else { write_answer(&dir, Some(d), 2) }
 }
 
 /// The request made about a pull request nobody sent evidence for. An agent may leave the owner out,
@@ -149,17 +255,87 @@ pub fn asked(root: &Path, repo: &str, pr: u32) -> Option<Decision> {
 /// name if nothing in the inbox is called that. An error if it could be more than one.
 pub fn whole(root: &Path, repo: &str, pr: u32) -> Result<String, String> {
     // By its name, not its folder: a disk that ignores capitals opens it under any spelling.
-    if Story::load(root, repo, pr).is_some_and(|s| s.repo == repo) {
-        return Ok(repo.to_owned());
+    if let Some(s) = Story::load(root, repo, pr).filter(|s| s.repo.eq_ignore_ascii_case(repo)) {
+        return Ok(s.repo);
     }
     let is = |r: &str| r.eq_ignore_ascii_case(repo) || !repo.contains('/') && r.rsplit('/').next().is_some_and(|r| r.eq_ignore_ascii_case(repo));
     let mut all: Vec<String> = names(root, pr).into_iter().filter(|r| is(r)).collect();
-    all.dedup();
+    all.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
     match all.len() {
         0 => Ok(repo.to_owned()),
         1 => Ok(all.remove(0)),
         _ => Err(format!("{repo} #{pr} could be {}; say which with --repo", all.join(" or "))),
     }
+}
+
+/// Where a command goes on with a pull request.
+#[derive(Debug, PartialEq)]
+pub struct Place {
+    /// The repository, by the name it has in the inbox.
+    pub repo: String,
+    /// The other name the same repository has there, if its evidence was sent under both.
+    pub other: Option<String>,
+    /// The name for a new story, while there is nothing to go on with.
+    pub new: Option<String>,
+}
+
+/// Where the pull request `repo` is, which may lack its owner. `here` is the whole name of the repository
+/// of the folder the command runs in. It tells what a short name means there, never whose a story that was
+/// already saved is.
+pub fn place(root: &Path, repo: &str, pr: u32, here: Option<&str>) -> Result<Place, String> {
+    let short = short(repo);
+    let story = Story::load(root, short, pr).map(|s| s.repo);
+    // By its short name, a story is of the folder it was sent from whatever GitHub said since: a fork can't
+    // tell where its pull requests go.
+    let owner = owner(root, short, pr, here.filter(|_| !repo.contains('/')));
+    // A story that nobody knows whose it is goes by its short name everywhere.
+    let here = here.filter(|h| self::short(h).eq_ignore_ascii_case(short) && (story.is_none() || owner.is_some()));
+    let Some(meant) = Some(repo).filter(|r| r.contains('/')).or(here).or(owner.as_deref()) else {
+        let new = story.is_none().then(|| repo.to_owned());
+        return Ok(Place { repo: whole(root, repo, pr)?, other: None, new });
+    };
+    let mine = story.clone().filter(|_| owner.as_deref().is_some_and(|o| o.eq_ignore_ascii_case(meant)));
+    let full = whole(root, meant, pr)?;
+    let there = names(root, pr).iter().any(|r| r.eq_ignore_ascii_case(&full));
+    Ok(match mine {
+        // Evidence goes on where it is, also if there is only a request under the whole name.
+        Some(mine) if Story::load(root, &full, pr).is_none() => Place { repo: mine, other: there.then_some(full), new: None },
+        other => {
+            // The short name would write over the story of another repository.
+            let new = if story.is_some() { meant } else { repo };
+            Place { repo: full, other, new: (!there).then(|| new.to_owned()) }
+        }
+    })
+}
+
+fn short(repo: &str) -> &str {
+    repo.rsplit('/').next().unwrap_or(repo)
+}
+
+/// The whole name of the repository of the story sent under a short one: `here` if it was sent from there,
+/// or else what GitHub said, or else what the folder it was sent from did.
+fn owner(root: &Path, short: &str, pr: u32, here: Option<&str>) -> Option<String> {
+    let story = Story::load(root, short, pr)?;
+    let whole = |r: &String| r.contains('/') && self::short(r).eq_ignore_ascii_case(short);
+    let sent = story.owner.filter(whole);
+    if sent.as_deref().zip(here).is_some_and(|(s, h)| s.eq_ignore_ascii_case(h)) {
+        return sent;
+    }
+    there(&folder(root, short, pr)).map(|t| t.repo).filter(whole).or(sent)
+}
+
+/// How to call `repo` in a command that runs in a folder of `here`, where a short name may be another one.
+pub fn callable(root: &Path, repo: &str, pr: u32, here: Option<&str>) -> String {
+    let owner = if repo.contains('/') { None } else { owner(root, repo, pr, here) };
+    owner.filter(|o| here.is_some_and(|h| !h.eq_ignore_ascii_case(o))).unwrap_or_else(|| repo.to_owned())
+}
+
+/// The names in the inbox that `repo` could be written as, or be mistaken for.
+pub fn alike(root: &Path, repo: &str, pr: u32) -> Vec<String> {
+    let mut all = names(root, pr);
+    all.retain(|r| short(r).eq_ignore_ascii_case(short(repo)));
+    all.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    all
 }
 
 /// The repositories with a pull request `pr` in the inbox, in order.
@@ -173,8 +349,11 @@ fn names(root: &Path, pr: u32) -> Vec<String> {
 }
 
 /// What to say after "not in the inbox": the same number in other repositories, or how to send it.
-pub fn near(root: &Path, repo: &str, pr: u32) -> String {
-    let others: Vec<String> = names(root, pr).into_iter().filter(|r| r != repo).take(3).map(|r| format!("{r} #{pr}")).collect();
+pub fn near(root: &Path, repo: &str, pr: u32, here: Option<&str>) -> String {
+    let mut others: Vec<String> = names(root, pr).into_iter().filter(|r| !r.eq_ignore_ascii_case(repo)).map(|r| callable(root, &r, pr, here)).collect();
+    others.sort_by_key(|r| r.to_lowercase());
+    others.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    let others: Vec<String> = others.into_iter().take(3).map(|r| format!("{r} #{pr}")).collect();
     if others.is_empty() { "; send it first with twoup add".into() } else { format!("; there is {}. Say which with --repo", others.join(", ")) }
 }
 
@@ -188,10 +367,88 @@ pub fn root() -> PathBuf {
     })
 }
 
-/// The PR's folder. Anything in the repository name that could leave `root` is replaced.
-pub fn folder(root: &Path, repo: &str, pr: u32) -> PathBuf {
+/// The name of a PR's folder. Anything in the repository name that could leave `root` is replaced, so
+/// `acme/my.app` and `acme/my_app` have the same one: see [`folder`].
+pub fn usual(root: &Path, repo: &str, pr: u32) -> PathBuf {
     let safe: String = repo.chars().map(|c| if c.is_ascii_alphanumeric() || "-_".contains(c) { c } else { '_' }).collect();
     root.join(format!("{safe}-{pr}"))
+}
+
+/// The name that only this repository can have. A usual one has no commas.
+fn own(root: &Path, repo: &str, pr: u32) -> PathBuf {
+    let safe: String = repo.chars().map(|c| if c.is_ascii_alphanumeric() || "-_.".contains(c) { c } else { ',' }).collect();
+    root.join(format!("{safe},-{pr}"))
+}
+
+/// Whether `dir` holds a story, an answer or how a pull request ended.
+fn used(dir: &Path) -> bool {
+    dir.is_dir() && ["story.json", "decision.json", THERE].iter().any(|f| dir.join(f).is_file())
+}
+
+/// Whether `dir`, a usual folder, belongs to `repo` rather than another repository whose name maps to
+/// the same folder.
+fn belongs(dir: &Path, repo: &str) -> bool {
+    let is = |file: &str| whose(dir, file).map(|r| r.eq_ignore_ascii_case(repo));
+    match is("story.json") {
+        Some(true) => true,
+        // Before each had its own, an answer about one could end up next to the story of the other.
+        story => match is("decision.json") {
+            Some(mine) => mine,
+            None => story.is_none() && whose(dir, THERE).is_none_or(|r| wake::same_repo(&r, repo)),
+        },
+    }
+}
+
+/// The PR's folder: the usual one, or its own if another repository has that. An existing folder in
+/// other capitals is used as is, since GitHub ignores them.
+pub fn folder(root: &Path, repo: &str, pr: u32) -> PathBuf {
+    let (usual, own) = (usual(root, repo, pr), own(root, repo, pr));
+    let (Some(u_name), Some(o_name)) = (usual.file_name(), own.file_name()) else { return usual };
+    let (mut usuals, mut owns) = (Vec::new(), Vec::new());
+    for e in fs::read_dir(root).into_iter().flatten().flatten() {
+        let name = e.file_name();
+        if name.eq_ignore_ascii_case(o_name) {
+            let d = e.path();
+            if used(&d) {
+                owns.push(d);
+            }
+        } else if name.eq_ignore_ascii_case(u_name) {
+            let d = e.path();
+            if used(&d) {
+                usuals.push(d);
+            }
+        }
+    }
+    let order = |v: &mut Vec<PathBuf>, wanted: &Path| {
+        v.sort_by(|a, b| (a != wanted).cmp(&(b != wanted)).then_with(|| a.file_name().cmp(&b.file_name())));
+    };
+    order(&mut owns, &own);
+    if let Some(d) = owns.into_iter().next() {
+        return d;
+    }
+    order(&mut usuals, &usual);
+    if usuals.is_empty() {
+        usual
+    } else if let Some(d) = usuals.into_iter().find(|d| belongs(d, repo)) {
+        d
+    } else {
+        own
+    }
+}
+
+/// Where `add` writes: the same folder, unless the story there is of another repository.
+pub fn room(root: &Path, repo: &str, pr: u32) -> PathBuf {
+    let dir = folder(root, repo, pr);
+    if whose(&dir, "story.json").is_some_and(|r| !r.eq_ignore_ascii_case(repo)) { own(root, repo, pr) } else { dir }
+}
+
+/// The repository a file in a PR's folder is about, if it says so.
+fn whose(dir: &Path, file: &str) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Whose {
+        repo: Option<String>,
+    }
+    read::<Whose>(&dir.join(file))?.repo
 }
 
 pub fn now() -> u64 {
@@ -282,12 +539,13 @@ pub fn keep_seen(root: &Path, key: &str, seen: &mut HashMap<String, Seen>) -> io
 }
 
 impl Story {
+    #[cfg(test)]
     pub fn save(&self, root: &Path) -> io::Result<()> {
         keep(&folder(root, &self.repo, self.pr), "story.json", self)
     }
 
     pub fn load(root: &Path, repo: &str, pr: u32) -> Option<Story> {
-        read(&folder(root, repo, pr).join("story.json"))
+        read(&folder(root, repo, pr).join("story.json")).filter(|s: &Story| s.repo.eq_ignore_ascii_case(repo))
     }
 
     /// A number too large to be one can't be told to a window, and would take the other stories with it.

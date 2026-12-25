@@ -29,12 +29,12 @@ A visitor should be able to say after five seconds: "it is a desktop app that sh
 | 4 | Queue | 38% | "A list of pull requests." Titles only | "What needs you, and why." The same PRs, sorted, each with its reason |
 | 5 | Numbers | 73% | "Numbers get a before too." 840 ms | "And an after." 310 ms |
 | 6 | Expect | none | "What to expect before you install it" | One list of facts |
-| 7 | Install | none | "Build it from source" | The commands |
+| 7 | Install | none | "Install" | The downloads and the commands |
 
 ### 1. Hero
 
 - Under the left heading: "In this sample the diff looks fine and the checks pass. Drag the line to see the page."
-- Under the right heading: "A desktop app for reviewing the pull requests your coding agents open." Then the main button, "View on GitHub", and "Linux and macOS. No downloads yet."
+- Under the right heading: "A desktop app for reviewing the pull requests your coding agents open." Then the main button, "Download v0.1.0", next to "View on GitHub", and "Linux and macOS."
 - The diff is `export.ts` and `Toolbar.tsx` from the sample. It is always on a dark panel, in both themes. The capture is always light.
 - What the visitor finds: 4 invoices on the screen, 1,284 rows in the file, and a PDF button nobody asked for.
 - The stage starts inside the first screen at 1440 × 900 and at 390 × 844.
@@ -84,6 +84,7 @@ One controller owns the position, `x`, as a percentage of the window's width. Se
 - Dragging adds an offset that fades with the scroll, as on wide screens. Vertical scrolling always wins over a drag (`touch-action: pan-y`).
 - Paired headings stack, left half first. In the hero, the "In this sample…" sentence goes right under the stage. In Answer, the request goes above the terminal.
 - Captures are drawn for a narrow page (client and amount columns, both export buttons, the filters and the count). They are not a slice of the wide one.
+- With large text (a window narrower than 17 of the person's own letters), what stands side by side takes more rows: the menu, the sample buttons, and the number and its unit, which start under the handle. The sides of the page stay at 16px. The letters keep the size the person chose.
 - Queue rests at 4%, so the sorted list can be read whole. Numbers rests at 58%, so 310 fits.
 
 ### Reduced motion or no scripts
@@ -190,12 +191,12 @@ Measured on the production build, in Chromium with a 4× slower CPU, at 1440 × 
 
 ## Components
 
-Names describe the job. "Starts from" is what `feat/landing-foundation` (PR #22) already has in `site/src/components/`: extend it, do not write a second one. Everything interactive stays in Preact with `preact/compat`.
+Names describe the job. "Starts from" is what `feat/landing-foundation` (PR #22) had in `site/src/components/`, or the file that has since taken its place: extend it, do not write a second one. Everything interactive stays in Preact with `preact/compat`.
 
 | Component | Needed by | Starts from | Contract |
 | --- | --- | --- | --- |
-| Line controller | 1 to 5 | `demo/use-seam.ts`, `twoup/seam.tsx` | Finds the sections with a rest, owns `x`, sets `--split`, draws the shared line and handle. Owns the page's only scroll listener and frame loop. Built first |
-| Stage | 1 to 5 | `demo/stage.tsx`, `demo/side-tag.tsx` | Two layers of the same size, `before` and `after`, two labels, a fixed height. Has its own line when there is no shared one |
+| Line controller | 1 to 5 | `line/line.astro`, `lib/line.ts` (in `src/`), `twoup/seam.tsx` | Finds the sections with a rest, owns `x`, sets `--split`, draws the shared line and handle. Owns the page's only scroll listener and frame loop. Built first |
+| Stage | 1 to 5 | `line/stage.tsx` | Two layers of the same size, `before` and `after`, two labels, a fixed height. Has its own line when there is no shared one |
 | Paired heading | 1 to 5 | `twoup/headline.astro` | Two texts and a level. Its columns follow the section's rest. Comes out of the line on arrival, except in the hero |
 | Capture | 1, 2, 3 | `demo/capture.tsx`, `demo/changed-part.tsx` | Sample (`invoices`, `file`, `charts`, `picker`), revision and width. Draws a narrow version under 600px |
 | Diff | 1 | New | Lines with their kind. Never wraps; it is cut by the stage |

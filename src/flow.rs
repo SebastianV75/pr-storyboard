@@ -5,6 +5,9 @@ use crate::data::{Evidence, Pr};
 use crate::github::{Ci, Fits, Pull, Review};
 use serde::{Deserialize, Serialize};
 
+/// How long one that was merged or closed on GitHub stays in sight, in seconds.
+pub const ENDED: u64 = 86_400;
+
 /// How long "Later" puts a pull request away for, in seconds.
 pub const LATER: u64 = 86_400;
 
@@ -82,6 +85,42 @@ pub fn fix(g: &Pull, failed: &[&str]) -> String {
     v.join(" ")
 }
 
+/// What GitHub alone can tell that is wrong, and that it no longer is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Fault {
+    Conflicts,
+    Checks,
+}
+
+impl Fault {
+    /// Only when GitHub says so: checks that run, or not knowing yet, don't count.
+    pub fn gone(self, g: &Pull) -> bool {
+        match self {
+            Fault::Conflicts => g.fits == Fits::Yes,
+            Fault::Checks => g.ci == Ci::Pass,
+        }
+    }
+}
+
+/// The faults a request is about, if it is in the words of [`fix`] and says nothing else. With any other
+/// word nobody but the person can tell when it is done.
+pub fn only(g: &Pull, failed: &[&str], requests: &[String]) -> Vec<Fault> {
+    let [said] = requests else { return Vec::new() };
+    let all: [&[Fault]; 3] = [&[Fault::Conflicts], &[Fault::Checks], &[Fault::Conflicts, Fault::Checks]];
+    let says = |faults: &[Fault]| {
+        let g = Pull {
+            fits: if faults.contains(&Fault::Conflicts) { g.fits } else { Fits::Yes },
+            ci: if faults.contains(&Fault::Checks) { g.ci } else { Ci::Pass },
+            review: Review::None,
+            ..g.clone()
+        };
+        // The names of the checks may have been read after the words were offered.
+        *said == fix(&g, failed) || *said == fix(&g, &[])
+    };
+    all.into_iter().find(|f| says(f)).unwrap_or_default().to_vec()
+}
+
 /// What is known about a pull request, the most pressing first.
 pub fn facts(p: &Pr, failed: &[&str]) -> Vec<String> {
     let mut v: Vec<String> = match p.github {
@@ -106,18 +145,22 @@ pub fn facts(p: &Pr, failed: &[&str]) -> Vec<String> {
 
 /// Why the list shows it, in a line: what is wrong with it if something is, what changed if it can
 /// be seen, or else how its checks went and what there is to look at.
-pub fn why(p: &Pr, failed: &[&str]) -> Vec<String> {
+pub fn why(p: &Pr, failed: &[&str], delicate: Option<String>) -> Vec<String> {
     let mut v = facts(p, failed);
-    let what = v.pop().unwrap_or_default();
+    let mut what = v.pop().unwrap_or_default();
     let pressing: Vec<String> = v.iter().filter(|f| !matches!(f.as_str(), "Checks pass" | "No checks")).cloned().collect();
     if !pressing.is_empty() {
         return pressing;
     }
+    // What an agent wrote down about it says more than the path of a file.
+    let delicate = delicate.filter(|_| p.note.is_none());
     if p.evidence.iter().any(|e| matches!(e, Evidence::Interface(_)) || matches!(e, Evidence::Artifacts(g) if !g.all.is_empty())) {
-        return vec![what];
+        return vec![delicate.unwrap_or(what)];
     }
-    let bare = p.note.is_none() && !p.evidence.iter().any(|e| !e.on_demand());
-    v.push(if bare { "Only code".into() } else { what });
+    if p.note.is_none() && !p.evidence.iter().any(|e| !e.on_demand()) {
+        what = "Only code".into();
+    }
+    v.push(delicate.unwrap_or(what));
     v
 }
 

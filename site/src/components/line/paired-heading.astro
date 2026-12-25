@@ -10,7 +10,7 @@ const { before, after, level = 2 } = Astro.props;
 const Tag = `h${level}` as "h1" | "h2";
 ---
 
-<Tag data-piece="heading" data-arrive={level === 2 ? "" : undefined} class="grid gap-y-1 type-paired wide:grid-cols-[var(--rest)_minmax(0,1fr)]">
+<Tag data-piece="heading" data-arrive={level === 2 ? "" : undefined} class="grid grid-cols-1 gap-y-1 type-paired wide:grid-cols-[var(--rest)_minmax(0,1fr)]">
   <span class="px-page text-soft wide:pr-half-gutter">{before}</span>{" "}
   <span class="px-page wide:pl-half-gutter">{after}</span>
 </Tag>

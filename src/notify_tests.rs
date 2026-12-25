@@ -372,6 +372,27 @@ fn another_window_can_have_seen_it_or_turned_them_off() {
 }
 
 #[test]
+fn a_program_being_started_does_not_keep_a_window_in_use() {
+    let d = Desk::new("notify-copies");
+    let root = &d.fake.0;
+    // What a program has between being started and running: a copy of every file that was open.
+    let copy = |h: &Option<Hold>| h.as_ref().unwrap().0.try_clone().unwrap();
+    let (one, two) = (using(root), using(root));
+    let copies = (copy(&one), copy(&two));
+    drop(one);
+    assert!(in_use(root), "the other window still is");
+    drop(two);
+    assert!(!in_use(root));
+    // The turn to notify goes to the next window right away too.
+    let mine = alone(root);
+    let turn = copy(&mine);
+    assert!(alone(root).is_none());
+    drop(mine);
+    assert!(alone(root).is_some());
+    drop((copies, turn));
+}
+
+#[test]
 fn a_denied_permission_shows_on_the_bell_without_an_interruption() {
     let mut d = Desk::new("notify-denied");
     d.tell.send(Heard::Denied).unwrap();
@@ -412,4 +433,33 @@ fn evidence_that_was_deleted_and_sent_again_is_said_once() {
         d.pass();
         d.said();
     }
+}
+
+#[test]
+fn a_request_solved_without_a_push_is_said() {
+    let mut d = Desk::new("notify-solved");
+    let mut i = d.fake.inbox();
+    let mut now = |d: &mut Desk, ci: Ci| {
+        i.pulls[0].ci = ci;
+        let i = i.clone();
+        d.rt.update(move |s, _| {
+            s.hear(News::Inbox(i.clone()));
+        });
+        d.pass();
+    };
+    now(&mut d, Ci::Fail);
+    d.rt.update(|s, _| {
+        s.open(row(s, 4));
+        s.start_request();
+        s.send();
+    });
+    d.pass();
+    d.said();
+    now(&mut d, Ci::Running);
+    assert!(d.posted().is_empty());
+    // As reading the list does when it says so.
+    let dir = inbox::folder(&d.fake.0, "SebastianV75/twoup", 4);
+    inbox::retire(&dir, &inbox::read(&dir.join("decision.json")).unwrap()).unwrap();
+    now(&mut d, Ci::Pass);
+    assert_eq!(d.posted().iter().map(|n| n.title.as_str()).collect::<Vec<_>>(), ["twoup #4 needs you"]);
 }

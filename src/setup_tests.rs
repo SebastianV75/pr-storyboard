@@ -144,6 +144,31 @@ fn what_was_pasted_by_hand_is_taken_over_unless_it_was_changed() {
 }
 
 #[test]
+fn the_text_of_an_older_version_is_replaced_and_can_be_taken_out() {
+    let r = Repo::new("older");
+    for guide in OLDER {
+        assert_ne!(guide.trim_end(), GUIDE);
+        for end in ["\n", "\r\n"] {
+            let guide = guide.replace('\n', end);
+            let without = format!("# Rules{end}## Tests{end}");
+            // As setup wrote it, and as somebody pasted it.
+            for was in [format!("# Rules{end}{START}{end}{guide}{END}{end}## Tests{end}"), format!("# Rules{end}{guide}## Tests{end}")] {
+                r.set("AGENTS.md", &was);
+                assert!(r.yes("").starts_with("Connected."));
+                let now = r.get("AGENTS.md").replace("\r\n", "\n");
+                assert_eq!(now, format!("# Rules\n{START}\n{GUIDE}\n{END}\n## Tests\n"));
+                r.yes("--undo");
+                assert_eq!(r.get("AGENTS.md"), without);
+            }
+            // Taken out without updating it first.
+            r.set("AGENTS.md", &format!("# Rules{end}{START}{end}{guide}{END}{end}## Tests{end}"));
+            r.yes("--undo");
+            assert_eq!(r.get("AGENTS.md"), without);
+        }
+    }
+}
+
+#[test]
 fn it_writes_in_the_files_that_are_read() {
     let r = Repo::new("files");
     r.set("CLAUDE.md", "Hi\n");
@@ -358,4 +383,53 @@ fn an_import_counts_from_where_the_file_is_and_a_copy_can_be_right_after_the_mar
     r.yes("");
     assert_eq!(r.get("AGENTS.md").matches(HEADING).count(), 1);
     assert!(r.yes("").starts_with("Already connected"));
+}
+
+#[test]
+fn a_return_at_the_end_of_the_file_is_not_taken_for_twoups() {
+    let r = Repo::new("return");
+    r.set("AGENTS.md", "Rules\r");
+    r.yes("");
+    r.yes("--undo");
+    assert_eq!(r.get("AGENTS.md"), "Rules\r");
+}
+
+#[test]
+fn an_import_shown_as_code_is_not_an_import() {
+    for (line, imports) in [
+        ("See @AGENTS.md.", true),
+        ("Write ` @AGENTS.md ` to import it", false),
+        ("Write `` a ` @AGENTS.md `` to import it", false),
+        ("Run `make`, then @AGENTS.md", true),
+        ("A lone ` and @AGENTS.md", true),
+        ("Example `\ntext` @AGENTS.md `other`", true),
+        ("Example `\n@AGENTS.md ` in two lines", false),
+        ("A lone `\n\n@AGENTS.md and `", true),
+        ("- A lone `\n- @AGENTS.md and `", true),
+        ("# A lone `\n@AGENTS.md and `", true),
+        ("A lone `\n```\ncode\n```\n@AGENTS.md and `", true),
+        (r"Use \` @AGENTS.md \` literally", true),
+        (r"Use \\` @AGENTS.md ` as code", false),
+        (r"Use `\` @AGENTS.md `other`", true),
+    ] {
+        assert_eq!(brings(line, "CLAUDE.md"), imports, "{line}");
+    }
+}
+
+#[test]
+fn a_file_far_too_long_to_compare_is_still_shown() {
+    let (old, new) = (vec!["a"; 20_000], vec!["b"; 20_000]);
+    let mut out = Vec::new();
+    compare(&old, &new, &mut out);
+    assert_eq!((out.len(), out[0], out[39_999]), (40_000, ("- ", "a"), ("+ ", "b")));
+}
+
+#[test]
+fn a_temporary_file_of_somebody_else_stays() {
+    let r = Repo::new("part");
+    let part = format!("AGENTS.{PART}-{}", std::process::id());
+    r.set(&part, "Not yours");
+    assert!(r.run("--yes", None).0.is_err());
+    assert_eq!(r.get(&part), "Not yours");
+    assert!(!r.has("AGENTS.md"));
 }

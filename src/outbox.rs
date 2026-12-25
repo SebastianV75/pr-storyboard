@@ -1,19 +1,22 @@
 //! What is on its way to GitHub. A decision waits here a few seconds, while it can still be undone,
 //! and is sent once. It lives in the window's memory only: closing the window sends nothing, and
-//! nothing is sent later by opening it again.
+//! nothing is sent later by opening it again. Two things are kept: the words of a request, as a draft,
+//! and why a decision came back, until that is no longer true.
 
+use crate::data::Status;
 use crate::github::{Ci, Fits, Gh, Now, Pull, Review, State, Trouble, Warning};
 use crate::inbox::{self, Decision, Verdict};
 use crate::{App, flow};
 use rune::Waker;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File, TryLockError};
 use std::path::Path;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::thread;
 use std::time::{Duration, Instant};
+use std::{io, thread};
 
 /// How deciding works, for what could reasonably be otherwise. Change it here and nowhere else.
 #[derive(Clone, Copy, Debug)]
@@ -41,6 +44,8 @@ const MOST: usize = 4;
 const STEP: f64 = 2.0;
 /// Seconds without a tick after which nobody can have been watching the countdown.
 const GAP: u64 = 30;
+/// The longest the app stays, once closed, to hear whether a request that already left arrived.
+const LAST: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 5 });
 /// Times GitHub is asked again when it has no answer yet, and the rest between them.
 const TRIES: u32 = 4;
 const REST: Duration = Duration::from_millis(if cfg!(test) { 5 } else { 2000 });
@@ -171,7 +176,7 @@ impl Job {
     pub fn new(pull: &Pull, login: &str, act: Act) -> Job {
         let requests = if let Act::Request(r) = &act { r.clone() } else { Vec::new() };
         let verdict = if requests.is_empty() { Verdict::Approved } else { Verdict::Changes };
-        let answer = Decision { revision: 0, verdict, requests, head: Some(pull.head_sha.clone()), repo: Some(pull.repo.clone()), merged: act == Act::Merge };
+        let answer = Decision { revision: 0, verdict, requests, head: Some(pull.head_sha.clone()), repo: Some(pull.repo.clone()), merged: act == Act::Merge, only: Vec::new() };
         Job { id: 1, pull: pull.clone(), login: login.into(), act, accepted: Vec::new(), warned: Vec::new(), before: None, to: (pull.repo.clone(), pull.number), answer }
     }
 }
@@ -236,6 +241,39 @@ impl Order {
     }
 }
 
+/// It is written down when one starts being sent, and only read if nobody heard the end of it.
+const UNHEARD: &str = "Twoup didn't hear whether it arrived, so it may have. It checks before sending anything again.";
+
+/// Where it is kept why decisions came back, by [`Back::key`].
+const BACK: &str = "returned.json";
+/// Seconds after which it is forgotten, as with what was looked at.
+const OLD: u64 = 60 * 86_400;
+
+/// Why a decision came back, for the window that opens next. There is nothing in it to send.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Back {
+    /// `owner/name`.
+    repo: String,
+    number: u32,
+    /// Whose decision it was.
+    login: String,
+    /// The newest commit there was when it came back.
+    head: String,
+    /// Seconds since 1970.
+    at: u64,
+    failure: Failure,
+}
+
+impl Back {
+    fn key(&self) -> String {
+        format!("{}#{} {}", self.repo, self.number, self.login)
+    }
+
+    fn about(&self, g: &Pull) -> bool {
+        (self.number, &self.repo) == (g.number, &g.repo)
+    }
+}
+
 /// How one was sent.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Done {
@@ -258,6 +296,10 @@ pub struct Outbox {
     pub orders: Vec<Order>,
     /// Why the last decision on a pull request came back, until there is another one.
     pub returned: HashMap<usize, Failure>,
+    /// What this window wrote down of that, or found written.
+    kept: HashMap<usize, Back>,
+    /// What earlier windows wrote down and has found no row yet. Nothing until it is read.
+    found: Option<Vec<Back>>,
     /// Security warnings found right before sending. They may not be among the comments here.
     warnings: HashMap<usize, Vec<Warning>>,
     /// The branch a pull request went into, for those that go into another one since.
@@ -274,7 +316,7 @@ pub struct Outbox {
 
 impl Default for Outbox {
     fn default() -> Outbox {
-        Outbox { rules: Rules::NOW, orders: Vec::new(), returned: HashMap::new(), warnings: HashMap::new(), moved: HashMap::new(), line: None, held: false, paused: false, left: None, next: 0 }
+        Outbox { rules: Rules::NOW, orders: Vec::new(), returned: HashMap::new(), kept: HashMap::new(), found: None, warnings: HashMap::new(), moved: HashMap::new(), line: None, held: false, paused: false, left: None, next: 0 }
     }
 }
 
@@ -299,9 +341,25 @@ impl Outbox {
         self.orders.iter().any(|o| matches!(o.stage, Stage::Failed(_)))
     }
 
-    /// Nothing that waits is sent anymore.
+    /// Nothing that waits is sent anymore. What came of an earlier try is still true.
     pub fn close(&mut self) {
-        self.orders.retain(|o| o.stage != Stage::Waiting);
+        for o in self.orders.extract_if(.., |o| o.stage == Stage::Waiting) {
+            self.returned.extend(o.job.before.map(|f| (o.at, f)));
+        }
+    }
+
+    /// There is no room for another one.
+    fn full(&self) -> bool {
+        self.orders.iter().filter(|o| o.active()).count() >= MOST
+    }
+
+    /// What the next window has to say about a row if this one ends now.
+    fn owed(&self, at: usize) -> Option<Failure> {
+        match self.of(at) {
+            Some(o) if o.stage == Stage::Sending => Some(Failure { what: UNSURE.into(), why: UNHEARD.into() }),
+            Some(o) => o.job.before.clone(),
+            None => self.returned.get(&at).cloned(),
+        }
     }
 
     /// Moves the countdowns on. Returns whether what is on screen changed, and when to come back.
@@ -402,14 +460,16 @@ impl App {
         if self.outbox.of(at).is_some() {
             return;
         }
-        if self.outbox.orders.iter().filter(|o| o.active()).count() >= MOST {
-            self.news = Some(format!("{MOST} decisions are on their way. Wait for one to arrive"));
+        if self.outbox.full() {
+            self.news = Some(no_room());
             return;
         }
         let Some(login) = self.github.inbox.as_ref().map(|i| i.login.clone()) else { return };
         let story = self.story(at);
         let requests = if let Act::Request(r) = &act { r.clone() } else { Vec::new() };
+        let only = crate::flow::only(g, &self.failed(at), &requests);
         let answer = Decision {
+            only,
             revision: story.map_or(0, |s| s.revision),
             verdict: if requests.is_empty() { Verdict::Approved } else { Verdict::Changes },
             requests,
@@ -420,6 +480,10 @@ impl App {
         let to = story.map_or_else(|| (g.repo.clone(), g.number), |s| (s.repo.clone(), s.pr));
         self.outbox.next += 1;
         let job = Job { id: self.outbox.next, pull: g.clone(), login, act, warned, accepted, before: self.outbox.returned.get(&at).cloned(), to, answer };
+        let request = matches!(job.act, Act::Request(_));
+        if request {
+            self.compare_from_now();
+        }
         self.resume(at);
         self.leave(|s| {
             // `z` is for this one now, not for something decided before it.
@@ -437,6 +501,11 @@ impl App {
             }
             s.outbox.orders.push(Order { at, job, stage: Stage::Waiting, left: WAIT, seen: None });
         });
+        // Also if it is the same as one that arrived before: this one hasn't.
+        if request {
+            self.drafts.entry(at).and_modify(|d| d.arrived = false);
+        }
+        self.settle_orders();
     }
 
     /// Takes a decision back before it is sent. Returns whether it was in time.
@@ -450,6 +519,7 @@ impl App {
             _ => format!("Undone. Nothing about #{n} was sent to GitHub"),
         });
         self.outbox.returned.extend(o.job.before.map(|f| (o.at, f)));
+        self.settle_orders();
         true
     }
 
@@ -487,6 +557,111 @@ impl App {
             };
             self.outbox.fail(i, why);
         }
+        self.settle_returned();
+        self.settle_orders();
+    }
+
+    /// Takes in why decisions of earlier windows came back, and lets go of what is no longer true.
+    fn settle_returned(&mut self) {
+        let Some((login, read, whole)) = self.github.inbox.as_ref().map(|i| (i.login.clone(), i.read, i.more == 0 && i.refused.is_none())) else { return };
+        let mut found = self.outbox.found.take().unwrap_or_else(|| {
+            let all = back(&self.root).into_values().filter_map(|v| serde_json::from_value::<Back>(v).ok());
+            all.filter(|b| b.at >= inbox::now().saturating_sub(OLD)).collect()
+        });
+        let (mut wait, mut over) = (Vec::new(), Vec::new());
+        // A row that this list left out, or that is another account's now, says nothing about whether it is
+        // still true: it is looked for again, as if this window had just opened.
+        let left: Vec<usize> = self.outbox.kept.iter().filter(|(at, b)| self.outbox.of(**at).is_none() && (b.login != login || !self.outbox.returned.contains_key(at))).map(|(at, _)| *at).collect();
+        for at in left {
+            self.outbox.returned.remove(&at);
+            let Some(b) = self.outbox.kept.remove(&at) else { continue };
+            if b.login == login && self.ended(at).is_some() { over.push(b) } else { found.push(b) }
+        }
+        for b in found {
+            let at = (0..self.prs.len()).find(|&at| self.on_github(at).is_some_and(|g| b.about(g)));
+            // The list may still be the one from before it came back.
+            let late = read >= b.at;
+            match at.and_then(|at| Some((at, self.on_github(at)?))) {
+                _ if b.login != login => wait.push(b),
+                // Another decision of this window is newer.
+                Some((at, _)) if self.outbox.kept.contains_key(&at) => {}
+                Some((at, _)) if matches!(self.status[at], Status::Agent | Status::Merged) => over.push(b),
+                // One that may have arrived is still not known after a push.
+                Some((at, g)) if b.failure.unsure() || g.head_sha == b.head => {
+                    self.outbox.returned.insert(at, b.failure.clone());
+                    self.outbox.kept.insert(at, b);
+                }
+                // It isn't open or doesn't wait for this person anymore, or it has new commits.
+                Some(_) if late => over.push(b),
+                None if late && whole => over.push(b),
+                _ => wait.push(b),
+            }
+        }
+        self.outbox.found = Some(wait);
+        let _ = write_back(&self.root, &[], &over);
+        for at in self.outbox.returned.keys().copied().collect::<Vec<_>>() {
+            let gone = match self.on_github(at) {
+                Some(g) => self.outbox.kept.get(&at).is_some_and(|b| !b.about(g)),
+                // A review that arrives takes it out of the list, and so does a merge.
+                None => self.ended(at).is_some() || whole && self.outbox.kept.get(&at).is_some_and(|b| read >= b.at),
+            };
+            if gone {
+                self.outbox.returned.remove(&at);
+            }
+        }
+    }
+
+    /// Once something about the orders changed: writes down why they came back, for the window that opens
+    /// next, and stops saying that there is no room if there is.
+    pub fn settle_orders(&mut self) {
+        if !self.outbox.full() {
+            self.news.take_if(|n| *n == no_room());
+        }
+        let (mut new, mut over) = (Vec::new(), Vec::new());
+        let rows: BTreeSet<usize> = self.outbox.returned.keys().chain(self.outbox.kept.keys()).copied().chain(self.outbox.orders.iter().map(|o| o.at)).collect();
+        for at in rows {
+            let was = self.outbox.kept.get(&at);
+            match self.outbox.owed(at) {
+                Some(f) if was.is_some_and(|b| b.failure == f) => {}
+                Some(failure) => {
+                    let sent = self.outbox.of(at).map(|o| &o.job.pull);
+                    let (Some(g), Some(i)) = (sent.or(self.on_github(at)), &self.github.inbox) else { continue };
+                    new.push((at, Back { repo: g.repo.clone(), number: g.number, login: i.login.clone(), head: g.head_sha.clone(), at: inbox::now(), failure }));
+                }
+                None => over.extend(was.map(|b| (at, b.clone()))),
+            }
+        }
+        let backs = |v: &[(usize, Back)]| v.iter().map(|(_, b)| b.clone()).collect::<Vec<_>>();
+        // If it can't be written this window still says it, and tries again with the next change.
+        if write_back(&self.root, &backs(&new), &backs(&over)).is_ok() {
+            over.iter().for_each(|(at, _)| _ = self.outbox.kept.remove(at));
+            self.outbox.kept.extend(new);
+        }
+    }
+
+    /// The app ends: hears how the requests that already left went, so that only the words of one that
+    /// didn't arrive are kept. If GitHub takes too long they are too: sending it again looks there first.
+    pub fn await_requests(&mut self) {
+        let end = Instant::now() + LAST;
+        while self.outbox.orders.iter().any(|o| o.stage == Stage::Sending && matches!(o.job.act, Act::Request(_))) && Instant::now() < end {
+            if !self.take_sent() {
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+        for i in 0..self.outbox.orders.len() {
+            if self.outbox.orders[i].stage == Stage::Sending {
+                self.keep_words(i);
+            }
+        }
+    }
+
+    /// Nobody knows whether a request arrived. GitHub can only tell by its words, so they stay as they
+    /// were sent, whatever would be offered now.
+    fn keep_words(&mut self, i: usize) {
+        let o = &self.outbox.orders[i];
+        if matches!(o.job.act, Act::Request(_)) {
+            self.drafts.entry(o.at).and_modify(|d| d.offered = false);
+        }
     }
 
     /// Takes in how the ones that were sent went. Returns whether there was any.
@@ -497,6 +672,11 @@ impl App {
             let Some(i) = self.outbox.orders.iter().position(|o| o.id() == d.id) else { continue };
             let (at, job) = (self.outbox.orders[i].at, self.outbox.orders[i].job.clone());
             let sent = d.end.is_ok();
+            if sent && matches!(job.act, Act::Request(_)) {
+                self.drafts.entry(at).and_modify(|d| d.arrived = true);
+            } else if d.end.as_ref().is_err_and(Failure::unsure) {
+                self.keep_words(i);
+            }
             // An agent that left the owner out may have its evidence with another repository by now.
             let same = self.on_github(at).is_none_or(|g| g.same(&job.pull));
             if same && !d.warnings.is_empty() {
@@ -529,21 +709,60 @@ impl App {
                 self.outbox.returned.extend(back.filter(|_| open).map(|f| (at, f)));
             }
             // Unless there are new commits or new evidence already, which nobody decided about.
-            let revision = self.story(at).map_or(0, |s| s.revision);
-            if sent && same && revision == job.answer.revision && !crate::stale(&job.answer, self.on_github(at)) {
+            if sent && same && self.counts(self.story(at), self.on_github(at), &job.answer) {
                 // Also when the answer could not be written: it is true on GitHub.
                 self.status[at] = crate::standing(true, Some(&job.answer), self.on_github(at));
                 self.asked[at] = job.answer.requests;
+            } else if sent {
+                // It's about something older than what is here now.
+                self.forget_made(at);
             }
             self.age_due = 0;
         }
         if any {
+            self.settle_orders();
             self.settle_selection();
             self.want();
             self.say_look();
         }
         any
     }
+}
+
+fn no_room() -> String {
+    format!("{MOST} decisions are on their way. Wait for one to arrive")
+}
+
+/// Why decisions came back, as it was written down. Each one is read apart, so one that another version
+/// wrote doesn't take the others with it.
+fn back(root: &Path) -> HashMap<String, Value> {
+    inbox::read(&root.join(BACK)).unwrap_or_default()
+}
+
+/// Writes down some, and takes out others unless another window wrote something newer about them.
+fn write_back(root: &Path, new: &[Back], over: &[Back]) -> io::Result<()> {
+    if new.is_empty() && over.is_empty() {
+        return Ok(());
+    }
+    let _lock = inbox::lock(root, "returned.lock")?;
+    let mut all = back(root);
+    for b in over {
+        if all.get(&b.key()).is_some_and(|v| Back::deserialize(v).is_ok_and(|there| there == *b)) {
+            all.remove(&b.key());
+        }
+    }
+    for b in new {
+        all.insert(b.key(), serde_json::to_value(b)?);
+    }
+    let old = inbox::now().saturating_sub(OLD);
+    all.retain(|_, v| v["at"].as_u64().is_none_or(|at| at >= old));
+    if all.is_empty() {
+        return match fs::remove_file(root.join(BACK)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
+    }
+    inbox::keep(root, BACK, &all)
 }
 
 const PUSHED: &str = "There are new commits since you looked. Look at them first.";
@@ -710,6 +929,9 @@ fn refusal(job: &Job, now: &Now) -> Option<String> {
     // The same commits are other changes there.
     if !was.base.is_empty() && is.base != was.base {
         return Some(format!("It goes into {} now, not into {}.", is.base, was.base));
+    }
+    if job.answer.solved(is) {
+        return Some("GitHub says that is solved already.".into());
     }
     if job.act != Act::Merge {
         return None;

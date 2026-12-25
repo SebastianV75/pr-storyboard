@@ -360,6 +360,9 @@ fn perf_shoot_and_png_decode() {
         let px_b_large = shoot::Pixels { size: [w, h], rgba: rgba_b_large };
         let mut ch_small_ms = Vec::new();
         let mut ch_large_ms = Vec::new();
+        // The page lost its lower half, with a part in it.
+        let px_b_short = shoot::Pixels { size: [w, h / 2], rgba: px_b_small.rgba[..(w * (h / 2) * 4) as usize].to_vec() };
+        let mut ch_short_ms = Vec::new();
         for run in 0..=5 {
             let t0 = Instant::now();
             let r1 = shoot::changed(&px_a, &px_b_small, 2.0);
@@ -370,13 +373,20 @@ fn perf_shoot_and_png_decode() {
             let r2 = shoot::changed(&px_a, &px_b_large, 2.0);
             let d2 = t1.elapsed().as_secs_f64() * 1000.0;
             assert!(!r2.is_empty());
+
+            let t2 = Instant::now();
+            let r3 = shoot::changed(&px_b_small, &px_b_short, 2.0);
+            let d3 = t2.elapsed().as_secs_f64() * 1000.0;
+            assert!(!r3.is_empty());
             if run > 0 {
                 ch_small_ms.push(d1);
                 ch_large_ms.push(d2);
+                ch_short_ms.push(d3);
             }
         }
         print_stats(&format!("shoot_changed_small_{tag}"), ch_small_ms, "ms");
         print_stats(&format!("shoot_changed_large_{tag}"), ch_large_ms, "ms");
+        print_stats(&format!("shoot_changed_short_{tag}"), ch_short_ms, "ms");
 
         // 3. Pair decode: UI-thread blocking (sync wait) vs non-blocking ImageCache::file dispatch
         let mut sync_pair_ms = Vec::new();
@@ -431,6 +441,7 @@ fn perf_inbox_200_stories_and_memory() {
     for i in 0..200u32 {
         let repo = ["harbor-web", "harbor-api", "harbor-mobile", "harbor-worker"][(i % 4) as usize];
         let s = Story {
+            owner: None,
             repo: repo.into(),
             pr: 3000 + i,
             title: format!("Story #{i}: improve checkout step"),
@@ -492,6 +503,7 @@ fn perf_inbox_200_stories_and_memory() {
         std::fs::write(folder.join("before-1.png"), rune::encode_png_rgba8(w, h, &b_rgba).unwrap()).unwrap();
         std::fs::write(folder.join("after-1.png"), rune::encode_png_rgba8(w, h, &a_rgba).unwrap()).unwrap();
         let s = Story {
+            owner: None,
             repo: "harbor-web".into(),
             pr: 4000 + i,
             title: format!("Large capture PR #{i}"),

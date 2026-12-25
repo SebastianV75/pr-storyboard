@@ -12,6 +12,23 @@ Findings are ordered by severity (12 total).
 
 ---
 
+## Status of finding 1
+
+Fixed for the keyboard and in the accessibility tree. The finding below keeps the original text, with the line numbers of the audited source. Every control it names answers to the keyboard on every sample PR that has it, at 1440x900 and 960x600.
+
+| Control | Now | Test in `src/tests.rs` |
+| --- | --- | --- |
+| Before and after divider (`compare`) | A slider that `Tab` reaches. Arrows move it by 5, Page Up and Page Down by 50, `Home` and `End` to the ends. It exposes its value as a number from 0 to 100 and in words, and assistive technology can step it or set it. | `the_divider_says_where_it_is_and_goes_where_it_is_told` |
+| Finding callouts (`chip-*`) | Named buttons that `Tab` reaches and `Enter` or `Space` presses. | `every_callout_and_flagged_metric_is_reached_with_tab_and_pressed` |
+| Metrics with a finding (`metric-*`) | The same, with both values and the change in the name. The other metrics do nothing when pressed, so they are text and not a `Tab` stop. | `every_callout_and_flagged_metric_is_reached_with_tab_and_pressed` |
+| Chart points (`chart-hit`) | A slider that goes point by point with the arrows, `Home` and `End`. The point it reads out is marked on the chart from the moment the keyboard reaches it, and the chart goes back to the last values when the keyboard leaves. | `a_chart_is_read_point_by_point_from_the_keyboard` |
+
+Side by side there is no divider, so `compare` is not a slider there. The callouts still work.
+
+Not verified: nobody has listened to these controls with a real screen reader (Orca or VoiceOver). The callouts sit inside the divider in the tree, and some screen readers skip what is inside a slider: check that first. The list of findings above the evidence leads to the same places.
+
+---
+
 ## Status of findings 7, 8, 10 and 11
 
 Fixed. The findings below keep the original text, with the line numbers of the audited source. The audit went from 258 `LabelInNameMismatch` and 17 `UnnamedImage` to none, over every sample PR and tab, both window sizes, side by side, and the confirm, merged and composing states.

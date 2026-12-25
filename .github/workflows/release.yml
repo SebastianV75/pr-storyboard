@@ -6,10 +6,10 @@
 #   gh workflow run release.yml --ref main
 #   gh workflow run release.yml --ref main -f notes="$(cat notes.md)"
 #
-# It PUBLISHES the release v<version> right away, without asking again, using the downloads that CI
-# already tested and built from this same commit on main. If CI is still running it waits for it;
-# if there are none (documentation-only commit, failed run, older than 30 days) it tests and
-# builds them here. It refuses to run if that version was already released.
+# It PUBLISHES the release v<version> right away, without asking again, after testing and building
+# the downloads from this same commit by calling ci.yml. (A CI run of a push to main only tests, so
+# it has no downloads to reuse; if that run is still going, this waits for it before building.)
+# It refuses to run if that version was already released.
 #
 # Immutable releases are on in this repository: once published, the files and the tag can't change
 # and the version number can't be used again. A mistake is fixed with a new version.

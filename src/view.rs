@@ -3,14 +3,15 @@
 use crate::capture;
 use crate::data::{Capture, Evidence, Met, Status};
 use crate::flow::{self, Group, Step};
-use crate::github::{self, Trouble};
+use crate::github::zones::{Reading, Touched, Zone};
+use crate::github::{self, Missed, Trouble, Unseen};
 use crate::outbox::{Failure, Stage};
 use crate::theme::*;
 use crate::ui::*;
-use crate::{App, evidence, published, request};
+use crate::{App, Reread, evidence, published, request};
 use rune::tok::motion;
 use rune::{Align, Anim, Curve, Cx, Edge, Effect, El, FocusGroupAxis, FocusGroupMove, GrowthSpec, Key, KeyEvent, LiveRegion, ScrollSpec, Span, Spring, Transition, Tx, col, el, memo, rich, row, text};
-use rune_kit::diff::{Annotation, DiffView, LineRef, Side};
+use rune_kit::diff::{Annotation, DiffLabel, DiffView, LineRef, Side};
 use rune_kit::{Kit, TextArea};
 
 /// How wide the sidebar is, and in a small window, where the evidence needs the room more.
@@ -56,6 +57,27 @@ pub fn walk(s: &mut App, by: i32, tx: &mut Tx) {
     tx.scroll_into_view_in(holder(s), row);
 }
 
+/// Page Up, Page Down, Home and End move the page of the open PR, wherever the focus is. Left to
+/// the window, they would move the first thing that scrolls, which is the list.
+pub fn turn_page(s: &App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let m = &ev.mods;
+    if !s.listed() || m.ctrl || m.alt || m.cmd || m.logo {
+        return false;
+    }
+    // In what is being written, Home and End are the ends of a line, and a long text has pages.
+    let writing = tx.text_focused();
+    let page = format!("detail-{}", s.pr().key());
+    match ev.key {
+        Key::PageUp | Key::PageDown if writing && s.note_scrolls.get() => return false,
+        Key::PageUp => tx.scroll_page(page, -1),
+        Key::PageDown => tx.scroll_page(page, 1),
+        Key::Home if !writing => tx.scroll_to_y(page, 0.0),
+        Key::End if !writing => tx.scroll_to_bottom_instant(page),
+        _ => return false,
+    }
+    true
+}
+
 /// The list the open PR is in.
 fn holder(s: &App) -> &'static str {
     if s.group(s.sel) == Some(Group::Waiting) { "waiting-list" } else { "list" }
@@ -76,6 +98,11 @@ fn hand_focus(tx: &mut Tx, key: String) {
     if tx.focus_visible() || tx.text_focused() {
         tx.focus_when_shown(key, true);
     }
+}
+
+/// Shows the row of the open PR, which may have come back far from where the list is.
+fn show_row(s: &App, tx: &mut Tx) {
+    tx.scroll_into_view_in(holder(s), open_row(s));
 }
 
 fn open_row(s: &App) -> String {
@@ -172,14 +199,15 @@ pub fn ask_captures(s: &mut App, tx: &mut Tx) {
     compose(s, tx);
     // A finding already asks for them. Without one, the words are here.
     if s.pr().findings.is_empty() && s.note.text.trim().is_empty() {
-        s.note = rune::TextEdit::new("Send the captures again. The image can't be opened.");
+        s.offer("Send the captures again. The image can't be opened.");
     }
 }
 
 /// Opens the PR on GitHub, in the browser.
 pub fn open_there(s: &mut App, tx: &mut Tx) {
-    let Some(url) = s.pr().github.map(|g| g.url.as_str()).filter(|u| u.starts_with(github::SITE)) else { return };
-    open_page(s, url, tx);
+    let ended = || s.ended(s.sel).map(|t| format!("{}{}/pull/{}", github::SITE, t.repo, s.pr().id));
+    let Some(url) = s.pr().github.map(|g| g.url.clone()).or_else(ended).filter(|u| u.starts_with(github::SITE)) else { return };
+    open_page(s, &url, tx);
 }
 
 pub fn open_page(s: &mut App, url: &str, tx: &mut Tx) {
@@ -208,6 +236,7 @@ pub fn undo(s: &mut App, tx: &mut Tx) {
         s.undo_calm = tx.clock() + crate::CALM;
         tx.announce(format!("Restored #{}", s.pr().id), LiveRegion::Polite);
         hand_focus(tx, open_row(s));
+        show_row(s, tx);
     }
 }
 
@@ -223,6 +252,7 @@ fn taken_back(s: &mut App, tx: &mut Tx) {
     s.calm = tx.clock() + crate::CALM;
     s.undo_calm = s.calm;
     hand_focus(tx, open_row(s));
+    show_row(s, tx);
 }
 
 /// Closes a card, and opens what it is about if asked to.
@@ -236,6 +266,7 @@ fn close_card(s: &mut App, id: u32, show: bool, tx: &mut Tx) {
     if show && s.group(at).is_some() {
         s.come_back(at);
         hand_focus(tx, open_row(s));
+        show_row(s, tx);
     }
 }
 
@@ -248,6 +279,7 @@ pub fn postpone(s: &mut App, tx: &mut Tx) {
     } else if s.later.len() < was {
         tx.announce(format!("#{} is back in the list", s.pr().id), LiveRegion::Polite);
         hand_focus(tx, "later".into());
+        show_row(s, tx);
     }
 }
 
@@ -272,12 +304,14 @@ fn copy_request(s: &mut App, tx: &mut Tx) {
     let there = p.github.map(|g| format!("\n{}", g.url)).unwrap_or_default();
     let asked: Vec<String> = s.asked[s.sel].iter().map(|a| format!("- {}", a.replace('\n', "\n  "))).collect();
     tx.copy(format!("{} #{}: {}{there}\n\n{}\n", p.repo, p.id, p.title, asked.join("\n")));
+    s.copied();
     s.news = Some("Request copied".into());
 }
 
 fn decide_again(s: &mut App, tx: &mut Tx) {
     s.decide_again();
     hand_focus(tx, open_row(s));
+    show_row(s, tx);
 }
 
 /// Closes the notice that is up. Undo stays on `z`.
@@ -358,6 +392,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     cx.focus_ring(2.0, 2.0, t.ring);
     let list_y = cx.window_layout_with("list", |r| r[1]).unwrap_or(0.0);
     s.list_top.set(cx.window_layout_with("list-rows", move |r| r[1] >= list_y).unwrap_or(true));
+    let tall = |key| cx.layout_with(key, |r| r[3]).unwrap_or(0.0);
+    s.note_scrolls.set(s.composing && tall("note/scroll/input") > tall("note/scroll") + 0.5);
     let small = w < 1100.0;
     let side_w = match (s.sidebar, small) {
         (false, _) => 8.0,
@@ -410,14 +446,22 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
 /// Lists and tabs jump to the one whose name starts with what is typed. Here letters are the app's
 /// shortcuts, wherever the focus is.
 fn letters_are_shortcuts(list: El) -> El {
-    list.on_key_preview(|s: &mut App, ev: &KeyEvent, tx: &mut Tx| {
-        let m = &ev.mods;
-        let letter = matches!(&ev.key, Key::Text(t) if !t.trim().is_empty()) && !(m.ctrl || m.alt || m.cmd || m.logo);
-        if letter {
-            crate::on_key(s, ev, tx);
-        }
-        letter
-    })
+    list.on_key_preview(shortcut_letter)
+}
+
+/// The same for a list that decides what the page shows. A click leaves the focus in it, and then the
+/// keys that move a page would open something else instead: the arrows are what walks it.
+fn page_keys_are_the_page(list: El) -> El {
+    list.on_key_preview(|s: &mut App, ev: &KeyEvent, tx: &mut Tx| turn_page(s, ev, tx) || shortcut_letter(s, ev, tx))
+}
+
+fn shortcut_letter(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let m = &ev.mods;
+    let letter = matches!(&ev.key, Key::Text(t) if !t.trim().is_empty()) && !(m.ctrl || m.alt || m.cmd || m.logo);
+    if letter {
+        crate::on_key(s, ev, tx);
+    }
+    letter
 }
 
 /// A line of the sidebar that opens something: an icon, words, and what comes after them.
@@ -472,7 +516,7 @@ fn sidebar(s: &App, t: &Theme, w: f32, h: f32) -> El {
         .pb(4.0)
         .gap(7.0)
         .child(text("To decide").role("heading").level(2).font(SMALL_MEDIUM).color(t.text_2).single_line())
-        .children((!s.github.connecting).then(|| text(s.count(Some(Group::Decide)).to_string()).font(SMALL).color(t.text_3)));
+        .children((!s.github.connecting).then(|| text(s.shown(Some(Group::Decide), s.repo).to_string()).font(SMALL).color(t.text_3)));
     let rows = if decide == 0 {
         col().w_full().px(18.0).pt(4.0).child(text(if s.github.connecting { "Reading GitHub" } else { "Nothing here" }).font(BODY).color(t.text_3))
     } else {
@@ -493,7 +537,7 @@ fn sidebar(s: &App, t: &Theme, w: f32, h: f32) -> El {
             let said = text(said).key("github-note").role("status").live_region(LiveRegion::Polite).font(if stuck { BODY } else { SMALL }).color(if stuck { t.text } else { t.text_2 }).wrap().w_full();
             under(t).child(col().w_full().gap(10.0).px(10.0).pt(10.0).pb(if stuck { 14.0 } else { 10.0 }).child(said).children(ways_out(s, t)))
         }))
-        .children((waiting > 0 || s.waiting_open).then(|| waiting_part(s, t, waiting, small, h)))
+        .children((waiting > 0 || s.waiting_open).then(|| waiting_part(s, t, s.shown(Some(Group::Waiting), s.repo), small, h)))
         .children(crate::update_view::notice(s, t))
         .child(foot(s, t))
 }
@@ -535,7 +579,7 @@ fn rows(s: &App, t: &Theme, title: &'static str, from: usize, count: usize, smal
     let (list_fp, _) = s.ensure_list_cache();
     let dark = t.dark;
     let scale = s.scale.get();
-    let mut e = letters_are_shortcuts(col()).key(if waiting { "waiting-rows" } else { "list-rows" }).role("listbox").label(title);
+    let mut e = page_keys_are_the_page(col()).key(if waiting { "waiting-rows" } else { "list-rows" }).role("listbox").label(title);
     if holder(s) == if waiting { "waiting-list" } else { "list" } {
         // F6 lands on the open PR, not on the buttons over the list.
         e = e.landmark_entry();
@@ -567,8 +611,9 @@ fn rows(s: &App, t: &Theme, title: &'static str, from: usize, count: usize, smal
                 let line = idx > 0 && !on && s.list_entry(from + idx - 1) != s.sel;
                 let (age, said, repo) = (p.age(), summary(s, i), short_name(s, p.repo));
                 let key = format!("pr-{}", p.key());
-                memo(&key, (dark, (on, line, small), s.status[i] as u8, (age.as_str(), said.as_str(), repo), p.uid(), s.arrived.contains(&i), scale.to_bits()), || {
-                    list_row(s, &t, i, repo, &said, line, small)
+                let mark = mark(s, i);
+                memo(&key, (dark, (on, line, small, s.mixed()), s.status[i] as u8, (age.as_str(), said.as_str(), repo, &mark), p.uid(), s.arrived.contains(&i), scale.to_bits()), || {
+                    list_row(s, &t, i, repo, &said, mark.as_ref(), line, small)
                 })
             },
         )
@@ -591,7 +636,7 @@ fn show_repos(s: &mut App, tx: &mut Tx) {
 /// Every repository, or only one.
 fn repos_menu(s: &App, t: &Theme, _: Menu) -> El {
     let item = |key: &str, label: &'static str, r: Option<&'static str>| {
-        let (on, n) = (s.repo == r, s.count_in(Some(Group::Decide), r));
+        let (on, n) = (s.repo == r, s.shown(Some(Group::Decide), r));
         menu_item(t, &format!("nav-{key}"), "menuitemradio", if on { Some(CHECK) } else { None }, label, Some(&n.to_string()))
             .label(format!("{label}, {n} to decide"))
             .checked(on)
@@ -644,10 +689,10 @@ fn see_examples(s: &mut App, on: bool, tx: &mut Tx) {
 /// What is nobody's turn here yet: folded, but never out of sight.
 fn waiting_part(s: &App, t: &Theme, n: usize, small: bool, h: f32) -> El {
     let open = s.waiting_open;
-    let after = row().gap(8.0).items_center().child(text(n.to_string()).font(SMALL).color(t.text_3).single_line().a11y_hidden()).child(keycap(t, "W", false).a11y_hidden());
+    let after = row().gap(8.0).items_center().children((n > 0).then(|| text(n.to_string()).font(SMALL).color(t.text_3).single_line().a11y_hidden())).child(keycap(t, "W", false).a11y_hidden());
     let head = nav(t, "waiting", if open { DOWN } else { RIGHT }, "Waiting", after)
-        .label(format!("Waiting, {n}"))
-        .help("Checks running, drafts, requests on their way and what you postponed")
+        .label(if n > 0 { format!("Waiting, {n}") } else { "Waiting".into() })
+        .help("Checks running, drafts, requests on their way, what you postponed, and what was merged or closed on GitHub in the last day")
         .expanded(open)
         .shortcut_hint("W")
         .on_press(toggle_waiting);
@@ -672,6 +717,9 @@ pub fn ago(age: &str) -> String {
 
 /// Why a PR waits, or nothing if it doesn't.
 fn waits(s: &App, i: usize) -> Option<String> {
+    if let Some(t) = s.ended(i).filter(|_| s.outbox.of(i).is_none()) {
+        return Some(if t.state == github::State::Merged { "Merged on GitHub" } else { "Closed on GitHub" }.into());
+    }
     if let Some(until) = s.later.get(&i) {
         return Some(format!("Postponed, {}", flow::back_in(until.saturating_sub(crate::inbox::now()))));
     }
@@ -679,6 +727,9 @@ fn waits(s: &App, i: usize) -> Option<String> {
         return Some(if o.stage == Stage::Waiting { "Decided. You can still undo it".into() } else { "On its way to GitHub".into() });
     }
     let who = s.worker(i);
+    if s.unread(i) {
+        return Some("New commits, request still unread".into());
+    }
     if let Some(told) = s.told(i).filter(|_| s.status[i] == Status::Agent).and_then(|t| t.short(who)) {
         return Some(told);
     }
@@ -692,7 +743,7 @@ fn summary(s: &App, i: usize) -> String {
         return why;
     }
     if let Some(f) = s.outbox.returned.get(&i) {
-        return format!("{}. {}", f.what, f.why);
+        return format!("{}. {}", f.what, github::brief(&f.why));
     }
     if let Some(f) = p.findings.first() {
         return f.title.into();
@@ -701,21 +752,114 @@ fn summary(s: &App, i: usize) -> String {
     v.truncate(1);
     // "Checks pass now. Checks pass." says it twice.
     let first = v.first().and_then(|n| n.split(' ').next()).unwrap_or_default().to_owned();
-    v.extend(flow::why(p, &s.failed(i)).into_iter().filter(|f| first.is_empty() || !f.contains(&first)));
+    v.extend(flow::why(p, &s.failed(i), s.touched(i).and_then(|t| changes(&t))).into_iter().filter(|f| first.is_empty() || !f.contains(&first)));
     flow::sentence(&v)
 }
 
+/// What a zone is called: in its label, and in a sentence.
+fn zone_names(z: Zone) -> (&'static str, &'static str) {
+    match z {
+        Zone::Auth => ("Auth", "auth"),
+        Zone::Database => ("Database", "database"),
+        Zone::Payments => ("Payments", "payments"),
+        Zone::Infra => ("Infra", "infrastructure"),
+    }
+}
+
+/// The first delicate file of a PR, by its name alone, and how many more of that zone there are.
+fn changes(t: &Touched) -> Option<String> {
+    let first = t.zones.first()?;
+    let name = first.files.first()?.rsplit('/').next()?;
+    Some(match first.count - 1 {
+        0 => format!("Changes {name}"),
+        n => format!("Changes {name} and {n} more"),
+    })
+}
+
+/// What the row of a PR says about its files: the label, and the same for a screen reader. Nothing
+/// when all were read and none is delicate, which is not the same as being safe.
+pub(crate) fn mark(s: &App, i: usize) -> Option<(String, String)> {
+    // One that GitHub doesn't list says it on its page alone.
+    s.on_github(i)?;
+    let t = s.touched(i)?;
+    if let Some(first) = t.zones.first() {
+        let label = match t.zones.len() - 1 {
+            0 => zone_names(first.zone).0.to_owned(),
+            n => format!("{} +{n}", zone_names(first.zone).0),
+        };
+        let all: Vec<&str> = t.zones.iter().map(|t| zone_names(t.zone).1).collect();
+        return Some((label, format!("touches {}", listed(&all))));
+    }
+    let said = match t.reading {
+        Reading::All => return None,
+        Reading::Part { read, of } => format!("{read} of {of} files"),
+        Reading::Renamed => "Renames not checked".into(),
+        Reading::Unread => "Files not read".into(),
+    };
+    let spoken = match t.reading {
+        Reading::Part { .. } => format!("only {said} checked"),
+        _ => said.to_lowercase(),
+    };
+    Some((said, spoken))
+}
+
+/// "a", "a and b" or "a, b and c".
+fn listed(v: &[&str]) -> String {
+    match v {
+        [rest @ .., last] if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => v.concat(),
+    }
+}
+
+/// What the page of the open PR says about its files, one line each.
+fn delicate(s: &App) -> Vec<String> {
+    let Some(t) = s.touched(s.sel) else { return Vec::new() };
+    let mut v: Vec<String> = t
+        .zones
+        .iter()
+        .map(|z| {
+            let more = z.count as usize - z.files.len();
+            let mut names: Vec<&str> = z.files.iter().map(String::as_str).collect();
+            let rest = format!("{more} more");
+            if more > 0 {
+                names.push(&rest);
+            }
+            format!("Touches {}: {}", zone_names(z.zone).1, listed(&names))
+        })
+        .collect();
+    const ALL: &str = "auth, database, payments and infrastructure";
+    match t.reading {
+        Reading::All => {}
+        Reading::Part { read, of } => v.push(format!("Only {read} of {of} files were checked for {ALL}")),
+        Reading::Unread => v.push(format!("The files could not be checked for {ALL}")),
+        // Opening it reads the old paths, so there is nothing to say until that fails.
+        Reading::Renamed if s.github.details.get(&s.sel).is_some_and(|d| d.trouble.is_some()) => v.push("The old paths of renamed files were not checked".into()),
+        Reading::Renamed => {}
+    }
+    v
+}
+
 /// Where it is, what it is and why it needs you, with a glimpse of the change if there are captures.
-fn list_row(s: &App, t: &Theme, i: usize, repo: &'static str, said: &str, line: bool, small: bool) -> El {
+#[allow(clippy::too_many_arguments)]
+fn list_row(s: &App, t: &Theme, i: usize, repo: &'static str, said: &str, mark: Option<&(String, String)>, line: bool, small: bool) -> El {
     let p = s.prs[i];
     let on = s.sel == i;
     let waits = s.group(i) == Some(Group::Waiting);
+    // Said on each row only when it could be taken for real work: alone, the foot says it.
+    let sample = s.mixed() && s.sample(i);
     let quiet = |x: String| text(x).font(MONO).color(t.text_3).single_line().a11y_hidden();
+    let tag = |key: &str, said: &str| text(said.to_owned()).key(format!("{key}-{}", p.key())).font(SMALL).color(t.text_2).single_line().px(5.0).radius(4.0).border(1.0, t.line).a11y_hidden();
+    let zone = mark.map(|(label, spoken)| {
+        let e = tag("zone", label);
+        // Only a zone needs saying where it comes from. The others already say what was not looked at.
+        if spoken.starts_with("touches") { e.help("Found by file path. A pull request without this label can still touch auth, data, payments or infrastructure.") } else { e }
+    });
+    let spoken = mark.map(|(_, spoken)| format!("{spoken}, ")).unwrap_or_default();
     let mut e = col()
         .key(format!("pr-{}", p.key()))
         .role("option")
         .label(format!("#{} {}. {said}", p.id, p.title))
-        .description(format!("{}, {} #{}, {}", if waits { "Waiting" } else { "To decide" }, p.repo, p.id, ago(&p.age())))
+        .description(format!("{}{}, {spoken}{} #{}, {}", if sample { "Sample, " } else { "" }, if waits { "Waiting" } else { "To decide" }, p.repo, p.id, ago(&p.age())))
         .checked(on)
         .focusable(true)
         .focus_selected(on)
@@ -750,6 +894,8 @@ fn list_row(s: &App, t: &Theme, i: usize, repo: &'static str, said: &str, line: 
                 // the repository gives way.
                 .child(text(format!("#{}", p.id)).key(format!("id-{}", p.key())).font(NUMBER).color(t.text).single_line().a11y_hidden())
                 .child(quiet(repo.into()).truncate().min_w(0.0).grow(1.0))
+                .children(sample.then(|| tag("sample", "Sample")))
+                .children(zone)
                 .child(text(p.age()).font(SMALL).color(t.text_3).single_line().a11y_hidden()),
         )
         .child(
@@ -790,9 +936,12 @@ fn empty(s: &App, t: &Theme) -> El {
     if s.github.connecting {
         return page("Reading GitHub", "Your open pull requests are on their way.".into());
     }
-    let (elsewhere, waiting, any_elsewhere) = (s.count_in(Some(Group::Decide), None), s.count(Some(Group::Waiting)), s.count_in(None, None));
-    if let Some(r) = s.repo.filter(|_| elsewhere > 0 || (waiting == 0 && any_elsewhere > 0)) {
-        let said = if elsewhere == 1 {
+    let (elsewhere, waiting, any_elsewhere) = (s.shown(Some(Group::Decide), None), s.count(Some(Group::Waiting)), s.shown(None, None));
+    // Samples are not counted among real PRs, but the way to them stays.
+    if let Some(r) = s.repo.filter(|_| elsewhere > 0 || (waiting == 0 && s.count_in(None, None) > 0)) {
+        let said = if any_elsewhere == 0 {
+            "Only samples are left in other repositories.".to_owned()
+        } else if elsewhere == 1 {
             "1 pull request is waiting for you in other repositories.".to_owned()
         } else if elsewhere > 1 {
             format!("{elsewhere} pull requests are waiting for you in other repositories.")
@@ -807,7 +956,11 @@ fn empty(s: &App, t: &Theme) -> El {
         }));
     }
     if waiting > 0 {
-        let said = if waiting == 1 { "1 pull request is waiting for something else.".to_owned() } else { format!("{waiting} pull requests are waiting for something else.") };
+        let said = match s.shown(Some(Group::Waiting), s.repo) {
+            0 => "Only samples are waiting.".to_owned(),
+            1 => "1 pull request is waiting for something else.".to_owned(),
+            n => format!("{n} pull requests are waiting for something else."),
+        };
         return page("Nothing to decide", said).child(button(t, "show-waiting", "Show waiting", Some("W"), false).on_press(|s: &mut App, tx: &mut Tx| {
             toggle_waiting(s, tx);
             hand_focus(tx, open_row(s));
@@ -840,6 +993,7 @@ fn headline(s: &App, t: &Theme, meta: El) -> El {
     let mut v = flow::facts(s.pr(), &s.failed(i));
     v.splice(0..0, waits(s, i));
     let since = s.since(i);
+    let touched = delicate(s);
     col()
         .key("headline")
         .w_full()
@@ -854,6 +1008,7 @@ fn headline(s: &App, t: &Theme, meta: El) -> El {
                 .child(meta),
         )
         .children((!since.is_empty()).then(|| text(format!("Since you last looked: {}", flow::sentence(&since))).key("since").font(BODY).color(t.text_2).wrap().pl(25.0)))
+        .children(touched.into_iter().enumerate().map(|(n, line)| text(line).key(format!("touched-{n}")).font(BODY).color(t.text_2).wrap_anywhere().w_full().pl(25.0)))
 }
 
 /// Warnings about security are never left behind a tab.
@@ -916,7 +1071,9 @@ fn outbox(s: &App, t: &Theme, room: f32) -> Option<El> {
         let mut card = row().key(format!("order-{id}")).min_h(38.0).pl(14.0).pr(5.0).py(4.0).gap(6.0).items_center().radius(10.0).fill(t.popover).border(1.0, t.line_strong);
         card = card.shadow(8.0, 24.0, rune::Color::BLACK.alpha(if t.dark { 0.5 } else { 0.12 })).max_w(room.min(460.0));
         // Only the words are read out, once for each step. The seconds would never let it finish.
-        let said = text(o.say()).key("order-said").role("status").live_region(LiveRegion::Polite).font(MEDIUM).color(t.text).wrap().min_w(0.0).shrink();
+        // One that came back says the rest on its page, and a long reason would cover it.
+        let said = if matches!(o.stage, Stage::Failed(_)) { github::brief(&o.say()) } else { o.say() };
+        let said = text(said).key("order-said").role("status").live_region(LiveRegion::Polite).font(MEDIUM).color(t.text).wrap().min_w(0.0).shrink();
         card = match &o.stage {
             Stage::Waiting => {
                 let left = if s.outbox.paused { "paused".into() } else { format!("in {} s", o.seconds()) };
@@ -948,7 +1105,7 @@ fn detail(s: &App, t: &Theme, k: &Kit, w: f32, inner: f32) -> El {
         .w(inner)
         .pt(20.0)
         .pb(if s.composing { 28.0 } else { 72.0 })
-        .child(text(p.title).role("heading").level(1).font(TITLE).color(t.text).wrap())
+        .child(text(p.title).key("page-title").role("heading").level(1).font(TITLE).color(t.text).wrap_anywhere())
         .child(headline(s, t, memo("detail-meta", (t.dark, p.uid(), age.as_str(), s.github.version), || meta(s, t))).mt(6.0))
         .children(s.outbox.returned.get(&s.sel).map(|f| came_back(t, f).mt(16.0)))
         .children(alarms(s, t).map(|e| e.mt(16.0)));
@@ -1180,7 +1337,7 @@ fn ask(s: &App, t: &Theme, w: f32) -> El {
 fn findings(s: &App, t: &Theme, half: bool) -> El {
     // One highlight that moves to the finding pointed at, in step with its mark on the evidence.
     let total = s.pr().findings.len();
-    let mut e = letters_are_shortcuts(col()).role("listbox").label("Findings").w_full().gap(FINDING_STEP - FINDING).focus_group().focus_group_axis(FocusGroupAxis::Vertical).on_focus_group_move(|s: &mut App, to: FocusGroupMove, tx: &mut Tx| point(s, to.index, tx)).child(
+    let mut e = page_keys_are_the_page(col()).role("listbox").label("Findings").w_full().gap(FINDING_STEP - FINDING).focus_group().focus_group_axis(FocusGroupAxis::Vertical).on_focus_group_move(|s: &mut App, to: FocusGroupMove, tx: &mut Tx| point(s, to.index, tx)).child(
         el().key("finding-focus")
             .pin(Some(0.0), Some(s.focus as f32 * FINDING_STEP), Some(0.0), None)
             .h(FINDING)
@@ -1335,9 +1492,16 @@ fn checks(s: &App, t: &Theme) -> El {
             None => "GitHub didn't say which checks there are".into(),
         }),
     };
+    let missed = match d.map(|d| d.missed) {
+        _ if old => None,
+        Some(Missed::Unread) => Some("Twoup couldn't read all the checks that fail. Look for the rest on GitHub".to_owned()),
+        Some(Missed::Replaced) => Some("GitHub still counts a check that failed before and was run again. None fails in its last run".into()),
+        _ => None,
+    };
+    let said = missed.or(said);
     let stuck = said.is_some() && d.is_some_and(|d| retry(d.trouble.as_ref()));
     let mut e = col().w_full().children(said.map(|w| text(w).key("checks-note").role("status").live_region(LiveRegion::Polite).font(BODY).color(t.text_2).wrap().pb(10.0)));
-    e = e.children(stuck.then(|| again(s, t, "checks-again", "Try again").mb(10.0)));
+    e = e.children(stuck.then(|| row().mb(10.0).child(again(s, t, "checks-again", "Try again"))));
     for (name, said, passed, url) in all {
         let mark = match passed {
             Some(true) => icon(CHECK, 16.0, t.green),
@@ -1372,11 +1536,11 @@ fn checks(s: &App, t: &Theme) -> El {
 /// What people and bots wrote about it on GitHub, newest first.
 fn notes(s: &App, t: &Theme) -> El {
     const MOST: usize = 8;
-    let all = s.github.details.get(&s.sel).map_or(&[][..], |d| &d.notes);
+    let (all, unseen) = s.github.details.get(&s.sel).map_or((&[][..], Unseen::Nothing), |d| (&d.notes, d.unseen));
     let mut e = col().w_full();
     // The page sends people here for the warnings it has no room for.
     let shown: Vec<_> = all.iter().enumerate().filter(|(i, n)| *i < MOST || n.alarm).map(|(_, n)| n).collect();
-    let more = all.len() - shown.len();
+    let more = all.len() - shown.len() + if let Unseen::Older(n) = unseen { n } else { 0 };
     for n in shown {
         e = e.child(
             row()
@@ -1390,7 +1554,14 @@ fn notes(s: &App, t: &Theme) -> El {
                 .children((!n.place.is_empty()).then(|| text(n.place.clone()).font(MONO.lh(19.0)).color(t.text_3).truncate().max_w(240.0))),
         );
     }
-    e.children((more > 0).then(|| text(format!("{more} more on GitHub")).font(SMALL).color(t.text_3).pt(10.0)))
+    e = e.children((more > 0).then(|| text(format!("{more} more on GitHub")).font(SMALL).color(t.text_3).pt(10.0)));
+    let unread = match unseen {
+        Unseen::Nothing => None,
+        // A warning among those would not be on this page.
+        Unseen::Older(n) => Some(format!("Twoup didn't read {n} of them, so look there for security warnings")),
+        Unseen::Newest => Some("Twoup couldn't read the newest comments. Look for them on GitHub".into()),
+    };
+    e.children(unread.map(|said| text(said).key("notes-unseen").font(BODY).color(t.text_2).wrap().pt(4.0)))
 }
 
 /// Whether asking again may help.
@@ -1416,23 +1587,57 @@ fn code_there(s: &App, t: &Theme, k: &Kit, w: f32) -> Option<El> {
     };
     let said = said.map(|w| text(w).key("code-note").role("status").live_region(LiveRegion::Polite).font(BODY).color(t.text_2).wrap());
     let said = said.into_iter().chain(retry(trouble).then(|| again(s, t, "code-again", "Try again")));
+    let new = s.reread.as_ref().filter(|_| files > 0).map(|r| new_code(t, r));
     Some(if files == 0 {
         col().key("code").w_full().h(150.0).px(16.0).gap(12.0).center().radius(9.0).fill(t.raised).border(1.0, t.line).children(said)
     } else {
-        col().w_full().gap(10.0).children(said).child(code(s, t, k, w))
+        col().w_full().gap(10.0).children(said).children(new).child(code(s, t, k, w))
     })
+}
+
+/// What is new in the code since the last look at it, and the way to see only that.
+fn new_code(t: &Theme, r: &Reread) -> El {
+    let mut v = Vec::new();
+    v.extend((r.added > 0).then(|| format!("{} added", count(r.added, "line"))));
+    v.extend((r.removed > 0).then(|| if r.added > 0 { format!("{} removed", r.removed) } else { format!("{} removed", count(r.removed, "line")) }));
+    let mut said = if v.is_empty() { "No line is new since you last looked at the code.".to_owned() } else { format!("New since you last looked at the code: {}.", v.join(", ")) };
+    if r.gone > 0 {
+        said.push_str(&format!(" {} you saw {} gone.", count(r.gone, "change"), if r.gone == 1 { "is" } else { "are" }));
+    }
+    let way = (!v.is_empty()).then(|| {
+        button(t, "code-new", if r.only { "Show all the code" } else { "Show only what's new" }, Some("L"), false).on_press(|s: &mut App| {
+            s.toggle_new_code();
+        })
+    });
+    row()
+        .w_full()
+        .flex_wrap()
+        .items_center()
+        .gaps(8.0, 14.0)
+        .child(text(said).key("code-since").role("status").live_region(LiveRegion::Polite).font(BODY).color(t.text_2).wrap().min_w(0.0).shrink())
+        .children(way)
+}
+
+fn count(n: usize, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
 
 fn code(s: &App, t: &Theme, k: &Kit, w: f32) -> El {
     let t2 = *t;
-    let there = || s.diffs[s.sel].files().iter().map(|f| f.hunks.iter().map(|h| h.lines.len() + 1).sum::<usize>() + 3).sum();
+    let there = || s.code().files().iter().map(|f| f.hunks.iter().map(|h| h.lines.len() + 1).sum::<usize>() + 3).sum();
     let lines: usize = if s.pr().github.is_some() { there() } else { s.pr().code.iter().map(|(_, a, b)| a.lines().count().max(b.lines().count()) + 5).sum() };
     let h = (lines as f32 * 21.0 + s.pr().notes.len() as f32 * 44.0).clamp(150.0, s.room.get()[1].max(460.0));
-    let diff = DiffView::new(|s: &App| &s.diffs[s.sel], |s: &mut App| {
-        let i = s.sel;
-        &mut s.diffs[i]
-    })
-    .key(format!("diff-{}", s.pr().key()))
+    let only = s.reread.as_ref().is_some_and(|r| r.only);
+    let mut diff = DiffView::new(App::code, App::code_mut).key(format!("diff-{}{}", s.pr().key(), if only { "-new" } else { "" }));
+    if only {
+        // What is folded away may well be changed, only not since the last look.
+        diff = diff.labels(|l| match l {
+            DiffLabel::UnchangedLines(n) | DiffLabel::UnmodifiedLines(n) => Some(format!("{} with nothing new", count(n as usize, "line"))),
+            DiffLabel::UnchangedLinesBefore { count: n, header } => Some(format!("{} with nothing new, then {header}", count(n as usize, "line"))),
+            _ => None,
+        });
+    }
+    let diff = diff
     .annotation(move |s: &App, a: &Annotation| {
         let i: usize = a.id.parse().unwrap_or(0);
         let f = &s.pr().findings[i];

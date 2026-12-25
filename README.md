@@ -50,15 +50,15 @@ Twoup is young. This is what to expect before you install it.
 
 ## Install
 
-**Linux** (x86_64, glibc 2.39 or newer) and **macOS 13 or newer** (Apple silicon and Intel). Downloads go on the [releases page](https://github.com/SebastianV75/twoup/releases). If it is still empty, [build from source](#build-from-source).
+**Linux** (x86_64, glibc 2.39 or newer) and **macOS 13 or newer** (Apple silicon and Intel). Downloads are on the [releases page](https://github.com/SebastianV75/twoup/releases), or you can [build from source](#build-from-source).
 
 ### Linux
 
 Unpack the `.tar.gz` and run the installer. It adds the `twoup` command and a launcher entry, for your user only. If your terminal does not find `twoup` afterwards, sign out and back in.
 
 ```sh
-tar -xzf twoup-0.1.0-linux-x86_64.tar.gz
-cd twoup-0.1.0-linux-x86_64
+tar -xzf twoup-0.2.0-linux-x86_64.tar.gz
+cd twoup-0.2.0-linux-x86_64
 ./install.sh
 ```
 
@@ -136,7 +136,7 @@ A few details:
 - **Which PR.** The repository, the number and the title come from the branch, with [GitHub CLI](https://cli.github.com). Without it, or from another folder, say them: `--repo harbor/harbor-web --pr 512 --title "Show the total on the pay button"`. `--pr` also takes the address of the PR.
 - **Captures.** `--before` and `--after` take a PNG the agent made, an HTML file, or a page address. For the last two the app takes the screenshot itself with an installed Chromium-based browser and an empty profile, so a page behind a login needs a PNG.
 - **What changed.** The two captures are compared and the parts that differ get an outline. An agent can name them instead with `--mark X,Y,W,H,LABEL`. If the captures look the same, both the agent and you are told. The agent is also told when it marks a part where nothing changed.
-- **Your answer.** `reply` prints `waiting`, `approved`, `merged`, or `changes` followed by your requests, one per line (further lines of the same request are indented). `merged` means you merged it on GitHub from Twoup; after `approved` it is still open there. Running `add` again sends a new revision and asks you again. The title, the request, the agent and the capture from before stay as they were unless they are sent again. Sending exactly the same before you answer changes nothing, so a retry is safe.
+- **Your answer.** `reply` prints `waiting`, `approved`, `merged`, `closed`, or `changes` followed by your requests, one per line (further lines of the same request are indented). `merged` means it was merged, from Twoup or on GitHub, and `closed` that it was closed on GitHub without merging: neither is open anymore. Twoup finds out while its window is open. After `approved` it is still to be merged. On somebody else's PR, a new commit after approving clears the approval in both the window and `reply` once Twoup reads it from GitHub (without a known commit, nothing is cleared). `reply` goes on giving a request for changes that the agent has not read, even if new commits arrive. New commits answer a request only if they arrive after the agent got it, by the list Twoup had then. Running `add` again sends a new revision and asks you again. The title, the request, the agent and the capture from before stay as they were unless they are sent again. The capture from after, the measurements and the named marks are not kept, because the new commit may have changed them: `add` says which ones it left out, so the agent can send them again. Sending exactly the same before you answer changes nothing, so a retry is safe. If you requested changes and the agent has not read them yet, `add` sends nothing and prints your request, so it is not lost.
 - **For scripts.** `--json` makes `add` and `reply` print JSON. The exit code is 0 when it is done or answered, 2 while nobody has answered, and 1 for an error, with the reason on stderr.
 
 `twoup help` lists every option.
@@ -150,7 +150,7 @@ When you request changes, Twoup sends your words to the T3 Code thread that crea
 - **What it needs.** The `t3` command on this machine with T3 Code running, and an agent that ran `twoup add` inside the project, which is how Twoup learns where that repository is.
 - **When.** Only when you request changes, after the time to undo it. Approving and merging send nothing. Each answer is sent once, also if you close the window and open it again. If the agent was already waiting with `twoup reply --wait`, it gets the answer there and nothing is sent.
 - **What is sent.** Your requests, the repository and number of the PR, the commit or revision you reviewed, and how to answer. Comments from GitHub are not included unless you put them in your request.
-- **When it can't.** Without T3 Code, with no thread for that PR, or with more than one, nothing is sent and your answer stays where `twoup reply` reads it. The same goes for a PR made by a subagent, which T3 Code doesn't list, and for a thread that is waiting for you to answer a question. If it was due more than a minute ago because the window was closed or the computer slept, Twoup reads GitHub first, so a request about an older commit doesn't go out. If sending is cut halfway, Twoup says it can't be sure and doesn't send it twice.
+- **When it can't.** Without T3 Code, with no thread for that PR, or with more than one, nothing is sent and your answer stays where `twoup reply` reads it. The same goes for a PR made by a subagent, which T3 Code doesn't list, and for a thread that is waiting for you to answer a question. If it was due more than a minute ago because the window was closed or the computer slept, Twoup reads GitHub first, so a request that is already solved, or about a PR that was closed, doesn't go out. One with newer commits does: the agent had not read it when it pushed them. If sending is cut halfway, Twoup says it can't be sure and doesn't send it twice.
 - **Turning it off.** Set `TWOUP_T3=off`. `TWOUP_T3` also takes the path of `t3` if it is somewhere unusual.
 
 ## Your GitHub pull requests
@@ -158,15 +158,17 @@ When you request changes, Twoup sends your words to the T3 Code thread that crea
 Install [GitHub CLI](https://cli.github.com) and sign in once with `gh auth login`. Twoup then lists your open PRs and the ones waiting for your review. `gh` keeps the login: Twoup never sees a token. The only things it writes to GitHub are the decisions you take in the window. The samples go away once your PRs are there. If you have none yet, *See examples* brings them back.
 
 - **To decide.** PRs you can act on now. Each one opens with a sentence of facts, such as "Checks fail: lint. Has conflicts. No captures.", and one main button. One without captures or measurements opens on its code, or on its checks if they fail. Security warnings are always in sight.
-- **Waiting.** Drafts, PRs whose checks are running, the ones your agent is working on and the ones you postponed. It is folded; `w` opens it.
+- **What needs care.** A PR whose files are about sign-in and permissions, the database, payments or infrastructure is labeled in the list, and its page names the files. Only the paths are read, so a PR without a label can still touch any of these: a secret leaked from an ordinary file, or a library bumped in a lock file, goes unmarked. The first 100 files are read. When there are more, the page says so, and the list does too if none of those matched. PRs that only an agent added, and that GitHub doesn't list for you, are not checked.
+- **Waiting.** Drafts, PRs whose checks are running, the ones your agent is working on and the ones you postponed. One with evidence that was merged or closed on GitHub says so here for a day. It is folded; `w` opens it.
 - **Merge.** `m` merges your own PR, with your default way of merging in that repository. If checks fail, are running or are missing, changes were requested, there is a security warning, it goes into another branch than before, or part of the PR could not be read, it says so and asks first. A PR with conflicts, a draft, or one that still needs a review can't be merged from here.
-- **Approve or request changes.** On somebody else's PR, `a` and `r` send your review to GitHub. If its code or comments could not be read yet, approving asks first.
-- **Ten seconds to undo.** What goes to GitHub waits ten seconds, with its Undo in sight. The countdown stops while the pointer is on it. Closing the window during that time sends nothing, then or later. After it is sent, Twoup can't undo it.
+- **Approve or request changes.** On somebody else's PR, `a` and `r` send your review to GitHub. If its code or comments could not be read yet, approving asks first. New commits after approving bring the PR back to decide and clear `approved` for `twoup reply` too, when Twoup sees them: GitHub only lists somebody else's PR while your review is requested. If you close the window with a request half written, or before it is sent, your words are there the next time you press `r` on that PR.
+- **Ten seconds to undo.** What goes to GitHub waits ten seconds, with its Undo in sight. The countdown stops while the pointer is on it. Closing the window during that time sends nothing, then or later. The PR is back under To decide. After it is sent, Twoup can't undo it.
 - **Only what you saw.** Right before sending, Twoup reads the PR again. If there are new commits, it goes into another branch, or there is a new reason not to merge, nothing is sent and the PR says why. If the connection drops while sending, Twoup looks at GitHub to find out what happened instead of sending it again.
-- **Ask for a fix.** For your own PR with conflicts, failing checks or requested changes, the request is already written. It stays off GitHub: your agent gets it in its T3 Code thread or reads it with `twoup reply`, and the PR waits until there are new commits.
+- **When it comes back.** The row and the page of the PR say why GitHub said no, or that nobody could confirm it, also after you close Twoup and open it again. It goes away when you decide about that PR again, when it is merged or closed or otherwise leaves your list, and after 60 days. New commits take a no away; one that may have arrived stays until you decide. Opening Twoup never sends anything.
+- **Ask for a fix.** For your own PR with conflicts, failing checks or requested changes, the request is already written. It stays off GitHub: your agent gets it in its T3 Code thread or reads it with `twoup reply`, and the PR waits until the agent has it and there are new commits after that. If you give it to the agent yourself with *Copy request*, that counts too. If you fix it yourself, press *Decide again*.
 - **What changed.** A PR you already looked at says what is new since then. One you are reading stays open while others come and go; it only leaves if it is closed on GitHub.
 - **Postpone.** `h` puts a PR off for a day, or until it has new commits. Press it again on that PR, under Waiting, to bring it back.
-- **Evidence.** What an agent sends with `twoup add` joins the PR with the same repository and number. `--repo` takes `owner/name`, or just `name` if only one listed repository is called that: when two are, it joins neither.
+- **Evidence.** What an agent sends with `twoup add` joins the PR with the same repository and number. `--repo` takes `owner/name`, or just `name` if only one listed repository is called that: when two are, it joins neither. In `twoup add` and `twoup reply`, `name` means the repository of the folder they run in: the one its pull requests go to on GitHub, which in a fork is the original. Evidence sent as `name` keeps whose it is, so both names find it. If nobody knows whose it is, each name keeps its own, and a note tells you when the other has a request nobody read. If `name` could be more than one, both commands ask which.
 - **What was asked.** A PR linked to an issue shows it in the words of whoever wrote it, with its link. If the description links to Linear, you get the link: Twoup can't read Linear. Without either, it says that what you read is the PR's own description.
 - **Captures published on GitHub.** The artifacts an agent published on the PR, as with `gh pr-artifact publish`, show up under *Artifacts* without running anything else, and you don't need that extension to see them. Two captures are compared only when the page says which one is from before; any other is shown on its own. Each document says who published it and for which commit, and tells you if that isn't the current one. What was sent with `twoup add` comes first.
 - **What a page can do.** Nothing: Twoup takes its PNG, JPEG and WebP pictures and some of its words, never runs its scripts, and loads nothing from other servers. The rest is one *Open on GitHub* away. It reads up to 30 documents, 120 pictures and 160 MB per PR.
@@ -190,7 +192,10 @@ While you are not using the window, Twoup tells you when a pull request needs yo
 | Key | Action |
 | --- | --- |
 | `j` / `k` | Next / previous PR |
+| `PgUp` / `PgDn` | Read up / down the open PR, a page at a time |
+| `Home` / `End` | Start / end of the open PR |
 | `n` | Next finding, and the spot that shows it; without findings, the next part that changed |
+| `l` | Only the code that is new since you last looked at it, or all of it |
 | `←` / `→` | Previous / next capture published on GitHub |
 | `b` | Flip between before and after |
 | `s` | Slider or side by side |
@@ -225,7 +230,7 @@ Later: a phone companion, the few diff lines behind each issue, a log of what th
 
 - [Concept](docs/CONCEPT.md): the four questions every PR should answer, and the research behind them.
 - [Performance](docs/PERFORMANCE.md): measurements, budgets and how to reproduce them.
-- [Accessibility](docs/ACCESSIBILITY.md): the audit, with the status of its findings.
+- [Accessibility](docs/ACCESSIBILITY.md): the audit, with notes on findings fixed since.
 - [Review rules and test cases](docs/EVALS.md): the plan for verdicts, which no code runs yet.
 
 ## Contributing

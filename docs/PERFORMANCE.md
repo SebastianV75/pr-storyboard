@@ -6,6 +6,36 @@ All runtime and benchmark numbers are the **median of 5 runs** (after 1 warmup) 
 
 ---
 
+## Walking 20 Pull Requests: Fewer Captures Read at Once
+
+Rune holds a whole compressed PNG in memory while it decodes it, and decodes up to four at once. Walking 20 pull requests of `2880×1800` captures read the open pair and the row pictures of the list at the same time: four PNGs of 20 MiB add about 80 MiB.
+
+The open pull request's captures are now read first and the row pictures wait for them. At most two files and 16 MiB of compressed bytes are read at once, so a file over 16 MiB is read alone. A capture left behind by moving to another pull request counts until its decoding ends.
+
+**In a real window** (shipping release build, Sway without a screen, `1440×900`, 1×, 20 pull requests with captures of 20 MiB, 19 presses of `j` 150 ms apart, 1 warmup + 5 runs, before and after in turns, `2a42e94` before):
+
+| Peak `VmHWM` | Median `[min–max]` | Runs |
+| --- | --- | --- |
+| Before | `281.9 MiB` `[276.9–292.2]` | `292.2, 281.9, 281.0, 285.2, 276.9` |
+| After | `221.1 MiB` `[208.9–223.6]` | `208.9, 221.1, 221.9, 221.0, 223.6` |
+
+That is 61 MiB less, and **still 21 MiB over the 200 MiB budget**. Other builds were running during the first runs; the last two of each were on a quieter machine. The walk is not what is left: the peak is already `216` to `221 MiB` about 2 seconds after opening, before any key (#123). The first run of a new build is higher, `293 MiB`, and `353 MiB` before.
+
+**Without a window** (Rune's headless host, release build with `rune/tooling,rune/frame-profile`, 1×, `--frames 1200 --fps 120 --realtime`, 1 warmup + 5 runs, before and after in turns, `2a42e94` before):
+
+| Peak `VmHWM`, median `[min–max]` | Before | After |
+| --- | --- | --- |
+| 20 MiB PNGs, `1440×900` | `233.1 MiB` `[232.7–235.2]` | `170.9 MiB` `[170.8–171.4]` |
+| 20 MiB PNGs, `2400×1350` | `250.4 MiB` `[248.3–251.0]` | `185.4 MiB` `[184.9–185.5]` |
+| 56 KiB PNGs, `1440×900` | `170.1 MiB` `[169.5–170.6]` | `166.4 MiB` `[166.0–167.8]` |
+| 56 KiB PNGs, `2400×1350` | `204.8 MiB` `[204.6–205.5]` | `180.0 MiB` `[179.9–186.8]` |
+
+- **Frames are slower while the pictures arrive**, because the list is drawn again more times. The p95 goes from `1.5` to `2.0 ms` and from `1.7` to `2.8 ms` with 20 MiB PNGs, and from `0.7` to `1.7 ms` and from `0.8` to `2.4 ms` with 56 KiB ones. The budget is `8 ms`.
+- Row pictures of 20 MiB take longer to appear, since they are read one at a time.
+- The picture at the end of the walk is the same, pixel by pixel.
+
+---
+
 ## Published Captures and Linked Issues: What They Add
 
 Both are read from GitHub on other threads, so the window never waits for them.
@@ -217,10 +247,10 @@ Decoding a single pair of `2880×1800` PNG captures (even simple UI screenshots 
 | Launch to mapped window (warm, Wayland) | `< 100 ms` | `34.6–46.2 ms` | Pass |
 | Idle CPU over 3 s (all threads, 200 stories) | `< 1.0%` (`< 30 ms` / 3 s, `0` ticks median) | `6.75 ms` (0.23% CPU, `0` ticks) | Pass |
 | Settled `VmRSS` at rest (200 stories) | `< 160 MiB` | `134.6 MiB` | Pass |
-| Peak `VmHWM` walking 20 PRs with `2880×1800` captures, `--realtime` | `< 200 MiB` | `156.0 MiB` at 1×, `192.4 MiB` at 1.6×; now `266.5 MiB` headless (`245.1 MiB` before it), `286.5 MiB` in a large window | Over |
+| Peak `VmHWM` walking 20 PRs with `2880×1800` captures, `--realtime` | `< 200 MiB` | `221.1 MiB` in a real window (`281.9` before) and `170.9` to `185.4 MiB` without one, with 20 MiB PNGs | Over in a real window |
 | Stripped release binary size | `< 38 MiB` | `34.56 MiB` | Pass |
 | `shoot::open` (`2880×1800` PNG) | `< 20 ms` | `15.94 ms` | Pass |
-| `shoot::changed` (`2880×1800`) | `< 4.0 ms` | `0.96–2.47 ms` | Pass |
+| `shoot::changed` (`2880×1800`) | `< 4.0 ms` | `0.96–2.47 ms` before it followed what moved. It now takes 2 to 3 times as long, compared on a busy machine | Not measured again on a quiet machine. Only `twoup add` calls it |
 | 5,000-line diff scroll p95 | `< 8.0 ms` | `3.37 ms` | Pass |
 | 5,000-line diff first open frame | `< 16.0 ms` | `10.48 ms` | Pass (over 8 ms 120 Hz target) |
 
@@ -289,7 +319,7 @@ Build the shipping release binary (`cargo build --release`). Launch with `TWOUP_
 
 ### 4. Stress Benchmarks (500 PRs, 5k Diff, 2560×1600 / 2880×1800 PNGs, 200 Stories, 20-PR Memory Walk)
 
-All stress and real-capture micro-benchmarks live in `src/perf_tests.rs` (compiled only under `#[cfg(test)]`, marked `#[ignore]` so `cargo test` stays sub-second):
+All stress and real-capture micro-benchmarks live in `src/perf_tests.rs` (compiled only under `#[cfg(test)]`, marked `#[ignore]` so a plain `cargo test` skips them):
 
 ```sh
 CARGO_PROFILE_RELEASE_LTO=off cargo test --release perf_ -- --ignored --nocapture --test-threads=1

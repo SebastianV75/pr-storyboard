@@ -1,6 +1,7 @@
 //! What agents run: `add` puts a PR in the inbox with its captures, `reply` reads the answer.
 
-use crate::github;
+use crate::answer::{Got, Known};
+use crate::github::{self, State};
 use crate::here::{self, Found};
 use crate::inbox::{self, Decision, Number, Region, Shot, Story, Verdict};
 use crate::{link, service, setup, shoot, wake};
@@ -34,26 +35,33 @@ add
                               the parts that changed are found by comparing. Don't guess the numbers.
   --size WIDTHxHEIGHT         Window size for HTML and addresses; 1280x800 if left out
   --repo OWNER/NAME --pr NUMBER --title TEXT
-                              Which PR. Left out, they come from the branch you are on, with gh.
+                              Which PR; --pr also takes its address. Left out, they come from the
+                              branch you are on, with gh.
   --agent NAME                Who made the PR; most agents are recognized
   --json                      Print the result as JSON
 
 It needs --after, a --metric, or both. Twoup keeps its own copy of the captures. Sending again makes a
 new revision, which asks the person again: what you leave out of --title, --ask, --agent and --before
-stays as it was (--before \"\" removes it). Sending the same twice before an answer changes nothing.
+stays as it was (--before \"\" removes it). --after, --metric and --mark are not kept, since a new commit
+may have changed them: send again those that still count, in one add. It says which ones it left out.
+Sending the same twice before an answer changes nothing.
+While a request for changes is unread, add sends nothing and prints it: read it with reply first.
 ";
 
 const REPLY: &str = "\
 reply
   --wait SECONDS              Wait for an answer up to this long
-  --repo OWNER/NAME --pr NUMBER   Which PR. Left out, they come from the branch you are on, with gh.
+  --repo OWNER/NAME --pr NUMBER   Which PR; --pr also takes its address. Left out, they come from the
+                              branch you are on, with gh.
   --json                      Print {\"repo\", \"pr\", \"answer\", \"requests\", \"revision\"} as JSON; an answer
-                              names its revision, \"waiting\" does not
+                              names its revision; \"waiting\", \"closed\" and a merge found on GitHub
+                              do not
 
-reply prints \"waiting\", \"approved\", \"merged\", or \"changes\" followed by one request per line. A
-request that takes several lines goes on with two spaces in front. The answer is about the last
+reply prints \"waiting\", \"approved\", \"merged\", \"closed\", or \"changes\" followed by one request per
+line. A request that takes several lines goes on with two spaces in front. \"merged\" and \"closed\" mean
+the pull request is no longer open on GitHub. The answer is about the last
 revision you sent. It also prints what was decided about a pull request on GitHub that nobody
-sent evidence for.
+sent evidence for. On somebody else's pull request, a new commit after approving clears it here too.
 ";
 
 const SETUP: &str = "\
@@ -84,8 +92,10 @@ branch of the pull request, after opening it:
    If it prints a warning, fix that and run it again.
 2. twoup reply --wait 600
    If your tool stops commands sooner, wait less and run it again while it says \"waiting\".
-   \"changes\": make them, push, and run add with --after; it remembers the rest.
+   \"changes\": make them, push, and run add with --after and any --metric, measured again; it keeps
+   --ask and --before, and says what else it left out.
    \"approved\": it is still open; merging is up to the person. \"merged\": they merged it.
+   \"closed\": it was closed without merging; stop there.
 
 Without gh, add --repo OWNER/NAME --pr NUMBER --title TITLE. reply also works for a pull request
 you sent nothing for; there, a request stays until Twoup reads your push, about a minute: do it once.";
@@ -106,8 +116,8 @@ pub fn run(args: &[String]) -> Option<i32> {
     let asks = wants_help(rest);
     let done = match first.as_str() {
         word @ ("add" | "reply" | "setup") if asks => Ok((0, help(Some(word)))),
-        "add" => add(rest, &inbox::root()).map(|s| (0, s)),
-        "reply" => return Some(hand_over(rest, &inbox::root(), &mut io::stdout().lock()).unwrap_or_else(failed)),
+        "add" => add_from(rest, &inbox::root(), here::owner(Path::new(".")).as_deref(), &mut io::stderr()).map(|s| (0, s)),
+        "reply" => return Some(hand_over_from(rest, &inbox::root(), here::owner(Path::new(".")).as_deref(), &mut io::stdout().lock(), &mut io::stderr()).unwrap_or_else(failed)),
         "setup" => env::current_dir().map_err(|e| format!("can't tell which folder this is: {e}")).and_then(|at| setup::run(rest, &at, &mut ask)),
         "guide" => Ok((0, GUIDE.into())),
         // What windows run, not people. They print nothing of their own.
@@ -117,9 +127,44 @@ pub fn run(args: &[String]) -> Option<i32> {
         "version" | "--version" | "-V" => Ok((0, format!("twoup {}", env!("CARGO_PKG_VERSION")))),
         // A mistyped command must not open a window and leave an agent waiting on it.
         word if !word.starts_with('-') => Err(format!("unknown command {word}; see twoup help")),
-        _ => return None,
+        _ => match window_takes(args) {
+            Ok(()) => return None,
+            Err(e) => Err(e),
+        },
     };
     Some(done.and_then(|(code, said)| say(&mut io::stdout().lock(), &said).map(|_| code)).unwrap_or_else(failed))
+}
+
+/// Where `--keys` can draw.
+const CORNERS: [&str; 6] = ["bottom-left", "bottom", "bottom-right", "top-left", "top", "top-right"];
+
+/// Refuses what the window would ignore. Its options are Rune's, and a release build has none.
+fn window_takes(args: &[String]) -> Result<(), String> {
+    use rune::tooling::{FlagValue, flags};
+    let mut rest = args.iter().peekable();
+    while let Some(arg) = rest.next() {
+        match flags().iter().find(|f| f.name == arg || f.short == Some(arg)).map(|f| f.value) {
+            Some(FlagValue::Required(_)) => {
+                rest.next();
+            }
+            // Rune takes only a corner here, and opens the window over anything else.
+            Some(FlagValue::Optional(_)) if arg == "--keys" => {
+                if let Some(v) = rest.next_if(|v| !v.starts_with("--"))
+                    && !CORNERS.contains(&v.as_str())
+                {
+                    return Err(format!("--keys takes {}, not {v}", CORNERS.join(", ")));
+                }
+            }
+            Some(FlagValue::Optional(_)) => {
+                rest.next_if(|v| !v.starts_with("--"));
+            }
+            Some(_) => {}
+            // Finder on macOS adds this one when it opens an app.
+            None if arg.starts_with("-psn_") => {}
+            None => return Err(format!("unknown {} {arg}; see twoup help", if arg.starts_with('-') { "option" } else { "command" })),
+        }
+    }
+    Ok(())
 }
 
 fn failed(e: String) -> i32 {
@@ -148,13 +193,21 @@ fn quiet(done: Result<(), String>) -> i32 {
     done.map_or_else(failed, |()| 0)
 }
 
-/// Prints the answer. Only once it is out has the agent got it, and needn't be told.
+#[cfg(test)]
 pub fn hand_over(args: &[String], root: &Path, out: &mut impl Write) -> Result<i32, String> {
-    let (code, said, read) = read_reply(args, root)?;
+    hand_over_from(args, root, None, out, &mut io::sink())
+}
+
+/// Prints the answer. Only once it is out has the agent got it, and needn't be told. `at` is the
+/// repository of the folder this runs in, and `err` takes what isn't the answer.
+pub fn hand_over_from(args: &[String], root: &Path, at: Option<&str>, out: &mut impl Write, err: &mut impl Write) -> Result<i32, String> {
+    let (code, said, read) = read_reply(args, root, at, err)?;
+    // Looked up before it is out: what the agent pushes once it has it comes after.
+    let read = read.map(|(dir, d)| (wake::commit(root, &dir, &d), dir, d));
     if say(out, &said)?
-        && let Some((dir, d)) = read
+        && let Some((commit, dir, d)) = read
     {
-        wake::heard(&dir, &d);
+        wake::heard(&dir, &d, commit);
     }
     Ok(code)
 }
@@ -219,14 +272,15 @@ fn one<'a>(p: &[(&str, &'a str)], name: &str) -> Option<&'a str> {
 /// The repository and number that were given, each if it was.
 fn given(p: &[(&str, &str)]) -> Result<(Option<String>, Option<u32>), String> {
     let repo = match one(p, "repo") {
-        Some(r) if r.contains("://") || r.starts_with("git@") => Some(here::name(r).ok_or("--repo takes OWNER/NAME, such as --repo acme/shop")?),
+        Some(r) if here::address(r) => Some(here::name(r).ok_or("--repo takes OWNER/NAME, such as --repo acme/shop")?),
         r => r.map(str::to_owned),
     };
     let Some(v) = one(p, "pr") else { return Ok((repo, None)) };
     if let Some((r, n)) = here::link(v) {
         return match repo {
             Some(repo) if !here::same(&repo, &r) => Err(format!("--pr is in {r}, and --repo says {repo}; leave --repo out")),
-            repo => Ok((repo.or(Some(r)), Some(n))),
+            // The address has the owner that the name may lack.
+            _ => Ok((Some(r), Some(n))),
         };
     }
     let s = v.strip_prefix('#').unwrap_or(v);
@@ -234,7 +288,7 @@ fn given(p: &[(&str, &str)]) -> Result<(Option<String>, Option<u32>), String> {
         .then(|| s.parse::<u32>().ok())
         .flatten()
         .filter(|&n| n > 0)
-        .ok_or_else(|| format!("--pr takes a number or the address of a pull request, not {v}"))?;
+        .ok_or_else(|| format!("--pr takes a number or the address of a pull request, such as --pr 12, not {v}"))?;
     Ok((repo, Some(n)))
 }
 
@@ -251,13 +305,18 @@ fn which(p: &[(&str, &str)]) -> Result<(String, u32, Option<Found>), String> {
             let found = here::pull(at, None, None).map_err(|why| format!("--pr is missing, and {why}. Add --pr NUMBER{}", if repo.is_none() { " --repo OWNER/NAME" } else { "" }))?;
             match repo {
                 Some(repo) if !here::same(&repo, &found.repo) => Err(format!("--pr is missing, and this branch is of {}, not {repo}; add --pr NUMBER", found.repo)),
-                repo => Ok((repo.unwrap_or_else(|| found.repo.clone()), found.pr, Some(found))),
+                _ => Ok((found.repo.clone(), found.pr, Some(found))),
             }
         }
     }
 }
 
+#[cfg(test)]
 pub fn add(args: &[String], root: &Path) -> Result<String, String> {
+    add_from(args, root, None, &mut io::sink())
+}
+
+pub fn add_from(args: &[String], root: &Path, at: Option<&str>, err: &mut impl Write) -> Result<String, String> {
     let p = pairs(args, &["repo", "pr", "title", "ask", "agent", "after", "before", "size", "mark", "metric", "metric-up", "json"])?;
     let size = match one(&p, "size") {
         None => [1280, 800],
@@ -273,20 +332,24 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
     }
     let mut metrics = Vec::new();
     for (n, v) in p.iter().filter(|(n, _)| n.starts_with("metric")) {
-        let m = metric(v).ok_or_else(|| format!("--{n} takes NAME,BEFORE,AFTER,UNIT with plain numbers, such as \"Page load,840,310,ms\", not {v}"))?;
+        let m = metric(v).ok_or_else(|| format!("--{n} takes NAME,BEFORE,AFTER,UNIT with plain numbers without thousands separators and a point for decimals, such as \"Page load,1234,310,ms\", not {v}"))?;
         metrics.push(Number { up: *n == "metric-up", ..m });
     }
     let (before, after) = (one(&p, "before"), one(&p, "after"));
     if after.is_none() && (before.is_some() || metrics.is_empty()) {
         return Err("--after is missing: a PNG, an HTML file or a page address. Without captures, send a --metric".into());
     }
-    let (repo, pr, found) = which(&p)?;
-    // Match existing case for an owner/name, but never let a short name hijack another owner's PR.
-    let repo = if repo.contains('/') { inbox::whole(root, &repo, pr)? } else { repo };
-    let repo = repo.as_str();
+    if let Some(r) = one(&p, "repo").filter(|r| !here::address(r) && !here::possible(r)) {
+        return Err(format!("--repo takes OWNER/NAME, such as --repo acme/shop, not {r}"));
+    }
+    let (given, pr, found) = which(&p)?;
     if let Some(f) = found.as_ref().filter(|f| !f.open) {
         return Err(format!("{} #{}, the pull request of this branch, is closed. Open another one, or say which with --pr NUMBER", f.repo, f.pr));
     }
+    // Held until the end: another add of this pull request takes its revision and file names from this one.
+    let _turn = turn(root, &given, pr).map_err(|e| format!("can't wait for other adds of {given} #{pr}: {e}"))?;
+    let place = inbox::place(root, &given, pr, at)?;
+    let repo = place.new.as_deref().unwrap_or(&place.repo);
     let old = Story::load(root, repo, pr);
     // What was said before still counts.
     let title = match (one(&p, "title"), &old, found) {
@@ -302,20 +365,26 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
         .map(str::to_owned)
         .or_else(|| Some(old.as_ref()?.agent.clone()))
         .or_else(|| here::agent().map(str::to_owned))
-        .unwrap_or_else(|| "An agent".into());
+        .unwrap_or_else(|| inbox::UNNAMED.into());
 
-    let dir = inbox::folder(root, repo, pr);
+    let dir = inbox::room(root, repo, pr);
     fs::create_dir_all(&dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
-    let was = old.as_ref().and_then(|s| s.before.as_ref()).filter(|_| after.is_some() && !p.iter().any(|(n, _)| *n == "before"));
-    let was = was.map(|s| dir.join(Path::new(&s.file).file_name().unwrap_or_default()).display().to_string()).filter(|f| Path::new(f).is_file());
-    let before = before.or(was.as_deref());
+    let removed = before.is_none() && p.iter().any(|(n, _)| *n == "before");
+    let had = old.as_ref().and_then(|s| s.before.as_ref()).filter(|_| before.is_none() && !removed);
+    let was = had.map(|s| (dir.join(Path::new(&s.file).file_name().unwrap_or_default()), s.size)).filter(|(f, _)| f.is_file());
+    let from = was.as_ref().map(|(f, _)| f.display().to_string());
+    // Without a capture to compare it with, it is only kept for the next one.
+    let before = before.or(from.as_deref()).filter(|_| after.is_some());
     let revision = old.as_ref().map_or(1, |s| s.revision + 1);
     // New names each time, so the window never shows a file while it is being replaced.
     let take = |from: Option<&str>, side: &str| -> Result<Option<(Shot, shoot::Pixels, f32)>, String> {
         let Some(from) = from else { return Ok(None) };
         let file = format!("{side}-{revision}.png");
         let to = dir.join(&file);
-        match shoot::capture(from, &to, size).and_then(|scale| Ok((shoot::open(&to).map_err(|_| format!("{from} is not an image; pass a PNG, an .html file or an http(s) address"))?, scale))) {
+        match shoot::capture(from, &to, size).and_then(|scale| Ok((shoot::open(&to).map_err(|_| match shoot::too_large(&to) {
+            Some(why) => format!("{from} is too large: {why}"),
+            None => format!("{from} is not an image; pass a PNG, an .html file or an http(s) address"),
+        })?, scale))) {
             Ok((px, scale)) => Ok(Some((Shot { file, size: px.size }, px, scale))),
             Err(e) => {
                 let _ = fs::remove_file(&to);
@@ -329,6 +398,12 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
         (b.join().unwrap_or_else(|_| Err("the capture failed".into())), a)
     });
     let (b, a) = (b?, a?);
+    let mut kept = b.as_ref().map(|b| b.0.clone());
+    if let Some((from, size)) = was.as_ref().filter(|_| after.is_none()) {
+        let file = format!("before-{revision}.png");
+        fs::copy(from, dir.join(&file)).map_err(|e| format!("can't keep the capture from before: {e}"))?;
+        kept = Some(Shot { file, size: *size });
+    }
 
     let named = !regions.is_empty();
     let mut notes = Vec::new();
@@ -350,9 +425,17 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
             let meets = |a: &[f32; 4], b: &[f32; 4]| a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3];
             let page = |r: &[f32; 4]| r.map(|v| (v / scale).round() as u32);
             if !parts.is_empty() {
-                let list = parts.iter().map(|r| page(r).map(|v| v.to_string()).join(",")).collect::<Vec<_>>().join(" and ");
+                // A mark can't go past the end of the new page, where what is gone was.
+                let [w, h] = shot.size.map(|v| v as f32);
+                let inside = parts.iter().filter(|p| p[0] < w && p[1] < h).map(|&[x, y, pw, ph]| page(&[x, y, pw.min(w - x), ph.min(h - y)]));
+                let list = inside.map(|r| r.map(|v| v.to_string()).join(",")).collect::<Vec<_>>().join(" and ");
+                let fix = if list.is_empty() {
+                    "What changed is gone from the end of the page, where a mark can't go. Leave the mark out.".to_owned()
+                } else {
+                    format!("What changed is at {list} (X,Y,W,H). Fix the mark or leave it out.")
+                };
                 for r in regions.iter().filter(|r| !parts.iter().any(|p| meets(p, &r.rect))) {
-                    notes.push(format!("Warning: nothing changed at the mark \"{}\". What changed is at {list} (X,Y,W,H). Fix the mark or leave it out.", r.label));
+                    notes.push(format!("Warning: nothing changed at the mark \"{}\". {fix}", r.label));
                 }
             }
             changed = Some(parts.iter().map(page).collect::<Vec<_>>());
@@ -361,39 +444,86 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
             }
         }
     }
-    let story = Story {
+    let mut story = Story {
         repo: repo.into(),
+        // Only known when it is first sent: later the same name may come from the folder of another one.
+        owner: match &old {
+            Some(s) => s.owner.clone(),
+            None => at.filter(|o| !repo.contains('/') && here::same(o, repo)).map(str::to_owned),
+        },
         pr,
         title,
         ask,
         agent,
         revision,
         added: inbox::now(),
-        before: b.map(|b| b.0),
+        before: kept,
         after: a.map(|a| a.0),
         regions,
         named,
         metrics,
     };
-    // Sent again because the first time seemed to fail, perhaps. The person is not asked twice.
-    let again = old.filter(|o| o.decision(root).is_none() && repeats(&dir, o, &story));
+    let left = old.as_ref().and_then(|o| left_out(o, &story, removed));
+    // Read the files before taking the answers lock, so the window never waits on disk reads of captures.
+    let same = old.as_ref().is_some_and(|o| repeats(&dir, o, &story));
+    let (again, dir) = {
+        // Same lock as the window, held only for the final check and save, never during the captures.
+        let _answers = inbox::answering(root).map_err(|e| format!("can't wait for answers: {e}"))?;
+        // Looked at last: the person may have answered while the captures were taken, or the pull request
+        // may have another place by now.
+        match free(root, &given, pr, at, old.as_ref()) {
+            Ok(repo) => story.repo = repo,
+            Err(e) => {
+                for s in story.before.iter().chain(&story.after) {
+                    let _ = fs::remove_file(dir.join(&s.file));
+                }
+                let _ = fs::remove_dir(&dir);
+                return Err(e);
+            }
+        }
+        // Sent again because the first time seemed to fail, perhaps. The person is not asked twice.
+        let again = old.filter(|o| same && o.decision(root).is_none());
+        if again.is_some() {
+            (again, dir)
+        } else {
+            // A request about another repository, or the same one in other capitals, may have taken a folder while the captures were taken.
+            let (from, dir) = (dir, inbox::room(root, &story.repo, pr));
+            if from != dir {
+                let mut shots = story.before.iter().chain(&story.after).map(|s| &s.file);
+                fs::create_dir_all(&dir).and_then(|()| shots.try_for_each(|f| fs::rename(from.join(f), dir.join(f)))).map_err(|e| format!("can't move the captures to {}: {e}", dir.display()))?;
+                let _ = fs::remove_dir(&from);
+            }
+            #[cfg(test)]
+            BEFORE_KEEP.with(|f| if let Some(f) = f.borrow_mut().as_mut() { f(); });
+            inbox::keep(&dir, "story.json", &story).map_err(|e| format!("can't save the story: {e}"))?;
+            // It may have been opened again since. If not, the next look at GitHub says so.
+            if let Some(t) = inbox::over(root, &story.repo, pr).filter(|t| t.state == State::Closed) {
+                let _ = inbox::keep_there(&dir, &inbox::There { state: State::Open, ..t });
+            }
+            (None, dir)
+        }
+    };
+    let repo = story.repo.as_str();
     let revision = again.as_ref().map_or(revision, |o| o.revision);
     if again.is_some() {
         for s in story.before.iter().chain(&story.after) {
             let _ = fs::remove_file(dir.join(&s.file));
         }
     } else {
-        story.save(root).map_err(|e| format!("can't save the story: {e}"))?;
         // The window may still be showing the last revision, but not the one before it.
         for side in ["before", "after"] {
             let _ = fs::remove_file(dir.join(format!("{side}-{}.png", revision.saturating_sub(2))));
         }
         if was.is_some() {
-            notes.insert(0, "Before is still the page from the first time you sent it.".to_owned());
+            let said = if after.is_some() { "Before is still the page from the first time you sent it." } else { "The capture from before is kept for the next --after." };
+            notes.insert(0, said.to_owned());
         }
+        notes.extend(left);
     }
+    others(root, &given, pr, at, None, err);
     // It only helps to find the agent again, so sending doesn't fail for it.
-    let _ = env::current_dir().and_then(|at| wake::learn(root, repo, &at));
+    let whole = if given.contains('/') { &given } else { repo };
+    let _ = env::current_dir().and_then(|at| wake::learn(root, whole, &at));
     if changed.as_ref().is_some_and(Vec::is_empty) {
         notes.push("Warning: before and after look the same. Check that both captures show the change.".into());
     }
@@ -412,7 +542,98 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
     for n in notes {
         said += &format!("\n{n}");
     }
-    Ok(format!("{said}\nRead the answer with: twoup reply --repo {repo} --pr {pr} --wait 600"))
+    Ok(format!("{said}\nRead the answer with: twoup reply --repo {} --pr {pr} --wait 600", inbox::callable(root, repo, pr, at)))
+}
+
+/// The name to save the next revision under, or why it can't be saved. A new revision would drop a request
+/// the agent doesn't have yet. `old` is the story it was made from.
+fn free(root: &Path, given: &str, pr: u32, at: Option<&str>, old: Option<&Story>) -> Result<String, String> {
+    let place = inbox::place(root, given, pr, at)?;
+    // Without a story of its own, the only repository called that may be another one: just what was asked
+    // of it before there was any evidence stops this one.
+    let mine = |d: &Decision| place.new.is_none() || d.revision == 0;
+    if let Some((repo, d)) = unread(root, &place.repo, pr).filter(|(_, d)| mine(d)).or_else(|| unread(root, place.other.as_deref()?, pr)) {
+        let requests = d.requests.iter().map(|r| format!("\n  {}", r.replace('\n', "\n  "))).collect::<String>();
+        let call = inbox::callable(root, &repo, pr, at);
+        return Err(format!("{repo} #{pr} has a request you haven't read, so nothing was sent:{requests}\nRead it with: twoup reply --repo {call} --pr {pr}\nThen make the changes and run add again"));
+    }
+    let repo = place.new.unwrap_or(place.repo);
+    let is = |s: &Story| (s.repo.clone(), s.revision);
+    if Story::load(root, &repo, pr).as_ref().map(is) != old.map(is) {
+        return Err(format!("{repo} #{pr} changed while the captures were taken, so nothing was sent. Run add again"));
+    }
+    Ok(repo)
+}
+
+/// Tells about the unread requests of repositories called the same, which may be the one the agent means.
+/// `told` is the one it is getting now.
+fn others(root: &Path, given: &str, pr: u32, at: Option<&str>, told: Option<&str>, err: &mut impl Write) {
+    for repo in inbox::alike(root, given, pr) {
+        if told.is_none_or(|t| !t.eq_ignore_ascii_case(&repo)) && pending(root, &repo, pr).is_some() {
+            let _ = writeln!(err, "twoup: note: {repo} #{pr} has an unread request; read it with: twoup reply --repo {} --pr {pr}", inbox::callable(root, &repo, pr, at));
+        }
+    }
+}
+
+/// What `old` showed and `new` doesn't, and how to send it. Only what the agent sent, not what was found
+/// by comparing. `removed` is that it took the capture from before out itself.
+fn left_out(old: &Story, new: &Story, removed: bool) -> Option<String> {
+    let (mut what, mut with) = (Vec::new(), Vec::new());
+    let mut lost = |name: String, option: &'static str| {
+        what.push(name);
+        if !with.contains(&option) {
+            with.push(option);
+        }
+    };
+    if old.before.is_some() && new.before.is_none() && !removed {
+        lost("the capture from before, whose file is gone".into(), "--before");
+    }
+    if old.after.is_some() && new.after.is_none() {
+        lost("the capture from after".into(), "--after");
+    }
+    for m in old.metrics.iter().filter(|m| !new.metrics.iter().any(|n| n.name == m.name)) {
+        lost(format!("the measurement \"{}\"", m.name), if m.up { "--metric-up" } else { "--metric" });
+    }
+    for r in old.regions.iter().filter(|r| old.named && !new.regions.iter().any(|n| n.label == r.label)) {
+        lost(format!("the mark \"{}\"", r.label), "--mark");
+    }
+    (!what.is_empty()).then(|| {
+        format!(
+            "Left out from revision {}, since it may no longer be true: {}. To show it, take it again and run add with {} and all you sent now.",
+            old.revision,
+            what.join(", "),
+            with.join(", ")
+        )
+    })
+}
+
+/// Waits until no other `add` is working on this pull request, under its whole name or its short one. The
+/// locks are next to its folder, which may not exist yet or be renamed, and ignore capitals, as the search
+/// for the folder does.
+fn turn(root: &Path, repo: &str, pr: u32) -> io::Result<Vec<fs::File>> {
+    // Repositories whose names lead to the same folder share the lock, so only one of them takes it.
+    let mut names = [repo, repo.rsplit('/').next().unwrap_or(repo)].map(|r| inbox::usual(root, r, pr).file_name().unwrap_or_default().to_string_lossy().to_lowercase()).to_vec();
+    // Always in the same order, so two of them never wait for each other.
+    names.sort();
+    names.dedup();
+    names.iter().map(|n| inbox::lock(root, &format!(".{n}.lock"))).collect()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Runs right before `add` writes `story.json`, so tests can race the window without sleeps.
+    pub static BEFORE_KEEP: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The request for changes that `reply` would give now and the agent doesn't have.
+fn pending(root: &Path, repo: &str, pr: u32) -> Option<Decision> {
+    // An error only says that nobody asked for anything.
+    look(root, repo, pr, None).ok().flatten().filter(|(d, known)| known.missing(d)).map(|(d, _)| d)
+}
+
+/// The same, with the name of the repository it is about.
+fn unread(root: &Path, repo: &str, pr: u32) -> Option<(String, Decision)> {
+    pending(root, repo, pr).map(|d| (d.repo.clone().unwrap_or_else(|| repo.to_owned()), d))
 }
 
 /// Whether `new` says and shows the same as `old`.
@@ -441,38 +662,62 @@ fn metric(v: &str) -> Option<Number> {
     let mut n = || it.next()?.trim().parse::<f32>().ok().filter(|v| v.is_finite() && *v >= 0.0);
     let (after, before) = (n()?, n()?);
     let name = it.next()?.trim();
-    (!name.is_empty()).then(|| Number { name: name.into(), before, after, unit, up: false })
+    // Fields are split from the right so names can have commas. A thousands separator then shifts them:
+    // one in BEFORE leaves a number ("1", "$1", "900ms") at the end of the name, one in AFTER leaves one
+    // ("200", "200ms", "5 s") in the unit.
+    let (head, tail) = name.rsplit_once(',').map_or((None, name), |(head, tail)| (Some(head), tail.trim()));
+    let digit = |c: char| c.is_ascii_digit();
+    let number_left = tail.parse::<f32>().is_ok()
+        || head.is_some() && !tail.contains(char::is_whitespace) && tail.trim_start_matches(|c: char| !c.is_alphanumeric()).starts_with(digit);
+    let rest = unit.trim_start_matches(digit);
+    let digits = unit.len() - rest.len();
+    let shifted = number_left || digits == 3 || digits > 0 && (rest.is_empty() || rest.starts_with(char::is_whitespace));
+    (!name.is_empty() && !shifted).then(|| Number { name: name.into(), before, after, unit, up: false })
 }
 
-/// The answer that counts now, if there is one.
-pub fn answer(root: &Path, repo: &str, pr: u32) -> Result<Option<Decision>, String> {
+/// The answer that was written, and what tells whether it still counts. `at` is the repository of the
+/// folder this runs in, for the names in the error.
+pub fn look(root: &Path, repo: &str, pr: u32, at: Option<&str>) -> Result<Option<(Decision, Known)>, String> {
+    let story = Story::load(root, repo, pr);
     // A person can also ask for a fix on a pull request nobody sent evidence for.
-    if let Some(s) = Story::load(root, repo, pr) {
-        return Ok(s.decision(root));
-    }
-    let asked = inbox::asked(root, repo, pr);
+    let Some(d) = story.as_ref().map_or_else(|| inbox::asked(root, repo, pr), |s| s.decision(root)) else {
+        if story.is_none() && !matches!(github::head(root, repo, pr), Ok(Some(_))) {
+            return Err(format!("{repo} #{pr} is not in the inbox{}", inbox::near(root, repo, pr, at)));
+        }
+        return Ok(None);
+    };
     // By its whole name: another repository could be called the same.
-    let whole = asked.as_ref().and_then(|d| d.repo.as_deref()).unwrap_or(repo);
-    let now = github::head(root, whole, pr);
-    if asked.is_none() && !matches!(now, Ok(Some(_))) {
-        return Err(format!("{repo} #{pr} is not in the inbox{}", inbox::near(root, repo, pr)));
-    }
-    // A push answers a request, and one that is closed asks for nothing.
-    Ok(asked.filter(|d| d.merged || now.as_ref().map_or(true, |head| *head == d.head)))
+    let whole = story.as_ref().map(|s| s.repo.as_str()).or(d.repo.as_deref()).unwrap_or(repo);
+    let dir = inbox::folder(root, whole, pr);
+    let listed = github::known(root, whole, pr);
+    let got = match &listed {
+        // Only its approval goes with new commits. A request that no agent read here is still given, and
+        // `add` still waits for it.
+        Ok(Some(g)) if !g.mine && d.verdict == Verdict::Approved => Got::OnGitHub,
+        _ => wake::got(&dir, &d),
+    };
+    let known = Known {
+        revision: story.as_ref().map_or(0, |s| s.revision),
+        head: listed.map(|g| g.map(|g| g.head_sha)),
+        ended: inbox::over(root, whole, pr).is_some(),
+        got,
+        since: wake::got_at(&dir, &d),
+    };
+    Ok(Some((d, known)))
 }
 
 #[cfg(test)]
 pub fn reply(args: &[String], root: &Path) -> Result<(i32, String), String> {
-    read_reply(args, root).map(|(code, said, _)| (code, said))
+    read_reply(args, root, None, &mut io::sink()).map(|(code, said, _)| (code, said))
 }
 
 /// The answer in words, and which one it is.
 type Reply = (i32, String, Option<(PathBuf, Decision)>);
 
-fn read_reply(args: &[String], root: &Path) -> Result<Reply, String> {
+fn read_reply(args: &[String], root: &Path, at: Option<&str>, err: &mut impl Write) -> Result<Reply, String> {
     let p = pairs(args, &["repo", "pr", "wait", "json"])?;
     let wait = one(&p, "wait").map_or(Ok(0), |s| s.parse().map_err(|_| "--wait takes seconds, such as --wait 600"))?;
-    let (raw_repo, pr, _) = which(&p)?;
+    let (given, pr, _) = which(&p)?;
     // Nobody waits longer than a year, and a larger number would overflow the clock.
     let end = Instant::now() + Duration::from_secs(u64::min(wait, 31_536_000));
     let json = one(&p, "json").is_some();
@@ -481,10 +726,19 @@ fn read_reply(args: &[String], root: &Path) -> Result<Reply, String> {
         None => json!({ "repo": repo, "pr": pr, "answer": answer, "requests": [] }).to_string(),
         Some(d) => json!({ "repo": repo, "pr": pr, "answer": answer, "requests": d.requests, "revision": d.revision }).to_string(),
     };
+    let mut place = inbox::place(root, &given, pr, at)?;
     loop {
-        let repo = inbox::whole(root, &raw_repo, pr)?;
-        if let Some(d) = answer(root, &repo, pr)? {
-            let canonical = d.repo.as_deref().unwrap_or(&repo);
+        let repo = &place.repo;
+        let mine = look(root, repo, pr, at).inspect_err(|_| others(root, &given, pr, at, None, err))?.filter(|(d, known)| known.gives(d));
+        // A request that wasn't read goes before any other answer, wherever it is.
+        let missed = || unread(root, place.other.as_deref()?, pr);
+        let answer = match mine {
+            Some((d, known)) if known.missing(&d) => Some((repo.clone(), d)),
+            mine => missed().or_else(|| mine.map(|(d, _)| (repo.clone(), d))),
+        };
+        if let Some((name, d)) = answer {
+            let canonical = d.repo.as_deref().unwrap_or(&name);
+            others(root, &given, pr, at, Some(canonical), err);
             let said = match d.verdict {
                 _ if d.merged => word(canonical, "merged", Some(&d)),
                 Verdict::Approved => word(canonical, "approved", Some(&d)),
@@ -494,10 +748,18 @@ fn read_reply(args: &[String], root: &Path) -> Result<Reply, String> {
             let dir = inbox::folder(root, canonical, pr);
             return Ok((0, said, Some((dir, d))));
         }
+        // Nobody will answer it anymore.
+        if let Some(t) = inbox::over(root, repo, pr) {
+            others(root, &given, pr, at, None, err);
+            return Ok((0, word(repo, if t.state == State::Merged { "merged" } else { "closed" }, None), None));
+        }
         if Instant::now() >= end {
-            return Ok((2, word(&repo, "waiting", None), None));
+            others(root, &given, pr, at, None, err);
+            return Ok((2, word(repo, "waiting", None), None));
         }
         thread::sleep(Duration::from_millis(300));
+        // Another repository called the same may arrive meanwhile. This goes on with the one it had.
+        place = inbox::place(root, &given, pr, at).unwrap_or(place);
     }
 }
 
@@ -538,5 +800,17 @@ mod tests {
         }
         // What the framework takes still reaches it.
         assert_eq!(run(&["--list-scenes".into()]), None);
+    }
+
+    #[test]
+    fn a_mistyped_option_never_opens_the_window() {
+        let run = |line: &str| run(&line.split(' ').map(String::from).collect::<Vec<_>>());
+        for line in ["--hlep", "-x", "--hlep add", "--theme dark --bogus", "--size=960x600", "--keys typo", "--keys -x"] {
+            assert_eq!(run(line), Some(1), "{line}");
+        }
+        // The window's options keep their values, even one that looks like a mistake.
+        for line in ["--scene story-1 --snap -out.png --size 960x600 --theme light", "--list-stories --json", "--list-stories -stories.json", "--keys top-left --snap a.png", "--keys --snap a.png"] {
+            assert_eq!(run(line), None, "{line}");
+        }
     }
 }

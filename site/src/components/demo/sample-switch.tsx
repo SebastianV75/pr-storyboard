@@ -25,14 +25,14 @@ export function SampleSwitch() {
       <div
         role="group"
         aria-label="Sample"
-        className="relative mx-page grid grid-cols-3 rounded-block border wide:mr-half-gutter wide:w-fit noscript:hidden in-[astro-island[ssr]]:invisible"
+        className="relative mx-page grid grid-cols-3 large-text:grid-cols-1 rounded-block border wide:mr-half-gutter wide:w-fit noscript:hidden in-[astro-island[ssr]]:invisible"
       >
         {/* A third of the group, so moving it is a transform. */}
         <span
           data-switch-mark
           aria-hidden="true"
-          className="absolute inset-y-0 left-0 w-1/3 p-0.5 transition-transform duration-state ease-in-out motion-reduce:transition-none group-data-instant/look:transition-none"
-          style={{ transform: `translateX(${chosen * 100}%)` }}
+          className="absolute top-0 left-0 h-full w-1/3 translate-x-[calc(var(--chosen)*100%)] p-0.5 large-text:h-1/3 large-text:w-full large-text:translate-x-0 large-text:translate-y-[calc(var(--chosen)*100%)] transition-transform duration-state ease-in-out motion-reduce:transition-none group-data-instant/look:transition-none"
+          style={{ "--chosen": String(chosen) }}
         >
           <span className="block size-full rounded-control bg-foreground" />
         </span>
