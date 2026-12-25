@@ -4,7 +4,7 @@ Guide for coding agents working on Twoup, a desktop inbox for reviewing pull req
 
 ## Commands
 
-- `cargo test --locked`: all the Rust tests. They drive the window without a display and, except for a few ignored ones, never reach GitHub.
+- `cargo test --locked --no-fail-fast`: all the Rust tests. They drive the window without a display and, except for a few ignored ones, never reach GitHub. `--no-fail-fast` keeps going when one group fails, so the tests in `tests/` still run.
 - `scripts/verify.sh doctor`: checks that the tools you need are installed.
 - `scripts/verify.sh cli`: builds Twoup and runs `add`, `reply` and `setup` in throwaway folders.
 - `scripts/verify.sh site`: builds the website and runs its tests. Needs Chrome or Chromium.
@@ -27,6 +27,7 @@ Read [docs/DESIGN.md](docs/DESIGN.md) first; it decides over any general design 
 - Window behavior: `src/tests.rs`.
 - One module: the tests it already has, either `src/<module>_tests.rs` or `mod tests` at the end of the file. Updates (`src/update.rs`, `src/update_view.rs`) are tested in `src/update_tests.rs`, and speed in `src/perf_tests.rs`.
 - The service as a separate process: `tests/service.rs`.
+- `twoup add` as a separate process: `tests/add.rs`.
 - The Linux installer (`scripts/install.sh`): `tests/install.rs`.
 - Website: `site/tests/*.test.mjs`. Most run on the built `dist/`, so build first.
 

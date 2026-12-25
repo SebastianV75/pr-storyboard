@@ -104,8 +104,9 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' }}
 
+      # A failing group must not skip tests/service.rs and tests/install.rs.
       - name: Test
-        run: cargo test --locked --profile ci
+        run: cargo test --locked --profile ci --no-fail-fast
 
       # Packaging only runs by hand and in a release: a dependency whose license blocks it has to show up before.
       - name: Check the licenses

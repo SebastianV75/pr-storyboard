@@ -23,7 +23,7 @@ Commands:
 The evidence goes to ~/.cache/agent-scratch/twoup-verify-<task>/. <task> is VERIFY_TASK,
 or the name of this checkout's folder. Each command has its own --help, with examples.
 
-Where `pesado` is installed, it decides when there is room for the heavy parts.
+Where `heavy` is installed, it decides when there is room for the heavy parts.
 EOT
 }
 
@@ -118,13 +118,13 @@ cmd_doctor() {
   printf 'status: ok\n'
 }
 
-# heavy KIND COMMAND... : runs it through `pesado`, which waits until this computer has room for it.
-# Without `pesado`, it just runs.
-heavy() {
+# run_heavy KIND COMMAND... : runs it through `heavy`, which waits until this computer has room for it.
+# Without `heavy`, it just runs.
+run_heavy() {
   local kind=$1
   shift
-  if command -v pesado >/dev/null 2>&1; then
-    pesado "twoup:$kind" -- "$@"
+  if command -v heavy >/dev/null 2>&1; then
+    heavy "twoup:$kind" -- "$@"
   else
     "$@"
   fi
@@ -138,7 +138,7 @@ build() {
   local target lock jobs=()
   target=$(cd "$ROOT" && cargo metadata --locked --no-deps --format-version 1 |
     node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).target_directory') || die "cargo metadata failed"
-  if command -v pesado >/dev/null 2>&1; then
+  if command -v heavy >/dev/null 2>&1; then
     # Only builds into the same folder take turns: another one could replace the binary before it is copied.
     mkdir -p "$target"
     lock="$target/.twoup-verify.lock"
@@ -152,7 +152,7 @@ build() {
   fi
   # In a shared target folder, another checkout's newer build would pass for this one's.
   touch "${ROOT}/src/main.rs"
-  (cd "$ROOT" && heavy build cargo build --locked ${jobs[@]+"${jobs[@]}"} --message-format=json-render-diagnostics) >"$EVIDENCE/build.json" || die "cargo build failed"
+  (cd "$ROOT" && run_heavy build cargo build --locked ${jobs[@]+"${jobs[@]}"} --message-format=json-render-diagnostics) >"$EVIDENCE/build.json" || die "cargo build failed"
   local built
   built=$(node -e '
     for (const line of require("fs").readFileSync(process.argv[1], "utf8").split("\n")) {
@@ -252,7 +252,7 @@ cmd_site() {
     npm ci
   fi
   # The tests open the built pages in dist/, so the build comes first.
-  heavy site bash -c 'npm run build && npm test' 2>&1 | tee "$EVIDENCE/site.log" || die "see $EVIDENCE/site.log"
+  run_heavy site bash -c 'npm run build && npm test' 2>&1 | tee "$EVIDENCE/site.log" || die "see $EVIDENCE/site.log"
   printf 'status: ok\nevidence: %s\nduration: %ds\n' "$EVIDENCE" "$((SECONDS - start))"
 }
 

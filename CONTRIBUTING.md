@@ -14,7 +14,7 @@ cargo run
 
 ## Before you open a pull request
 
-- Run `cargo test --locked`. It drives the window without a display.
+- Run `cargo test --locked --no-fail-fast`. It drives the window without a display. `--no-fail-fast` keeps going when one group fails, so the tests in `tests/` still run.
 - Check the change where people use it: the CLI, the window or the website. The steps are in the [`verify-twoup` skill](.claude/skills/verify-twoup/SKILL.md), with `scripts/verify.sh`.
 - Add a test when you fix a bug.
 - For a visual change, attach before and after pictures in dark and light.
@@ -47,6 +47,7 @@ cargo run -- --list-scenes
 | `src/data.rs` | What a PR holds, and the samples |
 | `src/inbox.rs` | The folder shared with agents: stories, answers and watching for new ones |
 | `src/github.rs` | Reading PRs and sending decisions through `gh`, and what is kept on disk |
+| `src/zones.rs` | Which delicate zone a file is in, by its path: sign-in and permissions, database, payments or infrastructure |
 | `src/artifacts/` | What is published on a PR in GitHub: `page.rs` takes the pictures out of a page without running it, `label.rs` tells which are before and after, and `mod.rs` checks them and keeps them on disk |
 | `src/reread.rs` | What is new in the code of a PR since the last look at it |
 | `src/request.rs` | What was asked for: the issues linked to a PR |
