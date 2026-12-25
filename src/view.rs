@@ -3,6 +3,7 @@
 use crate::capture;
 use crate::data::{Capture, Evidence, Met, Status};
 use crate::flow::{self, Group, Step};
+use crate::github::zones::{Reading, Touched, Zone};
 use crate::github::{self, Missed, Trouble, Unseen};
 use crate::outbox::{Failure, Stage};
 use crate::theme::*;
@@ -610,8 +611,9 @@ fn rows(s: &App, t: &Theme, title: &'static str, from: usize, count: usize, smal
                 let line = idx > 0 && !on && s.list_entry(from + idx - 1) != s.sel;
                 let (age, said, repo) = (p.age(), summary(s, i), short_name(s, p.repo));
                 let key = format!("pr-{}", p.key());
-                memo(&key, (dark, (on, line, small, s.mixed()), s.status[i] as u8, (age.as_str(), said.as_str(), repo), p.uid(), s.arrived.contains(&i), scale.to_bits()), || {
-                    list_row(s, &t, i, repo, &said, line, small)
+                let mark = mark(s, i);
+                memo(&key, (dark, (on, line, small, s.mixed()), s.status[i] as u8, (age.as_str(), said.as_str(), repo, &mark), p.uid(), s.arrived.contains(&i), scale.to_bits()), || {
+                    list_row(s, &t, i, repo, &said, mark.as_ref(), line, small)
                 })
             },
         )
@@ -750,23 +752,114 @@ fn summary(s: &App, i: usize) -> String {
     v.truncate(1);
     // "Checks pass now. Checks pass." says it twice.
     let first = v.first().and_then(|n| n.split(' ').next()).unwrap_or_default().to_owned();
-    v.extend(flow::why(p, &s.failed(i)).into_iter().filter(|f| first.is_empty() || !f.contains(&first)));
+    v.extend(flow::why(p, &s.failed(i), s.touched(i).and_then(|t| changes(&t))).into_iter().filter(|f| first.is_empty() || !f.contains(&first)));
     flow::sentence(&v)
 }
 
+/// What a zone is called: in its label, and in a sentence.
+fn zone_names(z: Zone) -> (&'static str, &'static str) {
+    match z {
+        Zone::Auth => ("Auth", "auth"),
+        Zone::Database => ("Database", "database"),
+        Zone::Payments => ("Payments", "payments"),
+        Zone::Infra => ("Infra", "infrastructure"),
+    }
+}
+
+/// The first delicate file of a PR, by its name alone, and how many more of that zone there are.
+fn changes(t: &Touched) -> Option<String> {
+    let first = t.zones.first()?;
+    let name = first.files.first()?.rsplit('/').next()?;
+    Some(match first.count - 1 {
+        0 => format!("Changes {name}"),
+        n => format!("Changes {name} and {n} more"),
+    })
+}
+
+/// What the row of a PR says about its files: the label, and the same for a screen reader. Nothing
+/// when all were read and none is delicate, which is not the same as being safe.
+fn mark(s: &App, i: usize) -> Option<(String, String)> {
+    // One that GitHub doesn't list says it on its page alone.
+    s.on_github(i)?;
+    let t = s.touched(i)?;
+    if let Some(first) = t.zones.first() {
+        let label = match t.zones.len() - 1 {
+            0 => zone_names(first.zone).0.to_owned(),
+            n => format!("{} +{n}", zone_names(first.zone).0),
+        };
+        let all: Vec<&str> = t.zones.iter().map(|t| zone_names(t.zone).1).collect();
+        return Some((label, format!("touches {}", listed(&all))));
+    }
+    let said = match t.reading {
+        Reading::All => return None,
+        Reading::Part { read, of } => format!("{read} of {of} files"),
+        Reading::Renamed => "Renames not checked".into(),
+        Reading::Unread => "Files not read".into(),
+    };
+    let spoken = match t.reading {
+        Reading::Part { .. } => format!("only {said} checked"),
+        _ => said.to_lowercase(),
+    };
+    Some((said, spoken))
+}
+
+/// "a", "a and b" or "a, b and c".
+fn listed(v: &[&str]) -> String {
+    match v {
+        [rest @ .., last] if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => v.concat(),
+    }
+}
+
+/// What the page of the open PR says about its files, one line each.
+fn delicate(s: &App) -> Vec<String> {
+    let Some(t) = s.touched(s.sel) else { return Vec::new() };
+    let mut v: Vec<String> = t
+        .zones
+        .iter()
+        .map(|z| {
+            let more = z.count as usize - z.files.len();
+            let mut names: Vec<&str> = z.files.iter().map(String::as_str).collect();
+            let rest = format!("{more} more");
+            if more > 0 {
+                names.push(&rest);
+            }
+            format!("Touches {}: {}", zone_names(z.zone).1, listed(&names))
+        })
+        .collect();
+    const ALL: &str = "auth, database, payments and infrastructure";
+    match t.reading {
+        Reading::All => {}
+        Reading::Part { read, of } => v.push(format!("Only {read} of {of} files were checked for {ALL}")),
+        Reading::Unread => v.push(format!("The files could not be checked for {ALL}")),
+        // Opening it reads the old paths, so there is nothing to say until that fails.
+        Reading::Renamed if s.github.details.get(&s.sel).is_some_and(|d| d.trouble.is_some()) => v.push("The old paths of renamed files were not checked".into()),
+        Reading::Renamed => {}
+    }
+    v
+}
+
 /// Where it is, what it is and why it needs you, with a glimpse of the change if there are captures.
-fn list_row(s: &App, t: &Theme, i: usize, repo: &'static str, said: &str, line: bool, small: bool) -> El {
+#[allow(clippy::too_many_arguments)]
+fn list_row(s: &App, t: &Theme, i: usize, repo: &'static str, said: &str, mark: Option<&(String, String)>, line: bool, small: bool) -> El {
     let p = s.prs[i];
     let on = s.sel == i;
     let waits = s.group(i) == Some(Group::Waiting);
     // Said on each row only when it could be taken for real work: alone, the foot says it.
     let sample = s.mixed() && s.sample(i);
     let quiet = |x: String| text(x).font(MONO).color(t.text_3).single_line().a11y_hidden();
+    let tag = |key: &str, said: &str| text(said.to_owned()).key(format!("{key}-{}", p.key())).font(SMALL).color(t.text_2).single_line().px(5.0).radius(4.0).border(1.0, t.line).a11y_hidden();
+    let zone = mark.map(|(label, spoken)| {
+        let e = tag("zone", label);
+        // Only a zone needs saying where it comes from. The others already say what was not looked at.
+        if spoken.starts_with("touches") { e.help("Found by file path. A pull request without this label can still touch auth, data, payments or infrastructure.") } else { e }
+    });
+    let spoken = mark.map(|(_, spoken)| format!("{spoken}, ")).unwrap_or_default();
     let mut e = col()
         .key(format!("pr-{}", p.key()))
         .role("option")
         .label(format!("#{} {}. {said}", p.id, p.title))
-        .description(format!("{}{}, {} #{}, {}", if sample { "Sample, " } else { "" }, if waits { "Waiting" } else { "To decide" }, p.repo, p.id, ago(&p.age())))
+        .description(format!("{}{}, {spoken}{} #{}, {}", if sample { "Sample, " } else { "" }, if waits { "Waiting" } else { "To decide" }, p.repo, p.id, ago(&p.age())))
         .checked(on)
         .focusable(true)
         .focus_selected(on)
@@ -801,7 +894,8 @@ fn list_row(s: &App, t: &Theme, i: usize, repo: &'static str, said: &str, line: 
                 // the repository gives way.
                 .child(text(format!("#{}", p.id)).key(format!("id-{}", p.key())).font(NUMBER).color(t.text).single_line().a11y_hidden())
                 .child(quiet(repo.into()).truncate().min_w(0.0).grow(1.0))
-                .children(sample.then(|| text("Sample").key(format!("sample-{}", p.key())).font(SMALL).color(t.text_2).single_line().px(5.0).radius(4.0).border(1.0, t.line).a11y_hidden()))
+                .children(sample.then(|| tag("sample", "Sample")))
+                .children(zone)
                 .child(text(p.age()).font(SMALL).color(t.text_3).single_line().a11y_hidden()),
         )
         .child(
@@ -899,6 +993,7 @@ fn headline(s: &App, t: &Theme, meta: El) -> El {
     let mut v = flow::facts(s.pr(), &s.failed(i));
     v.splice(0..0, waits(s, i));
     let since = s.since(i);
+    let touched = delicate(s);
     col()
         .key("headline")
         .w_full()
@@ -913,6 +1008,7 @@ fn headline(s: &App, t: &Theme, meta: El) -> El {
                 .child(meta),
         )
         .children((!since.is_empty()).then(|| text(format!("Since you last looked: {}", flow::sentence(&since))).key("since").font(BODY).color(t.text_2).wrap().pl(25.0)))
+        .children(touched.into_iter().enumerate().map(|(n, line)| text(line).key(format!("touched-{n}")).font(BODY).color(t.text_2).wrap_anywhere().w_full().pl(25.0)))
 }
 
 /// Warnings about security are never left behind a tab.
