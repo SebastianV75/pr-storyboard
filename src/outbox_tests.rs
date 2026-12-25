@@ -1431,3 +1431,226 @@ fn asking_for_the_captures_again_is_not_a_draft_until_it_is_changed() {
     rt.update(|s, _| s.closing());
     assert_eq!(offered(&mut start()), "Send the captures again, in English.");
 }
+
+#[test]
+fn why_it_came_back_is_still_there_after_closing() {
+    // GitHub said no, or the connection was lost and nobody knows.
+    for (number, key, how, said) in [(4, "m", "405", "Not merged. GitHub said no"), (7, "a", "403", "Not approved. "), (4, "m", "gone", "Not confirmed. The connection"), (7, "a", "gone", "Not confirmed. The connection")] {
+        let f = Fake::new(&format!("o-back-{number}-{how}"));
+        f.set("write", how);
+        let mut rt = open(&f, number);
+        press(&mut rt, key);
+        send_all(&mut rt);
+        let before = why(&rt, row(&rt.state, number));
+        assert!(before.starts_with(said), "{before}");
+        f.set("mode", "");
+        let mut rt = reopen(&f, rt, number);
+        let at = rt.state.sel;
+        assert_eq!(why(&rt, at), before);
+        assert!(rt.presented("came-back").is_some(), "its page says why");
+        // Nothing is sent by opening it, and no other row says it.
+        wait(&mut rt);
+        assert_eq!((sent(&f).len(), rt.state.outbox.orders.len(), rt.state.outbox.returned.len()), (1, 0, 1));
+    }
+}
+
+#[test]
+fn the_notice_that_there_is_no_room_goes_once_there_is() {
+    let f = Fake::new("o-room");
+    let mut s = app(&f, 7, |_| ());
+    let mut i = f.inbox();
+    let theirs = i.pulls.iter().find(|p| p.number == 7).unwrap().clone();
+    i.pulls.extend((20..25).map(|number| Pull { number, ..theirs.clone() }));
+    s.hear(News::Inbox(i));
+    for number in 20..24 {
+        let at = row(&s, number);
+        s.open(at);
+        s.queue(Act::Approve, Vec::new(), Vec::new());
+    }
+    let last = row(&s, 24);
+    s.open(last);
+    s.queue(Act::Approve, Vec::new(), Vec::new());
+    let mut rt = window(s, (1440.0, 900.0));
+    assert!(words(&mut rt).contains("4 decisions are on their way"));
+    send_all(&mut rt);
+    settled(&mut rt);
+    assert_eq!(rt.state.sel, last);
+    assert!(!words(&mut rt).contains("decisions are on their way"));
+}
+
+/// What is written down about why decisions came back.
+fn kept_back(f: &Fake) -> String {
+    fs::read_to_string(f.0.join(BACK)).unwrap_or_default()
+}
+
+/// A window whose merge of #4 GitHub refused, closed.
+fn refused(name: &str, how: &str) -> Fake {
+    let f = Fake::new(name);
+    f.set("write", how);
+    let mut rt = open(&f, 4);
+    press(&mut rt, "m");
+    send_all(&mut rt);
+    rt.update(|s, _| s.closing());
+    assert!(kept_back(&f).contains("SebastianV75/twoup#4"));
+    f
+}
+
+#[test]
+fn what_came_back_is_forgotten_once_it_is_not_true() {
+    // It is tried again and arrives, in the window that opened next.
+    for how in ["405", "gone"] {
+        let f = refused(&format!("o-over-{how}"), how);
+        f.set("write", "");
+        f.set("mode", "");
+        let mut rt = open(&f, 4);
+        press(&mut rt, "m");
+        send_all(&mut rt);
+        // One that had arrived is found, and not sent again.
+        assert_eq!((sent(&f).len(), kept_back(&f).as_str()), (if how == "405" { 2 } else { 1 }, ""), "{how}");
+    }
+    // New commits: a no was about the ones before, but one that may have arrived may still have.
+    for (how, stays) in [("405", false), ("gone", true)] {
+        let f = refused(&format!("o-over-push-{how}"), how);
+        f.set("mode", "");
+        let rt = window(app(&f, 4, |p| p.head_sha = "abc123".into()), (1440.0, 900.0));
+        assert_eq!((!why(&rt, rt.state.sel).is_empty(), !kept_back(&f).is_empty()), (stays, stays), "{how}");
+    }
+    // It was merged or closed: it isn't in the list anymore, also if the window opens with an older one.
+    let f = refused("o-over-gone", "gone");
+    f.set("mode", "");
+    let mut s = f.app();
+    let mut old = f.inbox();
+    old.read = 1;
+    s.hear(News::Inbox(old));
+    let at = row(&s, 4);
+    assert!(s.outbox.returned[&at].unsure());
+    s.hear(without(&f, 4));
+    assert!(s.outbox.returned.is_empty() && kept_back(&f).is_empty());
+    // The person decided something else about it.
+    let f = refused("o-over-local", "405");
+    let mut rt = open(&f, 4);
+    write_and_send(&mut rt, "Say why");
+    assert!(kept_back(&f).is_empty());
+}
+
+#[test]
+fn a_try_that_is_taken_back_or_closed_keeps_what_the_one_before_said() {
+    for undo in [true, false] {
+        let f = refused(&format!("o-again-{undo}"), "gone");
+        f.set("mode", "");
+        let mut rt = open(&f, 4);
+        press(&mut rt, "m");
+        if undo {
+            press(&mut rt, "z");
+        }
+        let mut rt = reopen(&f, rt, 4);
+        assert!(why(&rt, rt.state.sel).starts_with("Not confirmed"), "undo: {undo}");
+        wait(&mut rt);
+        assert_eq!(sent(&f).len(), 1);
+    }
+}
+
+#[test]
+fn one_that_was_being_sent_when_it_ended_is_not_confirmed() {
+    let f = Fake::new("o-ended");
+    f.set("slow", "1");
+    let mut rt = open(&f, 4);
+    press(&mut rt, "m");
+    leave(&mut rt);
+    assert_eq!(rt.state.outbox.orders[0].stage, Stage::Sending);
+    // Without being told that it ends, as when the session does.
+    drop(rt);
+    let mut old = f.inbox();
+    old.read = 1;
+    let mut s = f.app();
+    s.hear(News::Inbox(old));
+    let at = row(&s, 4);
+    assert!(s.outbox.returned[&at].unsure() && s.outbox.orders.is_empty());
+    // It is a request that arrived: neither a draft nor something that came back.
+    let f = Fake::new("o-ended-request");
+    f.set("slow", "0.5");
+    let mut rt = open(&f, 7);
+    write_and_send(&mut rt, "Say why");
+    leave(&mut rt);
+    rt.update(|s, _| s.closing());
+    assert!(sent(&f).len() == 1 && kept_back(&f).is_empty() && !f.0.join("drafts.json").exists());
+}
+
+#[test]
+fn what_came_back_is_only_about_its_own_pr_and_person() {
+    let f = refused("o-mine", "405");
+    let mut i = f.inbox();
+    i.pulls.iter_mut().find(|p| p.number == 4).unwrap().repo = "acme/twoup".into();
+    let mut s = f.app();
+    s.hear(News::Inbox(i));
+    assert!(s.outbox.returned.is_empty(), "another repository has that number");
+    let f = refused("o-other", "405");
+    let mut i = f.inbox();
+    i.login = "other".into();
+    let mut s = f.app();
+    s.hear(News::Inbox(i));
+    assert!(s.outbox.returned.is_empty(), "another account");
+    assert!(!why(&open(&f, 4), row(&open(&f, 4).state, 4)).is_empty(), "it is there for whoever decided");
+}
+
+#[test]
+fn what_came_back_waits_for_a_pr_that_a_list_left_out() {
+    let other = |f: &Fake| {
+        let mut i = f.inbox();
+        i.login = "other".into();
+        i
+    };
+    let short = |f: &Fake, how: fn(&mut crate::github::Inbox)| {
+        let mut i = f.inbox();
+        i.pulls.retain(|p| p.number != 4);
+        how(&mut i);
+        i
+    };
+    for how in ["405", "gone"] {
+        // GitHub left some out, there are more than fit, or another account is signed in.
+        for case in ["refused", "more", "account", "account without it"] {
+            let f = refused(&format!("o-left-out-{how}-{}", case.replace(' ', "-")), how);
+            f.set("mode", "");
+            let mut s = f.app();
+            s.hear(News::Inbox(f.inbox()));
+            let at = row(&s, 4);
+            let said = s.outbox.returned[&at].clone();
+            s.hear(News::Inbox(match case {
+                "refused" => short(&f, |i| i.refused = Some("SAML".into())),
+                "more" => short(&f, |i| i.more = 1),
+                "account" => other(&f),
+                _ => short(&f, |i| i.login = "other".into()),
+            }));
+            assert!(s.outbox.returned.is_empty(), "{how} {case}: nothing is said meanwhile");
+            assert!(kept_back(&f).contains("SebastianV75/twoup#4"), "{how} {case}: it is still written down");
+            s.hear(News::Inbox(f.inbox()));
+            assert_eq!(s.outbox.returned.get(&row(&s, 4)), Some(&said), "{how} {case}: it is back with its row");
+            // A whole list without it does say that it is over.
+            s.hear(without(&f, 4));
+            assert!(s.outbox.returned.is_empty() && kept_back(&f).is_empty(), "{how} {case}");
+        }
+    }
+}
+
+#[test]
+fn a_damaged_or_strange_file_does_not_stop_the_window() {
+    for text in ["", "{", "[]", "null", r#"{"SebastianV75/twoup#4":7,"x":{"at":"never"}}"#] {
+        let f = Fake::new("o-damaged");
+        f.set(BACK, text);
+        f.set("write", "405");
+        let mut rt = open(&f, 4);
+        assert!(rt.state.outbox.returned.is_empty(), "{text}");
+        press(&mut rt, "m");
+        send_all(&mut rt);
+        let rt = reopen(&f, rt, 4);
+        assert!(why(&rt, rt.state.sel).starts_with("Not merged"), "{text}");
+    }
+    // What another version wrote about the others stays.
+    let f = Fake::new("o-strange");
+    f.set(BACK, r#"{"acme/shop#7":{"new":true}}"#);
+    f.set("write", "405");
+    let mut rt = open(&f, 4);
+    press(&mut rt, "m");
+    send_all(&mut rt);
+    assert!(kept_back(&f).contains("\"new\": true"));
+}

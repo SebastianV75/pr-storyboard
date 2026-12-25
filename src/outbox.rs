@@ -1,19 +1,22 @@
 //! What is on its way to GitHub. A decision waits here a few seconds, while it can still be undone,
 //! and is sent once. It lives in the window's memory only: closing the window sends nothing, and
-//! nothing is sent later by opening it again. Only the words of a request are kept, as a draft.
+//! nothing is sent later by opening it again. Two things are kept: the words of a request, as a draft,
+//! and why a decision came back, until that is no longer true.
 
+use crate::data::Status;
 use crate::github::{Ci, Fits, Gh, Now, Pull, Review, State, Trouble, Warning};
 use crate::inbox::{self, Decision, Verdict};
 use crate::{App, flow};
 use rune::Waker;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File, TryLockError};
 use std::path::Path;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::thread;
 use std::time::{Duration, Instant};
+use std::{io, thread};
 
 /// How deciding works, for what could reasonably be otherwise. Change it here and nowhere else.
 #[derive(Clone, Copy, Debug)]
@@ -238,6 +241,39 @@ impl Order {
     }
 }
 
+/// It is written down when one starts being sent, and only read if nobody heard the end of it.
+const UNHEARD: &str = "Twoup didn't hear whether it arrived, so it may have. It checks before sending anything again.";
+
+/// Where it is kept why decisions came back, by [`Back::key`].
+const BACK: &str = "returned.json";
+/// Seconds after which it is forgotten, as with what was looked at.
+const OLD: u64 = 60 * 86_400;
+
+/// Why a decision came back, for the window that opens next. There is nothing in it to send.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Back {
+    /// `owner/name`.
+    repo: String,
+    number: u32,
+    /// Whose decision it was.
+    login: String,
+    /// The newest commit there was when it came back.
+    head: String,
+    /// Seconds since 1970.
+    at: u64,
+    failure: Failure,
+}
+
+impl Back {
+    fn key(&self) -> String {
+        format!("{}#{} {}", self.repo, self.number, self.login)
+    }
+
+    fn about(&self, g: &Pull) -> bool {
+        (self.number, &self.repo) == (g.number, &g.repo)
+    }
+}
+
 /// How one was sent.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Done {
@@ -260,6 +296,10 @@ pub struct Outbox {
     pub orders: Vec<Order>,
     /// Why the last decision on a pull request came back, until there is another one.
     pub returned: HashMap<usize, Failure>,
+    /// What this window wrote down of that, or found written.
+    kept: HashMap<usize, Back>,
+    /// What earlier windows wrote down and has found no row yet. Nothing until it is read.
+    found: Option<Vec<Back>>,
     /// Security warnings found right before sending. They may not be among the comments here.
     warnings: HashMap<usize, Vec<Warning>>,
     /// The branch a pull request went into, for those that go into another one since.
@@ -276,7 +316,7 @@ pub struct Outbox {
 
 impl Default for Outbox {
     fn default() -> Outbox {
-        Outbox { rules: Rules::NOW, orders: Vec::new(), returned: HashMap::new(), warnings: HashMap::new(), moved: HashMap::new(), line: None, held: false, paused: false, left: None, next: 0 }
+        Outbox { rules: Rules::NOW, orders: Vec::new(), returned: HashMap::new(), kept: HashMap::new(), found: None, warnings: HashMap::new(), moved: HashMap::new(), line: None, held: false, paused: false, left: None, next: 0 }
     }
 }
 
@@ -301,9 +341,25 @@ impl Outbox {
         self.orders.iter().any(|o| matches!(o.stage, Stage::Failed(_)))
     }
 
-    /// Nothing that waits is sent anymore.
+    /// Nothing that waits is sent anymore. What came of an earlier try is still true.
     pub fn close(&mut self) {
-        self.orders.retain(|o| o.stage != Stage::Waiting);
+        for o in self.orders.extract_if(.., |o| o.stage == Stage::Waiting) {
+            self.returned.extend(o.job.before.map(|f| (o.at, f)));
+        }
+    }
+
+    /// There is no room for another one.
+    fn full(&self) -> bool {
+        self.orders.iter().filter(|o| o.active()).count() >= MOST
+    }
+
+    /// What the next window has to say about a row if this one ends now.
+    fn owed(&self, at: usize) -> Option<Failure> {
+        match self.of(at) {
+            Some(o) if o.stage == Stage::Sending => Some(Failure { what: UNSURE.into(), why: UNHEARD.into() }),
+            Some(o) => o.job.before.clone(),
+            None => self.returned.get(&at).cloned(),
+        }
     }
 
     /// Moves the countdowns on. Returns whether what is on screen changed, and when to come back.
@@ -404,8 +460,8 @@ impl App {
         if self.outbox.of(at).is_some() {
             return;
         }
-        if self.outbox.orders.iter().filter(|o| o.active()).count() >= MOST {
-            self.news = Some(format!("{MOST} decisions are on their way. Wait for one to arrive"));
+        if self.outbox.full() {
+            self.news = Some(no_room());
             return;
         }
         let Some(login) = self.github.inbox.as_ref().map(|i| i.login.clone()) else { return };
@@ -449,6 +505,7 @@ impl App {
         if request {
             self.drafts.entry(at).and_modify(|d| d.arrived = false);
         }
+        self.settle_orders();
     }
 
     /// Takes a decision back before it is sent. Returns whether it was in time.
@@ -462,6 +519,7 @@ impl App {
             _ => format!("Undone. Nothing about #{n} was sent to GitHub"),
         });
         self.outbox.returned.extend(o.job.before.map(|f| (o.at, f)));
+        self.settle_orders();
         true
     }
 
@@ -498,6 +556,86 @@ impl App {
                 _ => continue,
             };
             self.outbox.fail(i, why);
+        }
+        self.settle_returned();
+        self.settle_orders();
+    }
+
+    /// Takes in why decisions of earlier windows came back, and lets go of what is no longer true.
+    fn settle_returned(&mut self) {
+        let Some((login, read, whole)) = self.github.inbox.as_ref().map(|i| (i.login.clone(), i.read, i.more == 0 && i.refused.is_none())) else { return };
+        let mut found = self.outbox.found.take().unwrap_or_else(|| {
+            let all = back(&self.root).into_values().filter_map(|v| serde_json::from_value::<Back>(v).ok());
+            all.filter(|b| b.at >= inbox::now().saturating_sub(OLD)).collect()
+        });
+        let (mut wait, mut over) = (Vec::new(), Vec::new());
+        // A row that this list left out, or that is another account's now, says nothing about whether it is
+        // still true: it is looked for again, as if this window had just opened.
+        let left: Vec<usize> = self.outbox.kept.iter().filter(|(at, b)| self.outbox.of(**at).is_none() && (b.login != login || !self.outbox.returned.contains_key(at))).map(|(at, _)| *at).collect();
+        for at in left {
+            self.outbox.returned.remove(&at);
+            let Some(b) = self.outbox.kept.remove(&at) else { continue };
+            if b.login == login && self.ended(at).is_some() { over.push(b) } else { found.push(b) }
+        }
+        for b in found {
+            let at = (0..self.prs.len()).find(|&at| self.on_github(at).is_some_and(|g| b.about(g)));
+            // The list may still be the one from before it came back.
+            let late = read >= b.at;
+            match at.and_then(|at| Some((at, self.on_github(at)?))) {
+                _ if b.login != login => wait.push(b),
+                // Another decision of this window is newer.
+                Some((at, _)) if self.outbox.kept.contains_key(&at) => {}
+                Some((at, _)) if matches!(self.status[at], Status::Agent | Status::Merged) => over.push(b),
+                // One that may have arrived is still not known after a push.
+                Some((at, g)) if b.failure.unsure() || g.head_sha == b.head => {
+                    self.outbox.returned.insert(at, b.failure.clone());
+                    self.outbox.kept.insert(at, b);
+                }
+                // It isn't open or doesn't wait for this person anymore, or it has new commits.
+                Some(_) if late => over.push(b),
+                None if late && whole => over.push(b),
+                _ => wait.push(b),
+            }
+        }
+        self.outbox.found = Some(wait);
+        let _ = write_back(&self.root, &[], &over);
+        for at in self.outbox.returned.keys().copied().collect::<Vec<_>>() {
+            let gone = match self.on_github(at) {
+                Some(g) => self.outbox.kept.get(&at).is_some_and(|b| !b.about(g)),
+                // A review that arrives takes it out of the list, and so does a merge.
+                None => self.ended(at).is_some() || whole && self.outbox.kept.get(&at).is_some_and(|b| read >= b.at),
+            };
+            if gone {
+                self.outbox.returned.remove(&at);
+            }
+        }
+    }
+
+    /// Once something about the orders changed: writes down why they came back, for the window that opens
+    /// next, and stops saying that there is no room if there is.
+    pub fn settle_orders(&mut self) {
+        if !self.outbox.full() {
+            self.news.take_if(|n| *n == no_room());
+        }
+        let (mut new, mut over) = (Vec::new(), Vec::new());
+        let rows: BTreeSet<usize> = self.outbox.returned.keys().chain(self.outbox.kept.keys()).copied().chain(self.outbox.orders.iter().map(|o| o.at)).collect();
+        for at in rows {
+            let was = self.outbox.kept.get(&at);
+            match self.outbox.owed(at) {
+                Some(f) if was.is_some_and(|b| b.failure == f) => {}
+                Some(failure) => {
+                    let sent = self.outbox.of(at).map(|o| &o.job.pull);
+                    let (Some(g), Some(i)) = (sent.or(self.on_github(at)), &self.github.inbox) else { continue };
+                    new.push((at, Back { repo: g.repo.clone(), number: g.number, login: i.login.clone(), head: g.head_sha.clone(), at: inbox::now(), failure }));
+                }
+                None => over.extend(was.map(|b| (at, b.clone()))),
+            }
+        }
+        let backs = |v: &[(usize, Back)]| v.iter().map(|(_, b)| b.clone()).collect::<Vec<_>>();
+        // If it can't be written this window still says it, and tries again with the next change.
+        if write_back(&self.root, &backs(&new), &backs(&over)).is_ok() {
+            over.iter().for_each(|(at, _)| _ = self.outbox.kept.remove(at));
+            self.outbox.kept.extend(new);
         }
     }
 
@@ -582,12 +720,49 @@ impl App {
             self.age_due = 0;
         }
         if any {
+            self.settle_orders();
             self.settle_selection();
             self.want();
             self.say_look();
         }
         any
     }
+}
+
+fn no_room() -> String {
+    format!("{MOST} decisions are on their way. Wait for one to arrive")
+}
+
+/// Why decisions came back, as it was written down. Each one is read apart, so one that another version
+/// wrote doesn't take the others with it.
+fn back(root: &Path) -> HashMap<String, Value> {
+    inbox::read(&root.join(BACK)).unwrap_or_default()
+}
+
+/// Writes down some, and takes out others unless another window wrote something newer about them.
+fn write_back(root: &Path, new: &[Back], over: &[Back]) -> io::Result<()> {
+    if new.is_empty() && over.is_empty() {
+        return Ok(());
+    }
+    let _lock = inbox::lock(root, "returned.lock")?;
+    let mut all = back(root);
+    for b in over {
+        if all.get(&b.key()).is_some_and(|v| Back::deserialize(v).is_ok_and(|there| there == *b)) {
+            all.remove(&b.key());
+        }
+    }
+    for b in new {
+        all.insert(b.key(), serde_json::to_value(b)?);
+    }
+    let old = inbox::now().saturating_sub(OLD);
+    all.retain(|_, v| v["at"].as_u64().is_none_or(|at| at >= old));
+    if all.is_empty() {
+        return match fs::remove_file(root.join(BACK)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
+    }
+    inbox::keep(root, BACK, &all)
 }
 
 const PUSHED: &str = "There are new commits since you looked. Look at them first.";

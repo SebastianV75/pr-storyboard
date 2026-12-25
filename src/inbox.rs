@@ -142,10 +142,35 @@ pub fn answer(dir: &Path, d: Option<&Decision>) -> io::Result<()> {
     // An answer is worth more than its turn: it is written also where the disk can't lock.
     let _turn = answering(dir.parent().unwrap_or(dir));
     let dir = target(dir, d);
-    if let Some(d) = d && read::<Story>(&dir.join("story.json")).is_some_and(|s| s.revision > d.revision && d.repo.as_deref().is_none_or(|r| s.repo.eq_ignore_ascii_case(r))) {
+    if let Some(d) = d && newer_story(&dir, d) {
         return Err(io::Error::other("this pull request changed in the meantime. Look at it again"));
     }
     write_answer(&dir, d, wake::WAIT)
+}
+
+/// Seconds in which the window surely read a story that arrived.
+const READ: u64 = 60;
+
+/// Whether a story newer than `d` already arrived for the same pull request, including one sent with
+/// the short name of the repository (without its owner) before the window read it.
+fn newer_story(dir: &Path, d: &Decision) -> bool {
+    if read::<Story>(&dir.join("story.json")).is_some_and(|s| s.revision > d.revision && d.repo.as_deref().is_none_or(|r| s.repo.eq_ignore_ascii_case(r))) {
+        return true;
+    }
+    let Some(repo) = d.repo.as_deref().filter(|r| d.revision == 0 && r.contains('/')) else { return false };
+    let Some(short) = repo.rsplit('/').next().filter(|s| !s.is_empty()) else { return false };
+    let (Some(root), Some(pr)) = (dir.parent(), pr_number(dir)) else { return false };
+    // An older one was read and is shown apart, so looking again would change nothing.
+    if Story::load(root, short, pr).is_none_or(|s| s.revision <= d.revision || now().saturating_sub(s.added) > READ) {
+        return false;
+    }
+    // The window only attaches a short-name story when only one open pull request on GitHub has that name.
+    let ambiguous = read::<crate::github::Inbox>(&root.join("github/inbox.json")).is_some_and(|i| i.pulls.iter().filter(|p| p.named(short, pr)).count() > 1);
+    !ambiguous
+}
+
+fn pr_number(dir: &Path) -> Option<u32> {
+    dir.file_name()?.to_str()?.rsplit_once('-')?.1.parse().ok()
 }
 
 /// Takes back `d` because what it asked for is done, unless there is another answer by now.
@@ -163,10 +188,7 @@ pub fn answering(root: &Path) -> io::Result<fs::File> {
 /// window chose it.
 fn target(dir: &Path, d: Option<&Decision>) -> PathBuf {
     let Some(repo) = d.and_then(|d| d.repo.as_deref()) else { return dir.to_path_buf() };
-    let Some(root) = dir.parent() else { return dir.to_path_buf() };
-    let Some(pr) = dir.file_name().and_then(|n| n.to_str()).and_then(|n| n.rsplit_once('-')?.1.parse().ok()) else {
-        return dir.to_path_buf();
-    };
+    let (Some(root), Some(pr)) = (dir.parent(), pr_number(dir)) else { return dir.to_path_buf() };
     folder(root, repo, pr)
 }
 
@@ -234,26 +256,12 @@ pub fn whole(root: &Path, repo: &str, pr: u32) -> Result<String, String> {
     }
     let is = |r: &str| r.eq_ignore_ascii_case(repo) || !repo.contains('/') && r.rsplit('/').next().is_some_and(|r| r.eq_ignore_ascii_case(repo));
     let mut all: Vec<String> = names(root, pr).into_iter().filter(|r| is(r)).collect();
-    all.dedup();
+    all.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
     match all.len() {
         0 => Ok(repo.to_owned()),
         1 => Ok(all.remove(0)),
         _ => Err(format!("{repo} #{pr} could be {}; say which with --repo", all.join(" or "))),
     }
-}
-
-/// Names the folder of a story as the story says, when they differ in capitals. A disk that ignores
-/// them opens it anyway, but once copied to one that doesn't, the story would not be found.
-pub fn settle(root: &Path, repo: &str, pr: u32) -> io::Result<()> {
-    let to = folder(root, repo, pr);
-    if to.exists() {
-        return Ok(());
-    }
-    let same = |d: &Path| d.file_name().zip(to.file_name()).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b));
-    let mut dirs = fs::read_dir(root).into_iter().flatten().flatten().map(|e| e.path());
-    let Some(from) = dirs.find(|d| same(d) && read::<Story>(&d.join("story.json")).is_some_and(|s| s.repo == repo)) else { return Ok(()) };
-    // Another command may have done it first.
-    fs::rename(from, &to).or_else(|e| if to.exists() { Ok(()) } else { Err(e) })
 }
 
 /// The repositories with a pull request `pr` in the inbox, in order.
@@ -268,7 +276,9 @@ fn names(root: &Path, pr: u32) -> Vec<String> {
 
 /// What to say after "not in the inbox": the same number in other repositories, or how to send it.
 pub fn near(root: &Path, repo: &str, pr: u32) -> String {
-    let others: Vec<String> = names(root, pr).into_iter().filter(|r| r != repo).take(3).map(|r| format!("{r} #{pr}")).collect();
+    let mut others: Vec<String> = names(root, pr).into_iter().filter(|r| !r.eq_ignore_ascii_case(repo)).collect();
+    others.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    let others: Vec<String> = others.into_iter().take(3).map(|r| format!("{r} #{pr}")).collect();
     if others.is_empty() { "; send it first with twoup add".into() } else { format!("; there is {}. Say which with --repo", others.join(", ")) }
 }
 
@@ -295,26 +305,66 @@ fn own(root: &Path, repo: &str, pr: u32) -> PathBuf {
     root.join(format!("{safe},-{pr}"))
 }
 
-/// The PR's folder: the usual one, or its own if another repository has that.
-pub fn folder(root: &Path, repo: &str, pr: u32) -> PathBuf {
-    let (usual, own) = (usual(root, repo, pr), own(root, repo, pr));
-    let used = |d: &Path| d.is_dir() && ["story.json", "decision.json", THERE].iter().any(|f| d.join(f).is_file());
-    let is = |file: &str| whose(&usual, file).map(|r| r.eq_ignore_ascii_case(repo));
-    let free = match is("story.json") {
+/// Whether `dir` holds a story, an answer or how a pull request ended.
+fn used(dir: &Path) -> bool {
+    dir.is_dir() && ["story.json", "decision.json", THERE].iter().any(|f| dir.join(f).is_file())
+}
+
+/// Whether `dir`, a usual folder, belongs to `repo` rather than another repository whose name maps to
+/// the same folder.
+fn belongs(dir: &Path, repo: &str) -> bool {
+    let is = |file: &str| whose(dir, file).map(|r| r.eq_ignore_ascii_case(repo));
+    match is("story.json") {
         Some(true) => true,
         // Before each had its own, an answer about one could end up next to the story of the other.
         story => match is("decision.json") {
             Some(mine) => mine,
-            None => story.is_none() && whose(&usual, THERE).is_none_or(|r| wake::same_repo(&r, repo)),
+            None => story.is_none() && whose(dir, THERE).is_none_or(|r| wake::same_repo(&r, repo)),
         },
+    }
+}
+
+/// The PR's folder: the usual one, or its own if another repository has that. An existing folder in
+/// other capitals is used as is, since GitHub ignores them.
+pub fn folder(root: &Path, repo: &str, pr: u32) -> PathBuf {
+    let (usual, own) = (usual(root, repo, pr), own(root, repo, pr));
+    let (Some(u_name), Some(o_name)) = (usual.file_name(), own.file_name()) else { return usual };
+    let (mut usuals, mut owns) = (Vec::new(), Vec::new());
+    for e in fs::read_dir(root).into_iter().flatten().flatten() {
+        let name = e.file_name();
+        if name.eq_ignore_ascii_case(o_name) {
+            let d = e.path();
+            if used(&d) {
+                owns.push(d);
+            }
+        } else if name.eq_ignore_ascii_case(u_name) {
+            let d = e.path();
+            if used(&d) {
+                usuals.push(d);
+            }
+        }
+    }
+    let order = |v: &mut Vec<PathBuf>, wanted: &Path| {
+        v.sort_by(|a, b| (a != wanted).cmp(&(b != wanted)).then_with(|| a.file_name().cmp(&b.file_name())));
     };
-    if !free || used(&own) { own } else { usual }
+    order(&mut owns, &own);
+    if let Some(d) = owns.into_iter().next() {
+        return d;
+    }
+    order(&mut usuals, &usual);
+    if usuals.is_empty() {
+        usual
+    } else if let Some(d) = usuals.into_iter().find(|d| belongs(d, repo)) {
+        d
+    } else {
+        own
+    }
 }
 
 /// Where `add` writes: the same folder, unless the story there is of another repository.
 pub fn room(root: &Path, repo: &str, pr: u32) -> PathBuf {
-    let taken = whose(&usual(root, repo, pr), "story.json").is_some_and(|r| !r.eq_ignore_ascii_case(repo));
-    if taken { own(root, repo, pr) } else { folder(root, repo, pr) }
+    let dir = folder(root, repo, pr);
+    if whose(&dir, "story.json").is_some_and(|r| !r.eq_ignore_ascii_case(repo)) { own(root, repo, pr) } else { dir }
 }
 
 /// The repository a file in a PR's folder is about, if it says so.
