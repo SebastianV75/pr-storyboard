@@ -2723,6 +2723,31 @@ fn a_review_of_somebody_elses_pr_comes_back_with_a_push() {
 }
 
 #[test]
+fn approving_somebody_elses_pr_without_evidence_survives_it_leaving_the_list() {
+    let fake = Fake::new("theirs-approved-gone");
+    let mut i = fake.inbox();
+    let p = i.pulls.iter().find(|p| !p.mine).unwrap().clone();
+    let list = |i: &Inbox| {
+        std::fs::create_dir_all(fake.0.join("github")).unwrap();
+        inbox::keep(&fake.0.join("github"), "inbox.json", i).unwrap();
+    };
+    let reply = || crate::cli::reply(&["--repo", &p.repo, "--pr", &p.number.to_string()].map(String::from), &fake.0).unwrap();
+    let d = Decision { revision: 0, verdict: Verdict::Approved, requests: Vec::new(), head: Some(p.head_sha.clone()), repo: Some(p.repo.clone()), merged: false, only: Vec::new() };
+    inbox::answer(&inbox::folder(&fake.0, &p.repo, p.number), Some(&d)).unwrap();
+    list(&i);
+    let mut s = opened(&fake);
+    s.hear(News::Inbox(i.clone()));
+    let at = numbered(&s, p.number);
+    assert_eq!((s.status[at], reply()), (Status::Merged, (0, "approved".into())));
+
+    // GitHub only lists it while a review is asked for, so a complete list no longer has it.
+    i.pulls.retain(|q| q.number != p.number);
+    list(&i);
+    s.hear(News::Inbox(i));
+    assert_eq!((s.status[at], reply()), (Status::Merged, (0, "approved".into())));
+}
+
+#[test]
 fn a_push_after_approving_somebody_elses_pr_clears_it_for_window_and_reply() {
     for evidence in [false, true] {
         let fake = Fake::new(&format!("theirs-approved-{evidence}"));
