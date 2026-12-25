@@ -2032,7 +2032,7 @@ fn the_page_keys_also_read_only_the_new_code() {
     });
     settled(&mut rt);
     let page = format!("page-{}", rt.state.pr().key());
-    let mut to = |rt: &mut Runtime<App>, k: Key| {
+    let to = |rt: &mut Runtime<App>, k: Key| {
         rt.key(KeyEvent::from(k));
         settled(rt);
         rt.presented(&page).unwrap().0[1]
