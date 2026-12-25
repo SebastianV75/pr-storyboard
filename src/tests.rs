@@ -2361,6 +2361,8 @@ fn reads_the_page(rt: &mut Rt, from: &str) {
     key(rt, Key::End);
     let end = page_top(rt);
     assert!(end <= down, "{from}: End is the end of the page, {down} {end}");
+    key(rt, Key::PageDown);
+    assert_eq!(page_top(rt), end, "{from}: there is nothing after End");
     key(rt, Key::Home);
     assert_eq!(page_top(rt), top, "{from}: Home is its start");
     assert_eq!((id(rt), rt.state.focus, rt.state.tab, rect(rt, "list-rows")[1]), (open, finding, tab, list), "{from}: nothing else moves");

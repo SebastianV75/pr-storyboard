@@ -2154,7 +2154,9 @@ fn the_page_keys_also_read_only_the_new_code() {
         assert!(down < top - 100.0, "{from}: {top} {down}");
         assert_eq!(to(&mut rt, Key::PageUp), top, "{from}");
         // The code sits in a panel of its own, so one page can already be the end.
-        assert!(to(&mut rt, Key::End) <= down, "{from}");
+        let end = to(&mut rt, Key::End);
+        assert!(end <= down, "{from}: {down} {end}");
+        assert_eq!(to(&mut rt, Key::PageDown), end, "{from}: there is nothing after End");
         assert_eq!(to(&mut rt, Key::Home), top, "{from}");
         assert!(rt.state.sel == at && rt.state.reread.as_ref().unwrap().only, "{from}");
     }
