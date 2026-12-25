@@ -21,6 +21,20 @@ offline)
   ;;
 esac
 
+# Asking for the files of the whole list can be too much for GitHub: `no-files` has the status it
+# answers with then, or `slow` to never answer.
+if [ -f "$dir/no-files" ]; then
+  case "$*" in
+  *"changeType"*)
+    no=$(cat "$dir/no-files")
+    [ "$no" = slow ] && exec sleep 60
+    printf 'HTTP/2.0 %s No\r\n\r\n{"message":"Something went wrong"}' "$no"
+    echo "gh: no (HTTP $no)" >&2
+    exit 1
+    ;;
+  esac
+fi
+
 case "$*" in
 *"--input -"*)
   body=$(cat)
@@ -118,4 +132,9 @@ case "$*" in
   ;;
 esac
 printf 'HTTP/2.0 200 OK\r\nEtag: %s\r\n%s\r\n\r\n' "$etag" "$limits"
-cat "$file"
+case "$name $*" in
+inbox*changeType*) cat "$file" ;;
+# Files nobody asked for don't come.
+inbox*) sed 's/"files":/"unasked":/' "$file" ;;
+*) cat "$file" ;;
+esac
