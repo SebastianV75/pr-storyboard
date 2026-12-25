@@ -465,6 +465,12 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
             let _ = fs::remove_file(dir.join(&s.file));
         }
     } else {
+        // A request about another repository may have taken the folder while the captures were taken.
+        let (from, dir) = (dir, inbox::room(root, repo, pr));
+        if from != dir {
+            let mut shots = story.before.iter().chain(&story.after).map(|s| &s.file);
+            fs::create_dir_all(&dir).and_then(|()| shots.try_for_each(|f| fs::rename(from.join(f), dir.join(f)))).map_err(|e| format!("can't move the captures to {}: {e}", dir.display()))?;
+        }
         inbox::keep(&dir, "story.json", &story).map_err(|e| format!("can't save the story: {e}"))?;
         // It may have been opened again since. If not, the next look at GitHub says so.
         if let Some(t) = inbox::ended(&dir).filter(|t| t.state == State::Closed) {

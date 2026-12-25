@@ -1491,6 +1491,22 @@ fn a_folder_from_before_that_two_repositories_shared_is_still_read() {
 }
 
 #[test]
+fn the_window_does_not_take_how_another_repository_ended_for_this_one() {
+    let dir = Dir::new("alike-ended");
+    let (story, asked) = ("acme/my_app", "acme/my.app");
+    send_five(&dir, story, "Story").unwrap();
+    // A folder that both have, as the version before left it.
+    let at = inbox::usual(&dir.0, story, 5);
+    inbox::keep(&at, "decision.json", &about_five(Some(asked), 0, &["Bigger"])).unwrap();
+    let ended = |repo: &str| {
+        inbox::keep_there(&at, &inbox::There { repo: repo.into(), state: crate::github::State::Merged, since: 0 }).unwrap();
+        start_with(&dir).state.ended(PRS.len()).map(|t| t.repo.clone())
+    };
+    assert_eq!(ended(asked), None);
+    assert_eq!(ended(story).as_deref(), Some(story));
+}
+
+#[test]
 fn a_repository_nobody_clashes_with_keeps_the_name_of_its_folder() {
     let dir = Dir::new("alone");
     for (repo, name) in [("acme/my.app", "acme_my_app-5"), ("acme/shop", "acme_shop-5"), ("shop", "shop-5"), ("Acme/Web-x_y", "Acme_Web-x_y-5")] {

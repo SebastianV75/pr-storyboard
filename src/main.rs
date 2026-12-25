@@ -737,7 +737,7 @@ impl App {
     /// The same, as the folder says it now. An answer that took it out of the list goes first.
     fn ended_now(&self, at: usize) -> Option<There> {
         let s = self.story(at).filter(|_| self.on_github(at).is_none() && self.status[at] != Status::Merged)?;
-        inbox::ended(&inbox::folder(&self.root, &s.repo, s.pr))
+        inbox::over(&self.root, &s.repo, s.pr)
     }
 
     /// Leaves nothing to decide about a PR that was merged or closed on GitHub.
