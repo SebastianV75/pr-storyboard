@@ -148,6 +148,9 @@ pub fn answer(dir: &Path, d: Option<&Decision>) -> io::Result<()> {
     write_answer(&dir, d, wake::WAIT)
 }
 
+/// Seconds in which the window surely read a story that arrived.
+const READ: u64 = 60;
+
 /// Whether a story newer than `d` already arrived for the same pull request, including one sent with
 /// the short name of the repository (without its owner) before the window read it.
 fn newer_story(dir: &Path, d: &Decision) -> bool {
@@ -157,7 +160,8 @@ fn newer_story(dir: &Path, d: &Decision) -> bool {
     let Some(repo) = d.repo.as_deref().filter(|r| d.revision == 0 && r.contains('/')) else { return false };
     let Some(short) = repo.rsplit('/').next().filter(|s| !s.is_empty()) else { return false };
     let (Some(root), Some(pr)) = (dir.parent(), pr_number(dir)) else { return false };
-    if Story::load(root, short, pr).is_none_or(|s| s.revision <= d.revision) {
+    // An older one was read and is shown apart, so looking again would change nothing.
+    if Story::load(root, short, pr).is_none_or(|s| s.revision <= d.revision || now().saturating_sub(s.added) > READ) {
         return false;
     }
     // The window only attaches a short-name story when only one open pull request on GitHub has that name.

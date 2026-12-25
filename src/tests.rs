@@ -1425,7 +1425,7 @@ fn a_short_name_in_other_capitals_is_the_story_its_folder_has() {
     send("shop");
     send("other/shop");
     // As a disk that ignores capitals opens it.
-    std::fs::rename(inbox::folder(&dir.0, "shop", 7), inbox::folder(&dir.0, "SHOP", 7)).unwrap();
+    std::fs::rename(inbox::usual(&dir.0, "shop", 7), inbox::usual(&dir.0, "SHOP", 7)).unwrap();
     assert_eq!(inbox::whole(&dir.0, "SHOP", 7), Ok("shop".into()));
     let (code, said) = cli::reply(&strings(&["--repo", "SHOP", "--pr", "7", "--json"]), &dir.0).unwrap();
     assert!(code == 2 && said.contains(r#""repo":"shop""#), "{said}");
@@ -1437,13 +1437,11 @@ fn a_folder_in_other_capitals_keeps_its_story_and_its_answer() {
     for (repo, other, asked) in [("acme/shop", "ACME/Shop", "acme/shop"), ("acme/shop", "ACME/Shop", "ACME/Shop"), ("SHOP", "shop", "SHOP")] {
         let dir = Dir::new("moved");
         let args = |asked: &str| strings(&["--repo", asked, "--pr", "7", "--title", "T", "--metric", "Load,2,1,ms"]);
-        let away = || std::fs::rename(inbox::folder(&dir.0, repo, 7), inbox::folder(&dir.0, other, 7)).unwrap();
         cli::add(&args(repo), &dir.0).unwrap();
         let d = Decision { revision: 1, verdict: Verdict::Approved, requests: vec![], head: None, repo: None, merged: false, only: Vec::new() };
         inbox::answer(&inbox::folder(&dir.0, repo, 7), Some(&d)).unwrap();
-        away();
+        std::fs::rename(inbox::usual(&dir.0, repo, 7), inbox::usual(&dir.0, other, 7)).unwrap();
         assert_eq!(cli::reply(&strings(&["--repo", asked, "--pr", "7"]), &dir.0), Ok((0, "approved".into())), "{asked}");
-        away();
         let said = cli::add(&args(asked), &dir.0).unwrap();
         assert!(said.contains("revision 2."), "{said}");
         let all = inbox::load_all(&dir.0);
@@ -1726,6 +1724,14 @@ fn a_request_in_other_capitals_or_short_name_while_add_is_saving_is_never_lost()
         let folders = std::fs::read_dir(&dir2.0).unwrap().flatten().filter(|e| e.path().is_dir()).count();
         assert_eq!(folders, 1, "{sent}/{asked}: stale answer must not create a second folder");
     }
+
+    // One that the window had time to read, and still shows apart, doesn't block the answer for good.
+    let dir = Dir::new("short-apart");
+    send_five(&dir, "app", "Story").unwrap();
+    let old = inbox::Story::load(&dir.0, "app", 5).unwrap();
+    inbox::Story { added: old.added - 120, ..old }.save(&dir.0).unwrap();
+    inbox::answer(&inbox::folder(&dir.0, "Acme/App", 5), Some(&about_five(Some("Acme/App"), 0, &["Bigger"]))).unwrap();
+    assert_eq!(read_five(&dir, "Acme/App"), "changes\nBigger");
 
     // When two open pull requests on GitHub share the short name, an unrelated short-name story
     // will not attach to either and must not block answering them.

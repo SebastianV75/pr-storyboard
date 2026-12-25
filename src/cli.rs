@@ -460,11 +460,11 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
         // A new revision would drop a request the agent doesn't have yet. Looked at last: the person may have
         // answered while the captures were taken.
         if let Some(d) = pending(root, repo, pr) {
-            drop(_answers);
             for s in story.before.iter().chain(&story.after) {
                 let _ = fs::remove_file(dir.join(&s.file));
             }
             let _ = fs::remove_dir(&dir);
+            drop(_answers);
             let repo = d.repo.as_deref().unwrap_or(repo);
             let requests = d.requests.iter().map(|r| format!("\n  {}", r.replace('\n', "\n  "))).collect::<String>();
             return Err(format!("{repo} #{pr} has a request you haven't read, so nothing was sent:{requests}\nRead it with: twoup reply --repo {repo} --pr {pr}\nThen make the changes and run add again"));
