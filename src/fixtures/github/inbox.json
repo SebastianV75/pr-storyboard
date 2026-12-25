@@ -18,6 +18,10 @@
      "additions": 1473,
      "deletions": 170,
      "changedFiles": 2,
+     "files": {"totalCount": 2, "nodes": [
+      {"path": "src/data.rs", "changeType": "MODIFIED"},
+      {"path": "src/ui.rs", "changeType": "MODIFIED"}
+     ]},
      "mergeable": "MERGEABLE",
      "reviewDecision": null,
      "author": {
@@ -51,6 +55,15 @@
      "additions": 458,
      "deletions": 63,
      "changedFiles": 7,
+     "files": {"totalCount": 7, "nodes": [
+      {"path": "docs/ACCESSIBILITY.md", "changeType": "MODIFIED"},
+      {"path": "docs/PERFORMANCE.md", "changeType": "MODIFIED"},
+      {"path": "src/evidence.rs", "changeType": "MODIFIED"},
+      {"path": "src/main.rs", "changeType": "MODIFIED"},
+      {"path": "src/tests.rs", "changeType": "MODIFIED"},
+      {"path": "src/ui.rs", "changeType": "MODIFIED"},
+      {"path": "src/view.rs", "changeType": "MODIFIED"}
+     ]},
      "mergeable": "MERGEABLE",
      "reviewDecision": null,
      "author": {
@@ -89,6 +102,10 @@
      "additions": 6,
      "deletions": 2,
      "changedFiles": 2,
+     "files": {"totalCount": 2, "nodes": [
+      {"path": "src/data.rs", "changeType": "MODIFIED"},
+      {"path": "src/ui.rs", "changeType": "MODIFIED"}
+     ]},
      "mergeable": "MERGEABLE",
      "reviewDecision": "REVIEW_REQUIRED",
      "author": {

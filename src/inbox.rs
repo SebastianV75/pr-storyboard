@@ -133,26 +133,41 @@ pub fn keep_there(dir: &Path, t: &There) -> io::Result<()> {
 }
 
 /// The same, if it was merged or closed there.
-pub fn ended(dir: &Path) -> Option<There> {
+fn ended(dir: &Path) -> Option<There> {
     there(dir).filter(|t| t.state != State::Open)
 }
 
 /// Records an answer in a pull request's folder, or takes it back.
 pub fn answer(dir: &Path, d: Option<&Decision>) -> io::Result<()> {
     // An answer is worth more than its turn: it is written also where the disk can't lock.
-    let _turn = answering(dir);
-    write_answer(dir, d, wake::WAIT)
+    let _turn = answering(dir.parent().unwrap_or(dir));
+    let dir = target(dir, d);
+    if let Some(d) = d && read::<Story>(&dir.join("story.json")).is_some_and(|s| s.revision > d.revision && d.repo.as_deref().is_none_or(|r| s.repo.eq_ignore_ascii_case(r))) {
+        return Err(io::Error::other("this pull request changed in the meantime. Look at it again"));
+    }
+    write_answer(&dir, d, wake::WAIT)
 }
 
 /// Takes back `d` because what it asked for is done, unless there is another answer by now.
 pub fn retire(dir: &Path, d: &Decision) -> io::Result<()> {
-    let _turn = answering(dir)?;
+    let _turn = answering(dir.parent().unwrap_or(dir))?;
     if read::<Decision>(&dir.join("decision.json")).as_ref() == Some(d) { write_answer(dir, None, wake::WAIT) } else { Ok(()) }
 }
 
-/// Waits until no other window is writing an answer.
-fn answering(dir: &Path) -> io::Result<fs::File> {
-    lock(dir.parent().unwrap_or(dir), "answers.lock")
+/// Waits until no other window is writing an answer, nor `add` is saving a story.
+pub fn answering(root: &Path) -> io::Result<fs::File> {
+    lock(root, "answers.lock")
+}
+
+/// Where an answer belongs now, inside the lock: `add` may have taken the usual folder since the
+/// window chose it.
+fn target(dir: &Path, d: Option<&Decision>) -> PathBuf {
+    let Some(repo) = d.and_then(|d| d.repo.as_deref()) else { return dir.to_path_buf() };
+    let Some(root) = dir.parent() else { return dir.to_path_buf() };
+    let Some(pr) = dir.file_name().and_then(|n| n.to_str()).and_then(|n| n.rsplit_once('-')?.1.parse().ok()) else {
+        return dir.to_path_buf();
+    };
+    folder(root, repo, pr)
 }
 
 fn write_answer(dir: &Path, d: Option<&Decision>, wait: u64) -> io::Result<()> {
@@ -191,8 +206,9 @@ fn put_answer(dir: &Path, d: Option<&Decision>) -> io::Result<()> {
 
 /// The same for one that comes back from GitHub: it may be late, and then a newer answer stays.
 pub fn answer_late(dir: &Path, d: &Decision) -> io::Result<()> {
-    let _turn = answering(dir);
-    if read::<Decision>(&dir.join("decision.json")).is_some_and(|now| now.revision > d.revision) { Ok(()) } else { write_answer(dir, Some(d), 2) }
+    let _turn = answering(dir.parent().unwrap_or(dir));
+    let dir = target(dir, Some(d));
+    if read::<Decision>(&dir.join("decision.json")).is_some_and(|now| now.revision > d.revision) { Ok(()) } else { write_answer(&dir, Some(d), 2) }
 }
 
 /// The request made about a pull request nobody sent evidence for. An agent may leave the owner out,

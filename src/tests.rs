@@ -889,6 +889,62 @@ fn a_new_pr_does_not_move_a_list_scrolled_down() {
     }
 }
 
+/// Whether the row of the open PR is whole inside its list.
+fn row_in_sight(rt: &Rt) -> bool {
+    let row = rt.presented(&format!("pr-{}", rt.state.pr().key())).map(|r| r.0);
+    let list = rect(rt, "list");
+    row.is_some_and(|r| r[1] >= list[1] - 0.5 && r[1] + r[3] <= list[1] + list[3] + 0.5)
+}
+
+#[test]
+fn what_comes_back_is_shown_in_the_list() {
+    let dir = Dir::new("back-in-sight");
+    for size in [(960.0, 600.0), (1440.0, 900.0)] {
+        for n in 1..=30 {
+            cli::add(&strings(&["--repo", "acme/shop", "--pr", &n.to_string(), "--title", "Bigger button", "--metric", "Load,900,300,ms"]), &dir.0).unwrap();
+        }
+        let mut rt = start_at(size);
+        rt.state.root = dir.0.clone();
+        rt.state.receive(inbox::load_all(&dir.0));
+        settle(&mut rt);
+        let first = rt.state.visible()[0];
+        rt.update(|s, _| s.open(first));
+        settle(&mut rt);
+        let was = id(&rt);
+        for decide in ["h", "a"] {
+            rt.update(|_, tx| tx.scroll_to_y("list", 0.0));
+            settle(&mut rt);
+            press(&mut rt, decide);
+            assert_ne!(id(&rt), was, "{decide}");
+            rt.update(|_, tx| tx.scroll_to_bottom_instant("list"));
+            settle(&mut rt);
+            press(&mut rt, "z");
+            assert_eq!(id(&rt), was, "{decide}");
+            assert!(row_in_sight(&rt), "{size:?}: #{was} is back after {decide}, and its row is out of sight");
+        }
+    }
+}
+
+#[test]
+fn a_title_that_is_one_long_word_is_read_whole() {
+    let dir = Dir::new("long-word");
+    let long = "sinespacios".repeat(12);
+    cli::add(&strings(&["--repo", "acme/shop", "--pr", "7", "--title", &long, "--metric", "Load,900,300,ms"]), &dir.0).unwrap();
+    for size in [(960.0, 600.0), (1440.0, 900.0)] {
+        let mut rt = start_at(size);
+        rt.state.root = dir.0.clone();
+        rt.state.receive(inbox::load_all(&dir.0));
+        rt.update(|s, _| s.open(PRS.len()));
+        settle(&mut rt);
+        assert_eq!(rt.state.pr().title, long);
+        let (title, page) = (rect(&rt, "page-title"), rect(&rt, "page-acme/shop-7"));
+        assert!(title[3] > 42.0, "{size:?}: it takes more than one line: {title:?}");
+        assert!(title[0] + title[2] <= page[0] + page[2] + 0.5, "{size:?}: {title:?} {page:?}");
+        let cut: Vec<_> = rt.a11y_audit().into_iter().map(|f| format!("{f:?}")).filter(|f| f.contains("page-title")).collect();
+        assert!(cut.is_empty(), "{cut:#?}");
+    }
+}
+
 #[test]
 fn every_text_can_be_read_in_both_themes() {
     let light = |c: rune::Color| 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
@@ -1488,6 +1544,146 @@ fn a_folder_from_before_that_two_repositories_shared_is_still_read() {
     let all = inbox::load_all(&dir.0);
     assert_eq!(all.len(), 2, "the story that was there is not replaced");
     assert_eq!((read_five(&dir, asked), read_five(&dir, story)), ("waiting".into(), "merged".into()));
+}
+
+#[test]
+fn the_window_does_not_take_how_another_repository_ended_for_this_one() {
+    let dir = Dir::new("alike-ended");
+    let (story, asked) = ("acme/my_app", "acme/my.app");
+    send_five(&dir, story, "Story").unwrap();
+    // A folder that both have, as the version before left it.
+    let at = inbox::usual(&dir.0, story, 5);
+    inbox::keep(&at, "decision.json", &about_five(Some(asked), 0, &["Bigger"])).unwrap();
+    let ended = |repo: &str| {
+        inbox::keep_there(&at, &inbox::There { repo: repo.into(), state: crate::github::State::Merged, since: 0 }).unwrap();
+        start_with(&dir).state.ended(PRS.len()).map(|t| t.repo.clone())
+    };
+    assert_eq!(ended(asked), None);
+    assert_eq!(ended(story).as_deref(), Some(story));
+}
+
+#[test]
+fn a_request_that_arrives_right_before_add_saves_stays_in_its_own_folder() {
+    let dir = Dir::new("alike-race");
+    let (story, asked) = ("acme/my_app", "acme/my.app");
+    let root = dir.0.clone();
+    let (thread_tx, thread_rx) = std::sync::mpsc::channel();
+    struct Clear;
+    impl Drop for Clear {
+        fn drop(&mut self) {
+            cli::BEFORE_KEEP.with(|f| f.borrow_mut().take());
+        }
+    }
+    let _clear = Clear;
+    cli::BEFORE_KEEP.with(|f| {
+        *f.borrow_mut() = Some(Box::new(move || {
+            let held = {
+                let lock = std::fs::File::options().create(true).truncate(false).write(true).open(root.join("answers.lock")).unwrap();
+                lock.try_lock().is_err()
+            };
+            let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            let r = root.clone();
+            let t = std::thread::spawn(move || {
+                // As the window does: chooses the folder, then writes the answer.
+                let at = inbox::folder(&r, asked, 5);
+                ready_tx.send(()).unwrap();
+                inbox::answer(&at, Some(&about_five(Some(asked), 0, &["Bigger"]))).unwrap();
+                let _ = done_tx.send(());
+            });
+            ready_rx.recv().unwrap();
+            // If `add` did not hold the lock, let the window finish before story.json is written.
+            if !held {
+                done_rx.recv().unwrap();
+            }
+            thread_tx.send(t).unwrap();
+        }));
+    });
+    send_five(&dir, story, "Story").unwrap();
+    drop(_clear);
+    thread_rx.recv().unwrap().join().unwrap();
+    assert_ne!(inbox::folder(&dir.0, story, 5), inbox::folder(&dir.0, asked, 5));
+    // Answering the first pull request must not overwrite the request about the second.
+    inbox::answer(&inbox::folder(&dir.0, story, 5), Some(&about_five(None, 1, &[]))).unwrap();
+    assert_eq!((read_five(&dir, story), read_five(&dir, asked)), ("approved".into(), "changes\nBigger".into()));
+    // Also when a review comes back late from GitHub after the folder was taken by `add`.
+    let dir2 = Dir::new("alike-race-late");
+    let stale = inbox::folder(&dir2.0, asked, 5);
+    send_five(&dir2, story, "Story").unwrap();
+    inbox::answer_late(&stale, &about_five(Some(asked), 0, &["Bigger"])).unwrap();
+    assert_ne!(inbox::folder(&dir2.0, story, 5), inbox::folder(&dir2.0, asked, 5));
+    assert_eq!(read_five(&dir2, asked), "changes\nBigger");
+}
+
+#[test]
+fn a_request_for_the_same_pr_while_add_is_saving_is_never_lost() {
+    let dir = Dir::new("same-pr-race");
+    let repo = "acme/my_app";
+    let root = dir.0.clone();
+    let (thread_tx, thread_rx) = std::sync::mpsc::channel();
+    struct Clear;
+    impl Drop for Clear {
+        fn drop(&mut self) {
+            cli::BEFORE_KEEP.with(|f| f.borrow_mut().take());
+        }
+    }
+    let _clear = Clear;
+    cli::BEFORE_KEEP.with(|f| {
+        *f.borrow_mut() = Some(Box::new(move || {
+            let held = {
+                let lock = std::fs::File::options().create(true).truncate(false).write(true).open(root.join("answers.lock")).unwrap();
+                lock.try_lock().is_err()
+            };
+            let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            let r = root.clone();
+            let t = std::thread::spawn(move || {
+                let at = inbox::folder(&r, repo, 5);
+                ready_tx.send(()).unwrap();
+                let res = inbox::answer(&at, Some(&about_five(Some(repo), 0, &["Bigger"])));
+                let _ = done_tx.send(());
+                res
+            });
+            ready_rx.recv().unwrap();
+            if !held {
+                done_rx.recv().unwrap();
+            }
+            thread_tx.send(t).unwrap();
+        }));
+    });
+    let added = send_five(&dir, repo, "Story");
+    let answered = thread_rx.recv().unwrap().join().unwrap();
+    // Either the request landed first and `add` refused, or `add` saved first and the stale answer was refused:
+    // both must never succeed together and hide a revision-0 request behind revision 1.
+    match (added, answered) {
+        (Ok(_), Err(e)) => assert!(e.to_string().contains("changed in the meantime"), "{e}"),
+        (Err(e), Ok(())) => {
+            assert!(e.contains("has a request you haven't read"), "{e}");
+            assert_eq!(read_five(&dir, repo), "changes\nBigger");
+        }
+        (Ok(_), Ok(())) => panic!("both add and the rev-0 request succeeded; reply says {:?}", read_five(&dir, repo)),
+        (Err(a), Err(b)) => panic!("both failed: add={a}, answer={b}"),
+    }
+}
+
+#[test]
+fn add_does_not_reopen_how_another_repository_ended_in_a_shared_folder() {
+    let dir = Dir::new("alike-add-ended");
+    let (story, asked) = ("acme/my_app", "acme/my.app");
+    send_five(&dir, story, "Story").unwrap();
+    // A folder that both share, as the version before left it, where the other repo was closed.
+    let at = inbox::usual(&dir.0, story, 5);
+    inbox::keep(&at, "decision.json", &about_five(Some(asked), 0, &["Bigger"])).unwrap();
+    inbox::keep_there(&at, &inbox::There { repo: asked.into(), state: crate::github::State::Closed, since: 0 }).unwrap();
+    assert_eq!(read_five(&dir, asked), "closed");
+    // A new revision for the first repo must not mark the second repo as open again.
+    assert!(send_five(&dir, story, "Story 2").unwrap().contains("revision 2."));
+    assert_eq!(inbox::there(&at).map(|t| (t.repo, t.state)), Some((asked.into(), crate::github::State::Closed)));
+    assert_eq!(read_five(&dir, asked), "closed");
+    // Its own closed ending is still reopened when new evidence arrives.
+    inbox::keep_there(&at, &inbox::There { repo: story.into(), state: crate::github::State::Closed, since: 0 }).unwrap();
+    assert!(send_five(&dir, story, "Story 3").unwrap().contains("revision 3."));
+    assert_eq!(inbox::there(&at).map(|t| (t.repo, t.state)), Some((story.into(), crate::github::State::Open)));
 }
 
 #[test]
@@ -2383,4 +2579,118 @@ fn short_name_ignores_merged_samples_and_pr_number_never_truncates() {
     let short_w = measure("a");
     let long_w = measure("harbor-company/very-long-harbor-web-storefront-repository");
     assert!((short_w - long_w).abs() < 0.5 && short_w > 30.0, "{short_w} vs {long_w}");
+}
+
+/// `count` stories in the list, the first of them long enough to scroll, and that one open.
+fn a_long_list(dir: &Dir, count: usize, size: (f32, f32)) -> Rt {
+    for n in 1..=count {
+        cli::add(&strings(&["--repo", "acme/shop", "--pr", &n.to_string(), "--title", "Bigger button", "--metric", "Load,900,300,ms"]), &dir.0).unwrap();
+    }
+    let mut rt = start_at(size);
+    rt.state.root = dir.0.clone();
+    rt.state.receive(inbox::load_all(&dir.0));
+    // The samples have the long pages.
+    rt.update(|s, _| s.open(0));
+    settle(&mut rt);
+    rt
+}
+
+fn page_top(rt: &Rt) -> f32 {
+    rect(rt, &format!("page-{}", rt.state.pr().key()))[1]
+}
+
+/// Page Down, End, Page Up and Home, each of which has to move the page and nothing else.
+fn reads_the_page(rt: &mut Rt, from: &str) {
+    let (open, finding, tab, list) = (id(rt), rt.state.focus, rt.state.tab, rect(rt, "list-rows")[1]);
+    key(rt, Key::Home);
+    let top = page_top(rt);
+    key(rt, Key::PageDown);
+    let down = page_top(rt);
+    assert!(down < top - 100.0, "{from}: Page Down reads on, {top} {down}");
+    key(rt, Key::PageUp);
+    assert_eq!(page_top(rt), top, "{from}: Page Up goes back");
+    key(rt, Key::End);
+    let end = page_top(rt);
+    assert!(end <= down, "{from}: End is the end of the page, {down} {end}");
+    key(rt, Key::PageDown);
+    assert_eq!(page_top(rt), end, "{from}: there is nothing after End");
+    key(rt, Key::Home);
+    assert_eq!(page_top(rt), top, "{from}: Home is its start");
+    assert_eq!((id(rt), rt.state.focus, rt.state.tab, rect(rt, "list-rows")[1]), (open, finding, tab, list), "{from}: nothing else moves");
+}
+
+#[test]
+fn the_page_keys_read_the_open_pr_and_not_the_list() {
+    let dir = Dir::new("page-keys");
+    for size in [(960.0, 600.0), (1440.0, 700.0)] {
+        let mut rt = a_long_list(&dir, 30, size);
+        reads_the_page(&mut rt, "nothing focused");
+        let row = rt.state.pr().key();
+        // A click on the row leaves the focus in the list, and so does getting there with Tab.
+        rt.update(|_, tx| tx.scroll_into_view_in("list", format!("pr-{row}")));
+        settle(&mut rt);
+        click(&mut rt, &format!("pr-{row}"));
+        assert_eq!(focused(&rt), format!("pr-{row}"));
+        reads_the_page(&mut rt, "the row");
+        tab_to(&mut rt, "finding-0");
+        key(&mut rt, Key::Home);
+        reads_the_page(&mut rt, "a finding");
+        tab_to(&mut rt, "repos");
+        reads_the_page(&mut rt, "a button of the sidebar");
+    }
+}
+
+#[test]
+fn the_page_keys_keep_what_they_mean_in_a_control() {
+    let dir = Dir::new("page-keys-controls");
+    let mut rt = a_long_list(&dir, 30, (960.0, 600.0));
+    let list = rect(&rt, "list-rows")[1];
+    // The comparison: from one side to the other.
+    tab_to(&mut rt, "compare");
+    key(&mut rt, Key::End);
+    assert_eq!(rt.state.split, 1.0);
+    key(&mut rt, Key::Home);
+    assert_eq!(rt.state.split, 0.0);
+    // The tabs: the first and the last.
+    let first = format!("tab-{}", rt.state.tab);
+    tab_to(&mut rt, &first);
+    key(&mut rt, Key::End);
+    let last = focused(&rt);
+    assert_ne!(last, first);
+    key(&mut rt, Key::Home);
+    assert_eq!(focused(&rt), "tab-0");
+    // A request: the ends of the line, while the pages are still the PR's.
+    press(&mut rt, "r");
+    for k in ["o", "k"] {
+        press(&mut rt, k);
+    }
+    key(&mut rt, Key::PageUp);
+    let up = page_top(&rt);
+    key(&mut rt, Key::PageDown);
+    assert!(page_top(&rt) < up, "the PR can be read while writing: {up} {}", page_top(&rt));
+    let at = page_top(&rt);
+    key(&mut rt, Key::Home);
+    press(&mut rt, "x");
+    key(&mut rt, Key::End);
+    press(&mut rt, "y");
+    assert_eq!((rt.state.note.text.as_str(), page_top(&rt)), ("xoky", at));
+    // One that doesn't fit in its field is what the pages move.
+    for _ in 0..30 {
+        rt.key(KeyEvent::from(Key::Enter));
+    }
+    settle(&mut rt);
+    let (words, page) = (rect(&rt, "input")[1], page_top(&rt));
+    key(&mut rt, Key::PageDown);
+    let down = rect(&rt, "input")[1];
+    key(&mut rt, Key::PageUp);
+    assert!(down != words || rect(&rt, "input")[1] != words, "{words} {down}");
+    assert_eq!(page_top(&rt), page);
+    key(&mut rt, Key::Escape);
+    // The shortcuts cover the page, so nothing under them moves.
+    let page = page_top(&rt);
+    press(&mut rt, "?");
+    for k in [Key::PageDown, Key::End, Key::PageUp, Key::Home] {
+        key(&mut rt, k);
+        assert_eq!((page_top(&rt), rect(&rt, "list-rows")[1]), (page, list));
+    }
 }

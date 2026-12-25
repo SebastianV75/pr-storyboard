@@ -8,7 +8,7 @@ use rune::{El, LiveRegion, Transition, Tx, col, el, row, text};
 
 /// The keys and what they do, in the order of a review. The README has the same ones.
 pub const KEYS: [(&str, &[(&[&str], &str)]); 4] = [
-    ("Look", &[(&["j", "k"], "Next or previous pull request"), (&["n"], "Next finding or change"), (&["←", "→"], "Previous or next published capture"), (&["1", "9"], "Open or close a kind of evidence"), (&["l"], "Only the new code, or all of it"), (&["o"], "Open it on GitHub")]),
+    ("Look", &[(&["j", "k"], "Next or previous pull request"), (&["PgUp", "PgDn"], "Read up or down the page"), (&["Home", "End"], "Start or end of the page"), (&["n"], "Next finding or change"), (&["←", "→"], "Previous or next published capture"), (&["1", "9"], "Open or close a kind of evidence"), (&["l"], "Only the new code, or all of it"), (&["o"], "Open it on GitHub")]),
     ("Compare", &[(&["b"], "Flip before and after"), (&["s"], "Slider or side by side"), (&["+", "-", "0"], "Zoom in, out or fit"), (&["Shift", "arrows"], "Move a zoomed capture")]),
     ("Decide", &[(&["m"], "Merge yours"), (&["a"], "Approve somebody else's"), (&["r"], "Request changes"), (&[SEND, "Enter"], "Send the request"), (&["h"], "Postpone until tomorrow"), (&["z"], "Undo")]),
     ("Window", &[(&["w"], "Show what is waiting"), (&["["], "Show or hide the sidebar"), (&["u"], "Check for updates"), (&["?"], "These shortcuts")]),
