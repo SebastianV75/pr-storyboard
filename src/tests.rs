@@ -2054,6 +2054,61 @@ fn every_row_shows_its_before_and_after_and_lets_go_of_what_left() {
 }
 
 #[test]
+fn heavy_captures_are_read_one_at_a_time_and_all_get_there() {
+    let dir = Dir::new("heavy");
+    // Noise doesn't compress, like a photo: about 11 MB each.
+    let mut x = 1u32;
+    let noise: Vec<u8> = (0..2000 * 1400)
+        .flat_map(|_| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            [x as u8, (x >> 8) as u8, (x >> 16) as u8, 255]
+        })
+        .collect();
+    let png = rune::encode_png_rgba8(2000, 1400, &noise).unwrap();
+    let most = 16 << 20;
+    assert!(png.len() < most && png.len() * 2 > most, "{}", png.len());
+    let at = |name: &str| dir.0.join(name).to_string_lossy().into_owned();
+    std::fs::write(at("a.png"), &png).unwrap();
+    std::fs::write(at("b.png"), &png).unwrap();
+    for n in 0..3 {
+        cli::add(&strings(&["--repo", "acme/shop", "--pr", &format!("{}", 100 + n), "--title", "Move the button", "--before", &at("a.png"), "--after", &at("b.png")]), &dir.0).unwrap();
+    }
+    let mut s = App::new();
+    s.root = dir.0.clone();
+    s.examples(false);
+    s.receive(inbox::load_all(&dir.0));
+    s.open(s.visible()[0]);
+    let mut rt = Runtime::new(s, view::view, (1440.0, 900.0), Env::new(true, 1.0));
+    rt.poll = Some(poll);
+    // Everything asked for: the open captures and the ones of each row.
+    let asked = |rt: &Rt| {
+        let mut all: Vec<Image> = rt.state.shots.iter().flatten().cloned().collect();
+        all.extend(rt.state.thumbs.borrow().iter().flat_map(|t| t.shown.iter().flatten().cloned()));
+        all
+    };
+    let late = Instant::now() + Duration::from_secs(60);
+    loop {
+        rt.frame(1.0 / 60.0);
+        let all = asked(&rt);
+        let reading = all.iter().filter(|i| !i.is_ready()).count();
+        assert!(reading <= 1, "{reading} files of {} bytes at once", png.len());
+        if let [Some(before), Some(after)] = &rt.state.shots
+            && before.is_ready()
+            && after.is_ready()
+            && all.len() == 8
+            && reading == 0
+        {
+            break;
+        }
+        assert!(Instant::now() < late, "only {} of 8 were read", all.len());
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(asked(&rt).iter().all(|i| i.error().is_none()));
+}
+
+#[test]
 fn the_shortcuts_are_all_on_their_panel_and_none_acts_under_it() {
     let mut rt = start_at((960.0, 600.0));
     press(&mut rt, "?");
