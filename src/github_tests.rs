@@ -2109,6 +2109,60 @@ fn the_second_time_only_the_new_code_can_be_read() {
 }
 
 #[test]
+fn the_page_keys_also_read_only_the_new_code() {
+    let fake = Fake::new("reread-keys");
+    let (mut s, mut i) = with(&fake, 4, |_| ());
+    s.prefs = Some(fake.0.clone());
+    let (at, mine) = (s.sel, i.pulls.iter().position(|p| p.number == 4).unwrap());
+    let first = code_of(&mut i.pulls[mine], "aaa1", &[("a.rs", "@@ -1 +1,2 @@\n one\n+seen")]);
+    s.hear(News::Inbox(i.clone()));
+    s.hear(first);
+    let tab = s.pr().evidence.iter().position(|e| matches!(e, Evidence::Code)).unwrap();
+    let other = row(&s, 7);
+    let mut rt = window(s, (960.0, 600.0));
+    rt.update(move |s, _| s.show(tab));
+    settled(&mut rt);
+    settled(&mut rt);
+    rt.update(move |s, _| s.open(other));
+    let long = format!("@@ -1 +1,202 @@\n one\n+seen{}", "\n+only now".repeat(200));
+    let push = std::cell::RefCell::new(Some(code_of(&mut i.pulls[mine], "bbb2", &[("a.rs", &long)])));
+    rt.update(move |s, _| {
+        s.hear(News::Inbox(i.clone()));
+    });
+    rt.update(move |s, _| s.open(at));
+    rt.update(move |s, _| s.show(tab));
+    rt.update(move |s, _| {
+        s.hear(push.borrow_mut().take().unwrap());
+    });
+    settled(&mut rt);
+    let page = format!("page-{}", rt.state.pr().key());
+    let to = |rt: &mut Runtime<App>, k: Key| {
+        rt.key(KeyEvent::from(k));
+        settled(rt);
+        rt.presented(&page).unwrap().0[1]
+    };
+    // With L nothing has the focus, and with the button it does.
+    for from in ["l", "code-new"] {
+        if from == "l" { press(&mut rt, "l") } else { rt.click(from) }
+        settled(&mut rt);
+        if !rt.state.reread.as_ref().unwrap().only {
+            rt.click("code-new");
+            settled(&mut rt);
+        }
+        let top = to(&mut rt, Key::Home);
+        let down = to(&mut rt, Key::PageDown);
+        assert!(down < top - 100.0, "{from}: {top} {down}");
+        assert_eq!(to(&mut rt, Key::PageUp), top, "{from}");
+        // The code sits in a panel of its own, so one page can already be the end.
+        let end = to(&mut rt, Key::End);
+        assert!(end <= down, "{from}: {down} {end}");
+        assert_eq!(to(&mut rt, Key::PageDown), end, "{from}: there is nothing after End");
+        assert_eq!(to(&mut rt, Key::Home), top, "{from}");
+        assert!(rt.state.sel == at && rt.state.reread.as_ref().unwrap().only, "{from}");
+    }
+}
+
+#[test]
 fn code_nobody_opened_is_not_taken_as_seen() {
     let fake = Fake::new("unread");
     let (mut s, mut i) = with(&fake, 4, |p| p.ci = Ci::Fail);
