@@ -72,10 +72,12 @@ impl Known {
     }
 
     /// It is open, and no push answered this. A push only answers a request the agent may have had, and
-    /// not if it was there already when the agent got it.
+    /// not if it was there already when the agent got it. Not being listed is no push after approving:
+    /// somebody else's pull request leaves the list once it is approved.
     fn stands(&self, d: &Decision) -> bool {
         let before = |head: &String| owed(d, self.got) || self.got == Got::Yes && self.since.as_ref() == Some(head);
-        !self.ended && self.head.as_ref().map_or(true, |head| *head == d.head || head.as_ref().is_some_and(before))
+        let gone = !asks(d) && self.head == Ok(None);
+        !self.ended && (gone || self.head.as_ref().map_or(true, |head| *head == d.head || head.as_ref().is_some_and(before)))
     }
 }
 
@@ -170,6 +172,16 @@ mod tests {
                 assert!(k.counts(&bare) && k.gives(&bare), "{revision} {got:?}");
             }
         }
+    }
+
+    /// Somebody else's pull request leaves the list once it is approved, and that is no new commit.
+    #[test]
+    fn an_approval_without_evidence_is_still_given_when_the_list_lacks_it() {
+        let d = Decision { verdict: Verdict::Approved, requests: Vec::new(), ..asked(0) };
+        let gone = Known { head: Ok(None), ..known(0, "", Got::No) };
+        assert_eq!(says(&gone, &d), (YES, YES, NO));
+        // Once it is known to be merged or closed, `reply` says that instead.
+        assert_eq!(says(&Known { ended: true, ..gone }, &d), (YES, NO, NO));
     }
 
     #[test]
