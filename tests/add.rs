@@ -218,13 +218,128 @@ echo '{{"revision":0,"verdict":"approved","requests":[],"repo":"Acme/App"}}' >'{
 }
 
 #[test]
+fn real_binary_in_git_repo_links_short_and_full_names() {
+    let home = Home(std::env::temp_dir().join(format!("twoup-add-git-{}", std::process::id())));
+    let inbox = home.0.join("inbox");
+    let repo_dir = home.0.join("checkout");
+    fs::create_dir_all(&inbox).unwrap();
+    fs::create_dir_all(&repo_dir).unwrap();
+    for args in [&["init", "-q"][..], &["remote", "add", "origin", "git@github.com:acme/app.git"]] {
+        assert!(Command::new("git").arg("-C").arg(&repo_dir).args(args).status().unwrap().success());
+    }
+    let run_in = |cwd: &std::path::Path, args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_twoup"))
+            .args(args)
+            .env("TWOUP_DIR", &inbox)
+            .env("TWOUP_GH", "off")
+            .env("TWOUP_T3", "off")
+            .env("HOME", &home.0)
+            .current_dir(cwd)
+            .output()
+            .unwrap()
+    };
+
+    // New story sent with short name inside git repo saves under full name `acme/app`.
+    let out = run_in(&repo_dir, &["add", "--repo", "app", "--pr", "5", "--title", "T", "--metric", "Load,2,1,ms"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("Added acme/app #5, revision 1."));
+    assert!(inbox.join("acme_app-5/story.json").is_file() && !inbox.join("app-5").exists());
+
+    // Unread request on `acme/app` blocks `add --repo app`, reaches `reply --repo app`, and allows rev 2 after read.
+    fs::write(inbox.join("acme_app-5/decision.json"), r#"{"revision":1,"verdict":"changes","requests":["Fix it"]}"#).unwrap();
+    let blocked = run_in(&repo_dir, &["add", "--repo", "app", "--pr", "5", "--title", "T", "--metric", "Load,2,0.5,ms"]);
+    assert!(!blocked.status.success());
+    assert!(String::from_utf8_lossy(&blocked.stderr).contains("has a request you haven't read"));
+    let replied = run_in(&repo_dir, &["reply", "--repo", "app", "--pr", "5"]);
+    assert!(replied.status.success());
+    assert_eq!(String::from_utf8_lossy(&replied.stdout).trim_end(), "changes\nFix it");
+
+    // Concurrent `add --repo acme/app` and `add --repo app` in the git repo leave one story at rev 3.
+    let spawn = |repo: &str, metric: &str| {
+        Command::new(env!("CARGO_BIN_EXE_twoup"))
+            .args(["add", "--repo", repo, "--pr", "5", "--title", "T", "--metric", metric])
+            .env("TWOUP_DIR", &inbox)
+            .env("TWOUP_GH", "off")
+            .env("TWOUP_T3", "off")
+            .env("HOME", &home.0)
+            .current_dir(&repo_dir)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let (a, b) = (spawn("acme/app", "Load,10,5,ms"), spawn("app", "Load,10,3,ms"));
+    let (oa, ob) = (a.wait_with_output().unwrap(), b.wait_with_output().unwrap());
+    assert!(oa.status.success(), "acme/app: {}", String::from_utf8_lossy(&oa.stderr));
+    assert!(ob.status.success(), "app: {}", String::from_utf8_lossy(&ob.stderr));
+    let stories: Vec<_> = fs::read_dir(&inbox).unwrap().flatten().filter(|e| e.path().join("story.json").is_file()).collect();
+    assert_eq!(stories.len(), 1, "must leave one story folder");
+    let raw = fs::read_to_string(stories[0].path().join("story.json")).unwrap();
+    assert!(raw.contains("\"revision\": 3"), "expected revision 3: {raw}");
+
+    // Without proof (outside the git repo, in separate folders), `add --repo app` for another PR with an unread
+    // `beta/app` request writes to `app-6`, keeps `beta/app` untouched, and emits the stderr note.
+    let beta_dir = home.0.join("beta_work");
+    let other_dir = home.0.join("other_work");
+    fs::create_dir_all(&beta_dir).unwrap();
+    fs::create_dir_all(&other_dir).unwrap();
+    let beta = run_in(&beta_dir, &["add", "--repo", "beta/app", "--pr", "6", "--title", "B", "--metric", "Load,2,1,ms"]);
+    assert!(beta.status.success());
+    fs::write(inbox.join("beta_app-6/decision.json"), r#"{"revision":1,"verdict":"changes","requests":["Beta ask"]}"#).unwrap();
+    let short_add = run_in(&other_dir, &["add", "--repo", "app", "--pr", "6", "--title", "S", "--metric", "Load,2,1,ms"]);
+    assert!(short_add.status.success());
+    assert!(String::from_utf8_lossy(&short_add.stdout).contains("Added app #6, revision 1."));
+    let note = String::from_utf8_lossy(&short_add.stderr);
+    assert!(note.contains("beta/app #6") && note.contains("twoup reply --repo beta/app --pr 6"), "stderr: {note}");
+    assert!(!inbox.join("beta_app-6/wake.json").exists(), "beta/app request must remain unread");
+}
+
+#[test]
+fn name_change_during_captures_aborts_without_losing_unread_request() {
+    let home = Home(std::env::temp_dir().join(format!("twoup-add-changed-{}", std::process::id())));
+    let inbox = home.0.join("inbox");
+    fs::create_dir_all(&inbox).unwrap();
+    fs::write(home.0.join("page.html"), "<p>Pay</p>").unwrap();
+    // Seed `app-5` proven to be `acme/app` via `there.json`.
+    let first = home.twoup(&["add", "--repo", "app", "--pr", "5", "--title", "First", "--metric", "Load,2,1,ms"]);
+    assert!(first.status.success(), "{}", String::from_utf8_lossy(&first.stderr));
+    let short_dir = inbox.join("app-5");
+    fs::write(short_dir.join("there.json"), r#"{"repo":"acme/app","state":"Open","since":1}"#).unwrap();
+    let full_dir = inbox.join("acme_app-5");
+    // While `add --repo acme/app` takes captures (started on `app-5`), an unread request lands in `app-5`
+    // AND `acme_app-5/story.json` appears so re-resolving gives a different name (`acme/app`).
+    let browser = format!(
+        r#"#!/bin/sh
+for a; do case $a in --screenshot=*) cp '{}/assets/icon/twoup.png' "${{a#--screenshot=}}" ;; esac; done
+echo '{{"revision":1,"verdict":"changes","requests":["Keep this"]}}' >'{}/decision.json'
+mkdir -p '{}'
+echo '{{"repo":"acme/app","pr":5,"title":"Other","ask":"","agent":"a","revision":1,"added":1,"before":null,"after":null,"regions":[],"named":false,"metrics":[{{"name":"Load","before":2.0,"after":1.0,"unit":"ms","up":false}}]}}' >'{}/story.json'
+"#,
+        env!("CARGO_MANIFEST_DIR"),
+        short_dir.display(),
+        full_dir.display(),
+        full_dir.display()
+    );
+    fs::write(home.0.join("browser"), browser).unwrap();
+    fs::set_permissions(home.0.join("browser"), fs::Permissions::from_mode(0o755)).unwrap();
+
+    let page = home.0.join("page.html");
+    let added = home.twoup(&["add", "--repo", "acme/app", "--pr", "5", "--title", "Second", "--after", page.to_str().unwrap()]);
+    assert!(!added.status.success(), "must abort when resolved name changes during captures");
+    assert!(!short_dir.join("after-2.png").exists(), "new capture must be cleaned up");
+    let raw = fs::read_to_string(short_dir.join("story.json")).unwrap();
+    assert!(raw.contains("\"revision\": 1"), "original story must not be overwritten: {raw}");
+    assert_eq!(home.reply("app"), "changes\nKeep this");
+}
+
+#[test]
 fn ambiguous_requests_during_captures_stop_short_name_add() {
     let home = Home(std::env::temp_dir().join(format!("twoup-add-ambig-{}", std::process::id())));
     let a = home.0.join("inbox/acme_app-5");
     let b = home.0.join("inbox/other_app-5");
     fs::create_dir_all(&home.0).unwrap();
     fs::write(home.0.join("page.html"), "<p>Pay</p>").unwrap();
-    // While `add --repo app` captures, two repos with the same short name get rev-0 requests.
+    // While `add --repo app` captures without proof, two repos with the same short name get rev-0 requests.
     let browser = format!(
         r#"#!/bin/sh
 for a; do case $a in --screenshot=*) cp '{}/assets/icon/twoup.png' "${{a#--screenshot=}}" ;; esac; done
@@ -247,28 +362,4 @@ echo '{{"revision":0,"verdict":"changes","requests":["B"],"repo":"other/app"}}' 
     let stderr = String::from_utf8_lossy(&added.stderr);
     assert!(stderr.contains("acme/app") && stderr.contains("other/app"), "stderr: {stderr}");
     assert!(!home.0.join("inbox/app-5").exists(), "temp short folder must be cleaned up");
-}
-
-#[test]
-fn two_adds_with_full_and_short_names_at_once_leave_one_story() {
-    let home = Home(std::env::temp_dir().join(format!("twoup-add-pair-{}", std::process::id())));
-    let inbox = home.0.join("inbox");
-    fs::create_dir_all(&inbox).unwrap();
-    let spawn = |repo: &str, after_metric: &str| {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_twoup"));
-        c.args(["add", "--repo", repo, "--pr", "5", "--title", "T", "--metric", after_metric]);
-        c.env("TWOUP_DIR", &inbox).env("TWOUP_GH", "off").env("TWOUP_T3", "off").env("HOME", &home.0).current_dir(&home.0);
-        c.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
-        c.spawn().unwrap()
-    };
-    let a = spawn("acme/app", "Load,10,5,ms");
-    let b = spawn("app", "Load,10,3,ms");
-    let oa = a.wait_with_output().unwrap();
-    let ob = b.wait_with_output().unwrap();
-    assert!(oa.status.success(), "acme/app failed: {}", String::from_utf8_lossy(&oa.stderr));
-    assert!(ob.status.success(), "app failed: {}", String::from_utf8_lossy(&ob.stderr));
-    let stories: Vec<_> = fs::read_dir(&inbox).unwrap().flatten().filter(|e| e.path().join("story.json").is_file()).collect();
-    assert_eq!(stories.len(), 1, "must leave a single story folder");
-    let raw = fs::read_to_string(stories[0].path().join("story.json")).unwrap();
-    assert!(raw.contains("\"revision\": 2"), "second add must become revision 2: {raw}");
 }

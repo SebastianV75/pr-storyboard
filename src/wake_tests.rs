@@ -452,8 +452,6 @@ fn an_answer_that_is_no_longer_fresh_waits_until_github_is_read() {
 #[test]
 fn a_name_without_its_owner_reaches_nobody_elses_thread() {
     let b = Box5::new("owner");
-    // Start without a pre-existing `Ana/shop #5` story, so `--repo shop` stays a short-name story.
-    fs::remove_dir_all(b.dir()).unwrap();
     let git = |at: &Path, args: &[&str]| assert!(Command::new("git").arg("-C").arg(at).args(args).stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap().success());
     let ask = || {
         cli::add(&["--repo", "shop", "--pr", "5", "--title", "Pay", "--metric", "Load,8,3,ms"].map(String::from), b.root()).unwrap();

@@ -243,13 +243,26 @@ fn set(v: &mut [Note], d: &Decision, from: &State, to: State) -> bool {
 type Projects = BTreeMap<String, Vec<PathBuf>>;
 
 /// The whole name of a repository, from where its checkout pushes to.
-fn owned(repo: &str, at: &Path) -> Option<String> {
+pub(crate) fn owned(repo: &str, at: &Path) -> Option<String> {
     let git = Command::new("git").arg("-C").arg(at).args(["remote", "get-url", "origin"]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
     let url = String::from_utf8(git.stdout).ok().filter(|_| git.status.success())?;
     let url = url.trim().trim_end_matches('/');
     let mut parts = url.strip_suffix(".git").unwrap_or(url).rsplit(['/', ':']);
     let (name, owner) = (parts.next()?, parts.next().filter(|o| !o.is_empty())?);
     name.eq_ignore_ascii_case(repo).then(|| format!("{owner}/{name}"))
+}
+
+/// The full repository name (`owner/name`) learned for `at` in `projects.json`, if `short` matches
+/// it and only one matching repository is recorded for `at`.
+pub(crate) fn learned_owner(root: &Path, short: &str, at: &Path) -> Option<String> {
+    let at = fs::canonicalize(at).unwrap_or_else(|_| at.to_path_buf());
+    let all: Projects = read(&root.join(PROJECTS))?;
+    let mut matches = all.into_iter().filter_map(|(name, dirs)| {
+        let same = name.contains('/') && name.rsplit('/').next().is_some_and(|n| n.eq_ignore_ascii_case(short));
+        let here = dirs.iter().any(|p| fs::canonicalize(p).unwrap_or_else(|_| p.clone()) == at);
+        (same && here).then_some(name)
+    });
+    matches.next().filter(|_| matches.next().is_none())
 }
 
 /// Remembers where a repository is on this machine: T3 Code lists threads by folder. `at` is where the

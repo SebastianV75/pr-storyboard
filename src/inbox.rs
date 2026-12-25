@@ -247,12 +247,73 @@ pub fn asked(root: &Path, repo: &str, pr: u32) -> Option<Decision> {
     of(&folder(root, &resolved, pr), &resolved)
 }
 
-/// The name of the repository in the inbox meant by `repo`, which may lack its owner, add it, or
-/// differ in capitals. Returns `repo` as given if nothing in the inbox matches it yet. Returns an
-/// error if a short name could mean more than one repository.
-pub fn whole(root: &Path, repo: &str, pr: u32) -> Result<String, String> {
-    // By its name, not its folder: a disk that ignores capitals opens it under any spelling.
+fn short_of(repo: &str) -> &str {
+    repo.rsplit('/').next().unwrap_or(repo)
+}
+
+/// The full repository name (`owner/name`) proven by the folder `at` (git remote or learned projects).
+fn proven_by_dir(root: &Path, short: &str, at: Option<&Path>) -> Option<String> {
+    let at = at?;
+    wake::owned(short, at).or_else(|| wake::learned_owner(root, short, at))
+}
+
+/// The full repository name (`owner/name`) recorded in `there.json` of the short-name folder.
+pub(crate) fn proven_by_there(root: &Path, short: &str, pr: u32) -> Option<String> {
+    there(&folder(root, short, pr))
+        .map(|t| t.repo)
+        .filter(|r| r.contains('/') && short_of(r).eq_ignore_ascii_case(short))
+}
+
+/// The full repository name (`owner/name`) proven for a short name `short` and PR `pr` when running in `at`.
+pub(crate) fn proven_owner(root: &Path, short: &str, pr: u32, at: Option<&Path>) -> Option<String> {
+    proven_by_dir(root, short, at).or_else(|| proven_by_there(root, short, pr))
+}
+
+/// Whether the short-name folder for `short` and `pr` is proven to belong to `full` (`owner/name`).
+pub(crate) fn short_belongs_to(root: &Path, short: &str, pr: u32, full: &str, at: Option<&Path>) -> bool {
+    if let Some(t) = proven_by_there(root, short, pr) {
+        return t.eq_ignore_ascii_case(full);
+    }
+    proven_by_dir(root, short, at).is_some_and(|p| p.eq_ignore_ascii_case(full))
+}
+
+/// If both a short-name folder and its proven full-name folder exist (legacy split), returns the other
+/// repository name so `add` and `reply` check unread requests in both without moving either folder.
+pub(crate) fn proven_sibling(root: &Path, chosen: &str, pr: u32, at: Option<&Path>) -> Option<String> {
+    if chosen.contains('/') {
+        let short = short_of(chosen);
+        let s = Story::load(root, short, pr).filter(|s| s.repo.eq_ignore_ascii_case(short))?;
+        short_belongs_to(root, short, pr, chosen, at).then_some(s.repo)
+    } else {
+        let full = proven_owner(root, chosen, pr, at)?;
+        if !short_belongs_to(root, chosen, pr, &full, at) {
+            return None;
+        }
+        if let Some(s) = Story::load(root, &full, pr).filter(|s| s.repo.eq_ignore_ascii_case(&full)) {
+            return Some(s.repo);
+        }
+        names(root, pr).into_iter().find(|r| r.eq_ignore_ascii_case(&full))
+    }
+}
+
+/// Resolves `repo` for `twoup add`, linking short and full names only when there is proof they are
+/// the same repository. Without proof, each name stays in its own folder, and a short name with no
+/// story of its own stops with an error when the inbox has two or more matching `owner/name` repos.
+pub(crate) fn resolve_for_add(root: &Path, repo: &str, pr: u32, at: Option<&Path>) -> Result<String, String> {
     if let Some(s) = Story::load(root, repo, pr).filter(|s| s.repo.eq_ignore_ascii_case(repo)) {
+        // With proof for a short name, prefer an already-existing full-name folder when both exist,
+        // while still checking the short folder via `proven_sibling`.
+        if !repo.contains('/')
+            && let Some(full) = proven_owner(root, repo, pr, at)
+            && short_belongs_to(root, repo, pr, &full, at)
+        {
+            if let Some(fs) = Story::load(root, &full, pr).filter(|s| s.repo.eq_ignore_ascii_case(&full)) {
+                return Ok(fs.repo);
+            }
+            if let Some(found) = names(root, pr).into_iter().find(|r| r.eq_ignore_ascii_case(&full)) {
+                return Ok(found);
+            }
+        }
         return Ok(s.repo);
     }
     let stored = names(root, pr);
@@ -260,37 +321,88 @@ pub fn whole(root: &Path, repo: &str, pr: u32) -> Result<String, String> {
         if let Some(found) = stored.iter().find(|r| r.eq_ignore_ascii_case(repo)) {
             return Ok(found.clone());
         }
-        // A story sent under the short name alone belongs to this repository only if no other
-        // `owner/name` with the same short name exists in the inbox or on GitHub.
-        let short = repo.rsplit('/').next().unwrap_or(repo);
-        if let Some(s) = Story::load(root, short, pr).filter(|s| s.repo.eq_ignore_ascii_case(short)) {
-            let dir = folder(root, &s.repo, pr);
-            let same_there = there(&dir).is_none_or(|t| t.repo.eq_ignore_ascii_case(repo));
-            let other_in_inbox = stored.iter().any(|r| r.contains('/') && !r.eq_ignore_ascii_case(repo) && r.rsplit('/').next().is_some_and(|n| n.eq_ignore_ascii_case(short)));
-            let other_on_github = crate::github::named(root, short, pr).iter().any(|r| !r.eq_ignore_ascii_case(repo));
-            if same_there && !other_in_inbox && !other_on_github {
-                return Ok(s.repo);
-            }
+        let short = short_of(repo);
+        if let Some(s) = Story::load(root, short, pr).filter(|s| s.repo.eq_ignore_ascii_case(short))
+            && short_belongs_to(root, short, pr, repo, at)
+        {
+            return Ok(s.repo);
         }
         return Ok(repo.to_owned());
     }
-    let mut in_inbox: Vec<String> = stored
-        .into_iter()
-        .filter(|r| r.contains('/') && r.rsplit('/').next().is_some_and(|n| n.eq_ignore_ascii_case(repo)))
-        .collect();
-    in_inbox.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
-    let mut all = in_inbox.clone();
-    all.extend(crate::github::named(root, repo, pr));
-    all.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)));
-    all.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
-    if all.len() > 1 {
-        return Err(format!("{repo} #{pr} could be {}; say which with --repo", all.join(" or ")));
+    if let Some(full) = proven_owner(root, repo, pr, at) {
+        if let Some(s) = Story::load(root, &full, pr).filter(|s| s.repo.eq_ignore_ascii_case(&full)) {
+            return Ok(s.repo);
+        }
+        if let Some(found) = stored.iter().find(|r| r.eq_ignore_ascii_case(&full)) {
+            return Ok(found.clone());
+        }
+        return Ok(full);
     }
-    Ok(in_inbox.into_iter().next().unwrap_or_else(|| repo.to_owned()))
+    let mut matches: Vec<String> = stored
+        .into_iter()
+        .filter(|r| r.contains('/') && short_of(r).eq_ignore_ascii_case(repo))
+        .collect();
+    matches.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    if matches.len() > 1 {
+        return Err(format!("{repo} #{pr} could be {}; say which with --repo", matches.join(" or ")));
+    }
+    Ok(repo.to_owned())
+}
+
+/// Resolves `repo` for `twoup reply`, linking short and full names when proven and preserving
+/// `whole`'s single-match inbox lookup when there is no proof.
+pub(crate) fn resolve_for_reply(root: &Path, repo: &str, pr: u32, at: Option<&Path>) -> Result<String, String> {
+    if repo.contains('/') {
+        if let Some(s) = Story::load(root, repo, pr).filter(|s| s.repo.eq_ignore_ascii_case(repo)) {
+            return Ok(s.repo);
+        }
+        if let Some(found) = names(root, pr).into_iter().find(|r| r.eq_ignore_ascii_case(repo)) {
+            return Ok(found);
+        }
+        let short = short_of(repo);
+        if let Some(s) = Story::load(root, short, pr).filter(|s| s.repo.eq_ignore_ascii_case(short))
+            && short_belongs_to(root, short, pr, repo, at)
+        {
+            return Ok(s.repo);
+        }
+        return Ok(repo.to_owned());
+    }
+    if let Some(full) = proven_owner(root, repo, pr, at) {
+        if let Some(s) = Story::load(root, &full, pr).filter(|s| s.repo.eq_ignore_ascii_case(&full)) {
+            return Ok(s.repo);
+        }
+        if let Some(found) = names(root, pr).into_iter().find(|r| r.eq_ignore_ascii_case(&full)) {
+            return Ok(found);
+        }
+        if let Some(s) = Story::load(root, repo, pr).filter(|s| s.repo.eq_ignore_ascii_case(repo))
+            && short_belongs_to(root, repo, pr, &full, at)
+        {
+            return Ok(s.repo);
+        }
+        return Ok(full);
+    }
+    whole(root, repo, pr)
+}
+
+/// The whole name of the repository meant by `repo`, which may lack its owner or its capitals. The same
+/// name if nothing in the inbox is called that. An error if it could be more than one.
+pub fn whole(root: &Path, repo: &str, pr: u32) -> Result<String, String> {
+    // By its name, not its folder: a disk that ignores capitals opens it under any spelling.
+    if let Some(s) = Story::load(root, repo, pr).filter(|s| s.repo.eq_ignore_ascii_case(repo)) {
+        return Ok(s.repo);
+    }
+    let is = |r: &str| r.eq_ignore_ascii_case(repo) || !repo.contains('/') && r.rsplit('/').next().is_some_and(|r| r.eq_ignore_ascii_case(repo));
+    let mut all: Vec<String> = names(root, pr).into_iter().filter(|r| is(r)).collect();
+    all.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    match all.len() {
+        0 => Ok(repo.to_owned()),
+        1 => Ok(all.remove(0)),
+        _ => Err(format!("{repo} #{pr} could be {}; say which with --repo", all.join(" or "))),
+    }
 }
 
 /// The repositories with a pull request `pr` in the inbox, in order.
-fn names(root: &Path, pr: u32) -> Vec<String> {
+pub(crate) fn names(root: &Path, pr: u32) -> Vec<String> {
     let end = format!("-{pr}");
     let dirs = fs::read_dir(root).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(&end)).map(|e| e.path());
     let mut all: Vec<String> = dirs

@@ -1474,15 +1474,6 @@ pub fn kept(root: &Path, n: usize) -> Vec<News> {
     [News::Inbox(i)].into_iter().chain(pull).collect()
 }
 
-/// The repositories in the last list that match `repo` and `number`, in order.
-pub fn named(root: &Path, repo: &str, number: u32) -> Vec<String> {
-    let Some(i) = read::<Inbox>(&root.join("github/inbox.json")) else { return Vec::new() };
-    let mut all: Vec<String> = i.pulls.into_iter().filter(|p| p.named(repo, number)).map(|p| p.repo).collect();
-    all.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)));
-    all.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
-    all
-}
-
 /// What the list said last about a pull request, or nothing if it isn't there. An error if it
 /// can't be told, because there is no list, it isn't whole, or two repositories share that short name.
 pub fn known(root: &Path, repo: &str, number: u32) -> Result<Option<Pull>, ()> {
