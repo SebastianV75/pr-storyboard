@@ -14,7 +14,7 @@ cargo run
 
 ## Before you open a pull request
 
-- Run `cargo test --locked`. It drives the window without a display.
+- Run `cargo test --locked --no-fail-fast`. It drives the window without a display.
 - Check the change where people use it: the CLI, the window or the website. The steps are in the [`verify-twoup` skill](.claude/skills/verify-twoup/SKILL.md), with `scripts/verify.sh`.
 - Add a test when you fix a bug.
 - For a visual change, attach before and after pictures in dark and light.

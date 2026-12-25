@@ -105,7 +105,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' }}
 
       - name: Test
-        run: cargo test --locked --profile ci
+        run: cargo test --locked --no-fail-fast --profile ci
 
       # Packaging only runs by hand and in a release: a dependency whose license blocks it has to show up before.
       - name: Check the licenses

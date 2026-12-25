@@ -4,7 +4,7 @@ Guide for coding agents working on Twoup, a desktop inbox for reviewing pull req
 
 ## Commands
 
-- `cargo test --locked`: all the Rust tests. They drive the window without a display and, except for a few ignored ones, never reach GitHub.
+- `cargo test --locked --no-fail-fast`: all the Rust tests. `--no-fail-fast` keeps later groups running when an earlier one fails, so `tests/service.rs` and `tests/install.rs` still run. They drive the window without a display and, except for a few ignored ones, never reach GitHub.
 - `scripts/verify.sh doctor`: checks that the tools you need are installed.
 - `scripts/verify.sh cli`: builds Twoup and runs `add`, `reply` and `setup` in throwaway folders.
 - `scripts/verify.sh site`: builds the website and runs its tests. Needs Chrome or Chromium.
