@@ -1,5 +1,6 @@
 //! Against a stand-in for `gh` that answers with recorded JSON. Nothing here uses the network.
 
+use super::zones::{Touch, Zone};
 use super::*;
 use crate::data::{Evidence, PRS, Status};
 use crate::flow::{self, Group, Step, Tone};
@@ -131,6 +132,109 @@ fn a_list_that_came_back_incomplete_is_never_taken_for_an_empty_one() {
     let i = listed(holes).unwrap();
     assert_eq!((i.pulls.len(), i.more), (0, 58));
     assert!(i.refused.unwrap().contains("SAML"));
+}
+
+/// The list with one pull request whose files are `files`.
+fn with_files(files: Value) -> Pull {
+    let mut v: Value = serde_json::from_str(include_str!("fixtures/github/inbox.json")).unwrap();
+    v["data"]["mine"]["nodes"][0]["files"] = files;
+    listed(&v.to_string()).unwrap().pulls.remove(0)
+}
+
+#[test]
+fn a_pull_request_says_what_it_touches_and_how_much_was_read() {
+    let file = |path: &str, change: &str| json!({ "path": path, "changeType": change });
+    let files = |of: usize, nodes: &[Value]| with_files(json!({ "totalCount": of, "nodes": nodes })).touched;
+    let (login, code) = (file("src/login.rs", "ADDED"), file("src/list.rs", "MODIFIED"));
+    let auth = [Touch { zone: Zone::Auth, files: vec!["src/login.rs".into()], count: 1 }];
+    assert_eq!(files(0, &[]), Touched { zones: vec![], reading: Reading::All });
+    assert_eq!(files(1, &[code.clone()]), Touched { zones: vec![], reading: Reading::All });
+    assert_eq!(files(2, &[code.clone(), login.clone()]), Touched { zones: auth.to_vec(), reading: Reading::All });
+    // Only the new name comes, so nobody can tell what it was.
+    assert_eq!(files(2, &[file("src/enter.rs", "RENAMED"), login.clone()]), Touched { zones: auth.to_vec(), reading: Reading::Renamed });
+    // The first hundred, and one that GitHub left out.
+    let many = vec![code.clone(); 100];
+    assert_eq!(files(100, &many).reading, Reading::All);
+    assert_eq!(files(128, &many), Touched { zones: vec![], reading: Reading::Part { read: 100, of: 128 } });
+    assert_eq!(files(2, &[login, Value::Null]), Touched { zones: auth.to_vec(), reading: Reading::Part { read: 1, of: 2 } });
+    // What didn't come is never taken for a pull request that touches nothing.
+    for nothing in [Value::Null, json!({}), json!({ "totalCount": 3, "nodes": null }), json!({ "totalCount": 3, "nodes": [null, null, null] }), json!({ "nodes": [code] })] {
+        assert_eq!(with_files(nothing.clone()).touched, Touched::default(), "{nothing}");
+    }
+    assert_eq!(Touched::default().reading, Reading::Unread);
+}
+
+#[test]
+fn files_that_did_not_come_leave_no_pull_request_out() {
+    let mut v: Value = serde_json::from_str(include_str!("fixtures/github/inbox.json")).unwrap();
+    v["data"]["mine"]["nodes"][0]["files"] = Value::Null;
+    v["errors"] = json!([{ "message": "Something went wrong", "path": ["mine", "nodes", 0, "files"] }]);
+    let i = listed(&v.to_string()).unwrap();
+    assert_eq!((i.pulls.len(), &i.refused, i.pulls[0].touched.reading, i.pulls[1].touched.reading), (3, &None, Reading::Unread, Reading::All));
+    // Another one that came with it still shows.
+    v["errors"].as_array_mut().unwrap().push(json!({ "message": "Resource protected by organization SAML enforcement.", "path": ["mine", "nodes", 1] }));
+    assert!(listed(&v.to_string()).unwrap().refused.unwrap().contains("SAML"));
+}
+
+#[test]
+fn a_list_that_is_too_much_with_files_comes_without_them() {
+    let fake = Fake::new("no-files");
+    let ask = || {
+        let before = fake.calls().len();
+        (fake.gh().inbox(), fake.calls().split_off(before).iter().map(|c| c.contains("changeType")).collect::<Vec<_>>())
+    };
+    let (got, calls) = ask();
+    assert_eq!(calls, [true]);
+    assert!(got.unwrap().0.pulls.iter().all(|p| p.touched.reading == Reading::All));
+    for how in ["502", "504", "slow"] {
+        fake.set("no-files", how);
+        let (got, calls) = ask();
+        let i = got.unwrap().0;
+        assert_eq!(calls, [true, false], "{how}");
+        assert_eq!((i.pulls.len(), i.refused), (3, None));
+        assert!(i.pulls.iter().all(|p| p.touched == Touched::default()), "{how}");
+    }
+    // Asking for less doesn't help with anything else.
+    for how in ["401", "403", "404", "429", "500", "503"] {
+        fake.set("no-files", how);
+        let (got, calls) = ask();
+        assert!(got.is_err() && calls == [true], "{how}: {got:?}");
+    }
+    for how in ["signed-out", "offline"] {
+        fake.set("mode", how);
+        let (got, calls) = ask();
+        assert!(got.is_err() && calls == [true], "{how}: {got:?}");
+    }
+}
+
+#[test]
+fn what_an_older_version_kept_was_not_checked() {
+    let fake = Fake::new("kept-unread");
+    let mut i = fake.inbox();
+    i.pulls[0].touched = Touched { zones: vec![Touch { zone: Zone::Payments, files: vec!["src/refund.rs".into()], count: 4 }], reading: Reading::Part { read: 100, of: 128 } };
+    keep(&fake.0, "inbox.json", &i).unwrap();
+    assert_eq!(read::<Inbox>(&fake.0.join("inbox.json")), Some(i.clone()));
+    let mut old = serde_json::to_value(&i).unwrap();
+    for p in old["pulls"].as_array_mut().unwrap() {
+        assert!(p.as_object_mut().unwrap().remove("touched").is_some());
+    }
+    fake.set("inbox.json", &old.to_string());
+    let old: Inbox = read(&fake.0.join("inbox.json")).unwrap();
+    assert_eq!((old.pulls.len(), &old.pulls[1].title), (3, &i.pulls[1].title));
+    assert!(old.pulls.iter().all(|p| p.touched == Touched::default()));
+}
+
+#[test]
+fn only_the_list_asks_for_files() {
+    assert!(QUERY.contains("files(first: 100)") && !WITHOUT_FILES.contains("files(") && !ONE.contains("files("));
+    let fake = Fake::new("one-files");
+    let p = fake.inbox().pulls.remove(0);
+    let now = |p: &Pull| fake.gh().now(p, "SebastianV75").unwrap().pull.touched;
+    // The same commit keeps what the list said of it. Another one, or another branch, was not read.
+    assert_eq!((p.touched.reading, now(&p)), (Reading::All, p.touched.clone()));
+    assert!(!fake.calls().last().unwrap().contains("changeType"));
+    assert_eq!(now(&Pull { head_sha: "abc123".into(), ..p.clone() }), Touched::default());
+    assert_eq!(now(&Pull { base: "release".into(), ..p }), Touched::default());
 }
 
 #[test]
@@ -2112,6 +2216,18 @@ fn live() {
         let start = Instant::now();
         let told = crate::request::ask(&dir, &find().unwrap(), p, &mut 0);
         println!("    {:?} linked issues in {:?}, trouble {:?}", told.request.map(|r| r.issues.len()), start.elapsed(), told.trouble);
+    }
+}
+
+/// Reads the real list once, and says what each pull request touches. It writes nothing anywhere.
+#[test]
+#[ignore = "uses the network and the account of gh"]
+fn live_list() {
+    let start = Instant::now();
+    let (i, until) = find().unwrap().inbox().unwrap();
+    println!("{} pull requests in {:?}, until {until:?}, refused {:?}", i.pulls.len(), start.elapsed(), i.refused);
+    for p in &i.pulls {
+        println!("{}#{} with {} files: {:?}", p.repo, p.number, p.files, p.touched);
     }
 }
 
