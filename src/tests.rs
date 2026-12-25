@@ -861,7 +861,7 @@ fn what_comes_back_is_shown_in_the_list() {
         rt.update(|s, _| s.open(first));
         settle(&mut rt);
         let was = id(&rt);
-        for decide in ["h", "m"] {
+        for decide in ["h", "a"] {
             rt.update(|_, tx| tx.scroll_to_y("list", 0.0));
             settle(&mut rt);
             press(&mut rt, decide);
