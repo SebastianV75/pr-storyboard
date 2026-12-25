@@ -825,20 +825,30 @@ fn an_old_note_that_still_waits_was_not_read() {
 
 #[test]
 fn the_window_hears_that_a_request_was_read_without_reading_github() {
+    use crate::flow::Group::{Decide, Waiting};
     for (n, end) in ENDS.into_iter().chain([State::Failed("no".into())]).enumerate() {
-        let f = Fake::new(&format!("heard-{n}"));
-        let (mut s, mut i, at, dir) = asked_4(&f);
-        edit(&dir, |v| v[0].state = end.clone()).unwrap();
-        push_4(&f, &mut s, &mut i);
-        let was = told(&f.0);
-        s.hear_told(was.clone());
-        assert_eq!(s.group(at), Some(crate::flow::Group::Waiting), "{end:?}");
-        s.news = None;
-        assert_eq!(reply_4(&f), "changes\nChange the title");
-        let is = told(&f.0);
-        assert!(was != is, "{end:?}: the window is only told what is new");
-        s.hear_told(is);
-        assert_eq!((s.group(at), s.news.as_deref()), (Some(crate::flow::Group::Decide), None), "{end:?}");
+        for known in [true, false] {
+            let case = format!("{end:?}, commit known {known}");
+            let f = Fake::new(&format!("heard-{n}-{known}"));
+            let (mut s, mut i, at, dir) = asked_4(&f);
+            edit(&dir, |v| v[0].state = end.clone()).unwrap();
+            push_4(&f, &mut s, &mut i);
+            let was = told(&f.0);
+            s.hear_told(was.clone());
+            assert_eq!(s.group(at), Some(Waiting), "{case}");
+            s.news = None;
+            // The commit is unknown when there is no list to read it from as the agent gets the request:
+            // the push the window has seen then answers it. With the list, that push came before.
+            if !known {
+                fs::remove_file(f.0.join("github/inbox.json")).unwrap();
+            }
+            assert_eq!(reply_4(&f), "changes\nChange the title");
+            let is = told(&f.0);
+            assert!(was != is, "{case}: the window is only told what is new");
+            s.hear_told(is);
+            let then = if known { Waiting } else { Decide };
+            assert_eq!((s.group(at), s.news.as_deref()), (Some(then), None), "{case}");
+        }
     }
 }
 
@@ -887,14 +897,24 @@ fn a_push_leaves_the_undo_of_a_request_that_was_not_sent() {
         s.undo();
         assert_eq!((state(&dir, &d), s.group(at), reply_4(&f).as_str()), (None, Some(crate::flow::Group::Decide), "waiting"));
 
-        // Once the agent has it there is nothing to take back.
+        // Once the agent has it and pushes there is nothing to take back.
         ask_4(&mut s, "Change the title again");
-        i.pulls.iter_mut().find(|p| p.number == 4).unwrap().head_sha = "abc2".into();
-        listed_4(&f, &mut s, &i);
         assert!(s.undo.is_some());
         reply_4(&f);
+        push_to_4(&f, &mut s, &mut i, "abc2");
         s.hear_told(told(&f.0));
         assert!(s.undo.is_none());
+
+        // A push from before it got the request leaves Undo in sight, which says that it has it.
+        s.open(at);
+        ask_4(&mut s, "Change the title once more");
+        push_to_4(&f, &mut s, &mut i, "abc3");
+        assert_eq!(reply_4(&f), "changes\nChange the title once more", "evidence {evidence}");
+        s.hear_told(told(&f.0));
+        assert_eq!((s.group(at), s.undo.is_some()), (Some(crate::flow::Group::Waiting), true), "evidence {evidence}");
+        s.undo();
+        let said = s.news.as_deref().unwrap_or_default();
+        assert!(said.starts_with("Undone here, but ") && said.contains("may already have the request"), "{said}");
     }
 }
 
