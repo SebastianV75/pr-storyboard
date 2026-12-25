@@ -31,15 +31,18 @@ for what you changed. On a pull request, a green `CI result` on the last commit 
 without one, run them all:
 
 ```bash
-touch src/main.rs tests/*.rs && cargo test --locked -j4
+touch src/main.rs tests/*.rs && cargo test --locked
 ```
 
 ## Building
 
-- Build with `-j4`, one heavy build of Twoup at a time. If `free -g` shows less than 3 GB available,
-  wait before building. `verify.sh cli` waits on
-  `~/.cache/agent-scratch/heavy-build-twoup.lock`; for your own cargo commands, where `flock` exists:
-  `flock ~/.cache/agent-scratch/heavy-build-twoup.lock -c 'touch src/main.rs tests/*.rs && cargo test --locked -j4'`.
+- Where `pesado` is installed, run anything heavy through it, always with the same name for the same
+  thing: `pesado twoup:build -- cargo build --locked`, `pesado twoup:test -- cargo test --locked`. It
+  looks at the memory and processor of the moment and starts the command when there is room, next to
+  others if they fit. Don't wrap it in `timeout` or `flock`. `verify.sh` already uses it: run that as it is.
+- Without `pesado`, build with `-j4`, one heavy build of Twoup at a time, where `flock` exists:
+  `flock ~/.cache/agent-scratch/heavy-build-twoup.lock -c 'cargo test --locked -j4'`.
+- Two checkouts can build at the same time if each has its own `CARGO_TARGET_DIR`.
 - Don't assume `target/debug/twoup`. With `build.target-dir` or `CARGO_TARGET_DIR` set, it is
   elsewhere, and a folder shared between checkouts holds whichever was built last. The `touch`
   makes cargo rebuild this checkout's program and tests, and `verify.sh cli` keeps its own copy of the binary in the

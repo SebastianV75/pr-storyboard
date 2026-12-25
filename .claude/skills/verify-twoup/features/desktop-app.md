@@ -34,4 +34,4 @@ close it. A shell with no `DISPLAY` or `WAYLAND_DISPLAY` can't: say that it was 
   bare `twoup` is the installed one, not your build.
 - For `src/update.rs`, `src/update_view.rs` or `scripts/install.sh`, run the update test
   (Linux, needs a GPU; see `CONTRIBUTING.md`):
-  `flock ~/.cache/agent-scratch/heavy-build-twoup.lock -c 'CARGO_BUILD_JOBS=4 scripts/test-update.py'`.
+  `pesado twoup:update -- scripts/test-update.py`, or without `pesado` only the script, with `CARGO_BUILD_JOBS=4`.
