@@ -372,6 +372,27 @@ fn another_window_can_have_seen_it_or_turned_them_off() {
 }
 
 #[test]
+fn a_program_being_started_does_not_keep_a_window_in_use() {
+    let d = Desk::new("notify-copies");
+    let root = &d.fake.0;
+    // What a program has between being started and running: a copy of every file that was open.
+    let copy = |h: &Option<Hold>| h.as_ref().unwrap().0.try_clone().unwrap();
+    let (one, two) = (using(root), using(root));
+    let copies = (copy(&one), copy(&two));
+    drop(one);
+    assert!(in_use(root), "the other window still is");
+    drop(two);
+    assert!(!in_use(root));
+    // The turn to notify goes to the next window right away too.
+    let mine = alone(root);
+    let turn = copy(&mine);
+    assert!(alone(root).is_none());
+    drop(mine);
+    assert!(alone(root).is_some());
+    drop((copies, turn));
+}
+
+#[test]
 fn a_denied_permission_shows_on_the_bell_without_an_interruption() {
     let mut d = Desk::new("notify-denied");
     d.tell.send(Heard::Denied).unwrap();

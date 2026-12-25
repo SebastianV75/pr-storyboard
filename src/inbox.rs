@@ -123,6 +123,11 @@ pub fn there(dir: &Path) -> Option<There> {
     read(&dir.join(THERE))
 }
 
+/// How this pull request ended there, if it did.
+pub fn over(root: &Path, repo: &str, pr: u32) -> Option<There> {
+    ended(&folder(root, repo, pr)).filter(|t| wake::same_repo(&t.repo, repo))
+}
+
 pub fn keep_there(dir: &Path, t: &There) -> io::Result<()> {
     keep(dir, THERE, t)
 }
@@ -261,10 +266,48 @@ pub fn root() -> PathBuf {
     })
 }
 
-/// The PR's folder. Anything in the repository name that could leave `root` is replaced.
-pub fn folder(root: &Path, repo: &str, pr: u32) -> PathBuf {
+/// The name of a PR's folder. Anything in the repository name that could leave `root` is replaced, so
+/// `acme/my.app` and `acme/my_app` have the same one: see [`folder`].
+pub fn usual(root: &Path, repo: &str, pr: u32) -> PathBuf {
     let safe: String = repo.chars().map(|c| if c.is_ascii_alphanumeric() || "-_".contains(c) { c } else { '_' }).collect();
     root.join(format!("{safe}-{pr}"))
+}
+
+/// The name that only this repository can have. A usual one has no commas.
+fn own(root: &Path, repo: &str, pr: u32) -> PathBuf {
+    let safe: String = repo.chars().map(|c| if c.is_ascii_alphanumeric() || "-_.".contains(c) { c } else { ',' }).collect();
+    root.join(format!("{safe},-{pr}"))
+}
+
+/// The PR's folder: the usual one, or its own if another repository has that.
+pub fn folder(root: &Path, repo: &str, pr: u32) -> PathBuf {
+    let (usual, own) = (usual(root, repo, pr), own(root, repo, pr));
+    let used = |d: &Path| d.is_dir() && ["story.json", "decision.json", THERE].iter().any(|f| d.join(f).is_file());
+    let is = |file: &str| whose(&usual, file).map(|r| r.eq_ignore_ascii_case(repo));
+    let free = match is("story.json") {
+        Some(true) => true,
+        // Before each had its own, an answer about one could end up next to the story of the other.
+        story => match is("decision.json") {
+            Some(mine) => mine,
+            None => story.is_none() && whose(&usual, THERE).is_none_or(|r| wake::same_repo(&r, repo)),
+        },
+    };
+    if !free || used(&own) { own } else { usual }
+}
+
+/// Where `add` writes: the same folder, unless the story there is of another repository.
+pub fn room(root: &Path, repo: &str, pr: u32) -> PathBuf {
+    let taken = whose(&usual(root, repo, pr), "story.json").is_some_and(|r| !r.eq_ignore_ascii_case(repo));
+    if taken { own(root, repo, pr) } else { folder(root, repo, pr) }
+}
+
+/// The repository a file in a PR's folder is about, if it says so.
+fn whose(dir: &Path, file: &str) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Whose {
+        repo: Option<String>,
+    }
+    read::<Whose>(&dir.join(file))?.repo
 }
 
 pub fn now() -> u64 {
@@ -355,12 +398,13 @@ pub fn keep_seen(root: &Path, key: &str, seen: &mut HashMap<String, Seen>) -> io
 }
 
 impl Story {
+    #[cfg(test)]
     pub fn save(&self, root: &Path) -> io::Result<()> {
         keep(&folder(root, &self.repo, self.pr), "story.json", self)
     }
 
     pub fn load(root: &Path, repo: &str, pr: u32) -> Option<Story> {
-        read(&folder(root, repo, pr).join("story.json"))
+        read(&folder(root, repo, pr).join("story.json")).filter(|s: &Story| s.repo.eq_ignore_ascii_case(repo))
     }
 
     /// A number too large to be one can't be told to a window, and would take the other stories with it.

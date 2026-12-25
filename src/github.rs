@@ -1644,7 +1644,7 @@ fn follow(root: &Path, gh: &Gh, i: &Inbox, last: Option<&Inbox>) -> Option<u64> 
     let mut todo = Vec::new();
     for (repo, pr) in stories.chain(asked) {
         let dir = inbox::folder(root, repo, pr);
-        let was = inbox::there(&dir);
+        let was = inbox::there(&dir).filter(|t| crate::wake::same_repo(&t.repo, repo));
         if i.pulls.iter().any(|p| p.named(repo, pr)) {
             if let Some(t) = was.filter(|t| t.state != State::Open) {
                 // Opened again.
