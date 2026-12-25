@@ -1,8 +1,8 @@
 //! Whether an answer still counts. That is two questions: one is about the person who gave it, the
-//! other about the agent that has to get it. With evidence, a push sends a request the agent read back
-//! to the person, while `twoup reply` goes on giving it until there is new evidence; on somebody else's
-//! pull request, a push after approving takes the approval away for both. Facts only. Nothing here
-//! reads or writes.
+//! other about the agent that has to get it. A push answers a request only if it came after the agent
+//! got it. With evidence, that push sends the request back to the person, while `twoup reply` goes on
+//! giving it until there is new evidence; on somebody else's pull request, a push after approving takes
+//! the approval away for both. Facts only. Nothing here reads or writes.
 
 use crate::inbox::{Decision, Verdict};
 
@@ -30,6 +30,9 @@ pub struct Known {
     /// It was merged or closed on GitHub.
     pub ended: bool,
     pub got: Got,
+    /// The commit it was at when the agent got the request, if that was seen. New commits up to then
+    /// are not its answer. Only this one is kept: going back to an earlier one counts as a push.
+    pub since: Option<String>,
 }
 
 impl Known {
@@ -68,9 +71,11 @@ impl Known {
         asks(d) && self.gives(d) && !matches!(self.got, Got::Yes | Got::OnGitHub)
     }
 
-    /// It is open, and no push answered this. A push only answers a request the agent may have had.
+    /// It is open, and no push answered this. A push only answers a request the agent may have had, and
+    /// not if it was there already when the agent got it.
     fn stands(&self, d: &Decision) -> bool {
-        !self.ended && self.head.as_ref().map_or(true, |head| *head == d.head || head.is_some() && owed(d, self.got))
+        let before = |head: &String| owed(d, self.got) || self.got == Got::Yes && self.since.as_ref() == Some(head);
+        !self.ended && self.head.as_ref().map_or(true, |head| *head == d.head || head.as_ref().is_some_and(before))
     }
 }
 
@@ -96,7 +101,7 @@ mod tests {
     }
 
     fn known(revision: u32, head: &str, got: Got) -> Known {
-        Known { revision, head: Ok(Some(head.into())), ended: false, got }
+        Known { revision, head: Ok(Some(head.into())), ended: false, got, since: None }
     }
 
     /// For the person, for `reply`, and whether `add` has to wait for it to be read.
@@ -130,6 +135,23 @@ mod tests {
             // Merged or closed, nobody has to do anything.
             k.ended = true;
             assert_eq!(says(&k, &d), (NO, NO, NO), "ended, evidence {evidence}, pushed {pushed}, {got:?}");
+        }
+    }
+
+    /// Asked at "abc", and the agent got it when the pull request was at "abc1".
+    #[test]
+    fn a_push_from_before_the_agent_got_it_is_not_its_answer() {
+        for evidence in [false, true] {
+            let d = asked(evidence.into());
+            let at = |head| Known { since: Some("abc1".into()), ..known(evidence.into(), head, Got::Yes) };
+            assert_eq!(says(&at("abc1"), &d), (YES, YES, NO), "evidence {evidence}");
+            // A later push is, and without evidence `reply` has nothing more to give.
+            assert_eq!(says(&at("abc2"), &d), (NO, evidence, NO), "evidence {evidence}");
+            // Back where the person looked, nothing answered it.
+            assert_eq!(says(&at("abc"), &d), (YES, YES, NO), "evidence {evidence}");
+            // Only what the agent is known to have got: a copy by hand is answered by any push.
+            let copied = Known { got: Got::Perhaps, ..at("abc1") };
+            assert_eq!(says(&copied, &d), (NO, evidence, evidence), "evidence {evidence}");
         }
     }
 
