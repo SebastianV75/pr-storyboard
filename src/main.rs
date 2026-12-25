@@ -1778,6 +1778,7 @@ impl App {
                 s.later.insert(s.sel, until);
             } else {
                 s.outbox.returned.remove(&s.sel);
+                s.settle_orders();
             }
         });
     }
@@ -2325,6 +2326,9 @@ fn send_orders(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     let (rows, cards) = (s.list_fingerprint(), s.outbox.orders.len());
     let done = s.take_sent();
     let (ticked, next) = s.outbox.tick(clock, inbox::now(), s.outbox.held || s.keys || tx.focus_visible() && tx.focus_within("outbox"));
+    if ticked {
+        s.settle_orders();
+    }
     match next {
         Some(due) => tx.wake_at_key(OUTBOX_WAKE, due),
         None => tx.cancel_wake(OUTBOX_WAKE),
