@@ -289,7 +289,7 @@ fn folders(root: &Path, repo: &str) -> Vec<PathBuf> {
 }
 
 /// Two names of a repository, either of which may lack its owner.
-fn same_repo(a: &str, b: &str) -> bool {
+pub fn same_repo(a: &str, b: &str) -> bool {
     let short = |s: &str| s.rsplit('/').next().unwrap_or_default().to_lowercase();
     if a.contains('/') && b.contains('/') { a.eq_ignore_ascii_case(b) } else { short(a) == short(b) }
 }
@@ -498,7 +498,9 @@ fn message(repo: &str, pr: u32, add: &str, d: &Decision) -> String {
 
 /// Which pull request a folder of the inbox is about, as `twoup reply` names it.
 fn about(dir: &Path, d: &Decision) -> Option<(String, u32)> {
-    if let Some(s) = read::<Story>(&dir.join("story.json")) {
+    // An answer about another repository may be next to a story: see `inbox::folder`.
+    let of = |s: &Story| d.repo.as_ref().is_none_or(|r| same_repo(r, &s.repo));
+    if let Some(s) = read::<Story>(&dir.join("story.json")).filter(of) {
         return Some((s.repo, s.pr));
     }
     Some((d.repo.clone()?, dir.file_name()?.to_str()?.rsplit_once('-')?.1.parse().ok()?))

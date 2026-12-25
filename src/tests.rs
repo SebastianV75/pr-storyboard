@@ -1346,6 +1346,116 @@ fn a_folder_in_other_capitals_keeps_its_story_and_its_answer() {
     }
 }
 
+/// Sends evidence about #5 of `repo`.
+fn send_five(dir: &Dir, repo: &str, title: &str) -> Result<String, String> {
+    cli::add(&strings(&["--repo", repo, "--pr", "5", "--title", title, "--metric", "Load,2,1,ms"]), &dir.0)
+}
+
+/// What an agent reads about #5 of `repo`, which also notes that it has it.
+fn read_five(dir: &Dir, repo: &str) -> String {
+    let mut out = Vec::new();
+    cli::hand_over(&strings(&["--repo", repo, "--pr", "5"]), &dir.0, &mut out).unwrap();
+    String::from_utf8(out).unwrap().trim_end().to_owned()
+}
+
+fn about_five(repo: Option<&str>, revision: u32, asks: &[&str]) -> Decision {
+    let verdict = if asks.is_empty() { Verdict::Approved } else { Verdict::Changes };
+    Decision { revision, verdict, requests: strings(asks), head: None, repo: repo.map(str::to_owned), merged: false, only: Vec::new() }
+}
+
+const ALIKE: [[&str; 2]; 3] = [["acme/my.app", "acme/my_app"], ["acme/my_app", "acme/my.app"], ["acme_my_app", "acme/my.app"]];
+
+#[test]
+fn repositories_with_names_alike_keep_their_own_story_and_answer() {
+    for [first, second] in ALIKE {
+        let dir = Dir::new("alike");
+        assert!(send_five(&dir, first, "First").unwrap().contains("revision 1."));
+        inbox::answer(&inbox::folder(&dir.0, first, 5), Some(&about_five(None, 1, &[]))).unwrap();
+        // The other one isn't there, and must not be given this answer.
+        assert!(cli::reply(&strings(&["--repo", second, "--pr", "5"]), &dir.0).unwrap_err().contains("not in the inbox"), "{second}");
+        let said = send_five(&dir, second, "Second").unwrap();
+        assert!(said.contains(&format!("Added {second} #5, revision 1.")), "{said}");
+        assert_eq!((read_five(&dir, first), read_five(&dir, second)), ("approved".into(), "waiting".into()), "{first}");
+        inbox::answer(&inbox::folder(&dir.0, second, 5), Some(&about_five(None, 1, &["Bigger"]))).unwrap();
+        assert_eq!((read_five(&dir, first), read_five(&dir, second)), ("approved".into(), "changes\nBigger".into()), "{first}");
+        // Each goes on where it was, also when it is written in other capitals.
+        for (repo, title) in [(first.to_owned(), "First"), (second.to_uppercase(), "Second")] {
+            let said = send_five(&dir, &repo, title).unwrap();
+            // Nothing new to say about the approved one would be the same story again.
+            assert!(said.contains("revision 2."), "{said}");
+        }
+        assert!(inbox::usual(&dir.0, first, 5).join("story.json").is_file(), "the first one stays where it was");
+        let rt = start_with(&dir);
+        let mut shown: Vec<_> = rt.state.prs.iter().filter(|p| p.id == 5).map(|p| (p.repo, p.title)).collect();
+        shown.sort_by_key(|p| p.1);
+        assert_eq!(shown, [(first, "First"), (second, "Second")]);
+        // Deleting the first one's folder leaves the other where it is.
+        std::fs::remove_dir_all(inbox::usual(&dir.0, first, 5)).unwrap();
+        assert!(send_five(&dir, second, "Second, again").unwrap().contains("revision 3."));
+    }
+}
+
+#[test]
+fn a_request_without_evidence_does_not_touch_a_repository_with_a_name_alike() {
+    for [first, second] in ALIKE {
+        let dir = Dir::new("alike-asked");
+        send_five(&dir, first, "First").unwrap();
+        inbox::answer(&inbox::folder(&dir.0, first, 5), Some(&about_five(None, 1, &[]))).unwrap();
+        let d = about_five(Some(second), 0, &["Bigger"]);
+        inbox::answer(&inbox::folder(&dir.0, second, 5), Some(&d)).unwrap();
+        assert_eq!(inbox::everything(&dir.0).asked, [(5, d)]);
+        assert_eq!((read_five(&dir, first), read_five(&dir, second)), ("approved".into(), "changes\nBigger".into()));
+        // The other way around: the request was there first.
+        let dir = Dir::new("alike-asked-first");
+        inbox::answer(&inbox::folder(&dir.0, second, 5), Some(&about_five(Some(second), 0, &["Bigger"]))).unwrap();
+        send_five(&dir, first, "First").unwrap();
+        assert_eq!((read_five(&dir, first), read_five(&dir, second)), ("waiting".into(), "changes\nBigger".into()));
+        // How one ended says nothing about the other.
+        let ended = inbox::There { repo: second.into(), state: crate::github::State::Merged, since: 0 };
+        let at = inbox::folder(&dir.0, second, 5);
+        inbox::answer(&at, None).unwrap();
+        inbox::keep_there(&at, &ended).unwrap();
+        assert_eq!(read_five(&dir, first), "waiting");
+    }
+}
+
+#[test]
+fn a_folder_from_before_that_two_repositories_shared_is_still_read() {
+    let dir = Dir::new("alike-before");
+    // As the version before left it: the story of one, and a request about the other.
+    let (story, asked) = ("acme/my.app", "acme/my_app");
+    send_five(&dir, story, "Story").unwrap();
+    let at = dir.0.join("acme_my_app-5");
+    let d = about_five(Some(asked), 0, &["Bigger"]);
+    inbox::keep(&at, "decision.json", &d).unwrap();
+    inbox::keep_there(&at, &inbox::There { repo: story.into(), state: crate::github::State::Merged, since: 0 }).unwrap();
+    assert_eq!(inbox::everything(&dir.0).asked, [(5, d)]);
+    assert_eq!(inbox::folder(&dir.0, asked, 5), at);
+    // It has to be read before there is new evidence, and only once.
+    assert!(send_five(&dir, asked, "Asked").unwrap_err().contains("has a request you haven't read"));
+    assert_eq!(read_five(&dir, asked), "changes\nBigger");
+    assert!(send_five(&dir, asked, "Asked").unwrap().contains("revision 1."));
+    let all = inbox::load_all(&dir.0);
+    assert_eq!(all.len(), 2, "the story that was there is not replaced");
+    assert_eq!((read_five(&dir, asked), read_five(&dir, story)), ("waiting".into(), "merged".into()));
+}
+
+#[test]
+fn a_repository_nobody_clashes_with_keeps_the_name_of_its_folder() {
+    let dir = Dir::new("alone");
+    for (repo, name) in [("acme/my.app", "acme_my_app-5"), ("acme/shop", "acme_shop-5"), ("shop", "shop-5"), ("Acme/Web-x_y", "Acme_Web-x_y-5")] {
+        let at = dir.0.join(name);
+        assert_eq!(inbox::folder(&dir.0, repo, 5), at);
+        send_five(&dir, repo, "T").unwrap();
+        inbox::answer(&at, Some(&about_five(None, 1, &["Bigger"]))).unwrap();
+        inbox::keep_there(&at, &inbox::There { repo: repo.into(), state: crate::github::State::Open, since: 0 }).unwrap();
+        assert_eq!((inbox::folder(&dir.0, repo, 5), read_five(&dir, repo)), (at.clone(), "changes\nBigger".into()));
+        assert!(send_five(&dir, repo, "T").unwrap().contains("revision 2.") && at.join("story.json").is_file());
+    }
+    let folders = dir.0.read_dir().unwrap().flatten().filter(|e| e.path().is_dir()).count();
+    assert_eq!(folders, 4);
+}
+
 #[test]
 fn a_capture_taller_than_the_decoder_takes_by_default_opens() {
     let dir = Dir::new("tall");
