@@ -3174,3 +3174,232 @@ fn the_page_keys_keep_what_they_mean_in_a_control() {
         assert_eq!((page_top(&rt), rect(&rt, "list-rows")[1]), (page, list));
     }
 }
+
+mod delicate {
+    use super::*;
+    use crate::github::zones::{self, Reading, Touched};
+    use crate::github::{Ci, Detail, Fits, Inbox, Missed, News, Pull, Review, Trouble, Unseen};
+    use rune_kit::diff::FileDiff;
+
+    fn pull(number: u32, files: u32, paths: &[&str], reading: Reading) -> Pull {
+        Pull {
+            repo: "acme/shop".into(),
+            number,
+            head_sha: "abc".into(),
+            base_sha: String::new(),
+            base: "main".into(),
+            title: format!("Change {number}"),
+            body: String::new(),
+            author: "octocat".into(),
+            mine: true,
+            draft: false,
+            url: format!("https://github.com/acme/shop/pull/{number}"),
+            opened: 0,
+            updated: 0,
+            additions: 1,
+            deletions: 1,
+            files,
+            touched: Touched { zones: zones::touched(paths.iter().copied()), reading },
+            ci: Ci::Pass,
+            fits: Fits::Yes,
+            review: Review::None,
+        }
+    }
+
+    fn list(pulls: Vec<Pull>, read: u64) -> News {
+        News::Inbox(Inbox { login: "me".into(), read, pulls, more: 0, refused: None })
+    }
+
+    fn at(s: &App, number: u32) -> usize {
+        (0..s.prs.len()).find(|&i| s.prs[i].id == number && s.on_github(i).is_some()).unwrap()
+    }
+
+    /// The window with these on GitHub, the first one open.
+    fn with(pulls: Vec<Pull>) -> Rt {
+        let number = pulls[0].number;
+        let mut rt = start();
+        rt.state.hear(list(pulls, 10));
+        rt.update(move |s, _| s.open(at(s, number)));
+        settle(&mut rt);
+        rt
+    }
+
+    /// What reading the open PR brings: its files, as new name and old name.
+    fn opened(rt: &mut Rt, p: &Pull, files: &[(&str, &str)], trouble: Option<Trouble>) {
+        let files = files
+            .iter()
+            .map(|(new, old)| {
+                let mut f = FileDiff::from_texts(*new, "a\n", "b\n");
+                f.old_path = Some((*old).into());
+                f
+            })
+            .collect();
+        let detail = Detail { head: p.head_sha.clone(), checked: p.head_sha.clone(), files, checks: Vec::new(), notes: Vec::new(), unseen: Unseen::Nothing, missed: Missed::Nothing };
+        let news = News::Pull { pull: Box::new(p.clone()), detail: Some(detail), trouble };
+        rt.state.hear(news);
+        rt.update(|_, _| {});
+        settle(rt);
+    }
+
+    /// The label of a row, the row as a screen reader hears it, and the lines of the open page.
+    fn said(rt: &mut Rt, number: u32) -> (Option<String>, String, String, Vec<String>) {
+        settle(rt);
+        let i = at(&rt.state, number);
+        let key = rt.state.prs[i].key();
+        let label = view::mark(&rt.state, i).map(|m| m.0);
+        assert_eq!(rt.presented(&format!("zone-{key}")).is_some(), label.is_some(), "{number}");
+        let t = tree(rt);
+        let all = told(&t);
+        let row = by_key(&all, &format!("pr-{key}"));
+        let page = all.iter().filter(|n| n["key"].as_str().is_some_and(|k| k.starts_with("touched-"))).map(|n| n["name"].as_str().or(n["value"].as_str()).unwrap().to_owned()).collect();
+        (label, row["name"].as_str().unwrap().to_owned(), row["description"].as_str().unwrap().to_owned(), page)
+    }
+
+    const ALL: &str = "auth, database, payments and infrastructure";
+
+    #[test]
+    fn one_zone_is_on_the_row_on_the_page_and_heard() {
+        let mut rt = with(vec![pull(1, 3, &["models/auth/oauth2.go", "modules/setting/oauth2.go", "README.md"], Reading::All)]);
+        let (label, name, description, page) = said(&mut rt, 1);
+        assert_eq!(label.as_deref(), Some("Auth"));
+        assert_eq!(name, "#1 Change 1. Checks pass. Changes oauth2.go and 1 more.");
+        assert!(description.starts_with("To decide, touches auth, acme/shop #1, "), "{description}");
+        assert_eq!(page, ["Touches auth: models/auth/oauth2.go and modules/setting/oauth2.go"]);
+    }
+
+    #[test]
+    fn several_zones_have_a_line_each_and_the_first_names_the_row() {
+        let paths = ["billing.ex", "invoice.ex", "a/billing.ex", "b/billing.ex", "c/billing.ex", "d/billing.ex", "e/billing.ex", "f/billing.ex", "db/1.sql"];
+        let mut rt = with(vec![pull(1, 9, &paths, Reading::All)]);
+        let (label, name, description, page) = said(&mut rt, 1);
+        assert_eq!(label.as_deref(), Some("Database +1"));
+        assert!(name.ends_with("Checks pass. Changes 1.sql."), "{name}");
+        assert!(description.contains("touches database and payments"), "{description}");
+        assert_eq!(page, ["Touches database: db/1.sql", "Touches payments: billing.ex, invoice.ex and 6 more"]);
+    }
+
+    #[test]
+    fn files_that_were_not_all_read_are_said_and_never_taken_for_safe() {
+        let part = pull(1, 128, &["src/code.rs"], Reading::Part { read: 100, of: 128 });
+        let marked = pull(2, 128, &["src/login.rs"], Reading::Part { read: 100, of: 128 });
+        let renamed = pull(3, 1, &["src/code.rs"], Reading::Renamed);
+        let unread = pull(4, 5, &[], Reading::Unread);
+        let mut rt = with(vec![part, marked, renamed.clone(), unread]);
+        let only = format!("Only 100 of 128 files were checked for {ALL}");
+
+        let (label, name, description, page) = said(&mut rt, 1);
+        assert_eq!((label.as_deref(), page), (Some("100 of 128 files"), vec![only.clone()]));
+        assert!(name.ends_with("Checks pass. Only code.") && description.contains("only 100 of 128 files checked"), "{name} {description}");
+
+        rt.update(|s, _| s.open(at(s, 2)));
+        let (label, _, _, page) = said(&mut rt, 2);
+        assert_eq!((label.as_deref(), page), (Some("Auth"), vec!["Touches auth: src/login.rs".into(), only]));
+
+        rt.update(|s, _| s.open(at(s, 3)));
+        let (label, _, description, page) = said(&mut rt, 3);
+        assert_eq!((label.as_deref(), page), (Some("Renames not checked"), Vec::<String>::new()));
+        assert!(description.contains("renames not checked"), "{description}");
+        // It could not be read.
+        let lost = News::Pull { pull: Box::new(renamed.clone()), detail: None, trouble: Some(Trouble::Other("no".into())) };
+        rt.state.hear(lost);
+        rt.update(|_, _| {});
+        assert_eq!(said(&mut rt, 3).3, ["The old paths of renamed files were not checked"]);
+        // Once it is, the old name counts too, and the row is drawn again.
+        opened(&mut rt, &renamed, &[("src/code.rs", "src/login.rs")], None);
+        let (label, name, _, page) = said(&mut rt, 3);
+        // The name that says so is the one it had.
+        assert_eq!((label.as_deref(), page), (Some("Auth"), vec!["Touches auth: src/login.rs".into()]));
+        assert!(name.ends_with("Changes login.rs."), "{name}");
+
+        rt.update(|s, _| s.open(at(s, 4)));
+        let (label, _, description, page) = said(&mut rt, 4);
+        assert_eq!((label.as_deref(), page), (Some("Files not read"), vec![format!("The files could not be checked for {ALL}")]));
+        assert!(description.contains("files not read"), "{description}");
+    }
+
+    #[test]
+    fn a_pull_request_without_a_mark_says_nothing_reassuring() {
+        let p = pull(1, 1, &["src/code.rs"], Reading::All);
+        let mut rt = with(vec![p.clone()]);
+        opened(&mut rt, &p, &[("src/code.rs", "src/code.rs")], None);
+        let (label, name, description, page) = said(&mut rt, 1);
+        assert_eq!((label, page), (None, Vec::<String>::new()));
+        assert_eq!(name, "#1 Change 1. Checks pass. Only code.");
+        let all = format!("{description} {}", rt.accessibility_json()).to_lowercase();
+        for word in ["safe", "no risk", "touches", "not delicate", "✓"] {
+            assert!(!all.contains(word), "{word}");
+        }
+    }
+
+    #[test]
+    fn a_mark_changes_neither_the_order_nor_what_can_be_done_and_failing_checks_come_first() {
+        let mut plain = [pull(1, 1, &["src/code.rs"], Reading::All), pull(2, 1, &["src/code.rs"], Reading::All), pull(3, 1, &["src/code.rs"], Reading::All)];
+        plain[1].ci = Ci::Fail;
+        let mut marked = plain.clone();
+        for p in &mut marked {
+            p.touched.zones = zones::touched(["src/login.rs"]);
+        }
+        let seen = |pulls: &[Pull]| {
+            let mut rt = with(pulls.to_vec());
+            let order: Vec<u32> = rt.state.visible().into_iter().map(|i| rt.state.prs[i].id).collect();
+            let how: Vec<_> = order.iter().map(|&n| (rt.state.group(at(&rt.state, n)), rt.state.steps())).collect();
+            let row = said(&mut rt, 2);
+            (order, format!("{how:?}"), row)
+        };
+        let (a, b) = (seen(&plain), seen(&marked));
+        assert_eq!((&a.0, &a.1), (&b.0, &b.1));
+        let (label, name, _, _) = b.2;
+        assert_eq!(label.as_deref(), Some("Auth"));
+        assert_eq!(name, "#2 Change 2. Checks fail");
+    }
+
+    #[test]
+    fn the_row_is_drawn_again_when_only_its_mark_changes() {
+        // With failing checks the line under the title stays the same, so only the mark tells.
+        let mut p = pull(1, 1, &["src/code.rs"], Reading::Renamed);
+        p.ci = Ci::Fail;
+        let mut rt = with(vec![p.clone()]);
+        let (_, before, description, _) = said(&mut rt, 1);
+        assert!(description.contains("renames not checked"), "{description}");
+        opened(&mut rt, &p, &[("src/code.rs", "src/login.rs")], None);
+        let (label, after, description, _) = said(&mut rt, 1);
+        assert_eq!((label.as_deref(), &after), (Some("Auth"), &before));
+        assert!(description.contains("touches auth"), "{description}");
+    }
+
+    #[test]
+    fn what_an_older_version_kept_says_nothing_until_the_list_is_read() {
+        let p = pull(1, 4, &[], Reading::Unread);
+        let mut rt = start();
+        rt.state.github.kept = Some(10);
+        rt.state.hear(list(vec![p.clone()], 10));
+        rt.update(|s, _| s.open(at(s, 1)));
+        let (label, _, description, page) = said(&mut rt, 1);
+        assert_eq!((label, page), (None, Vec::<String>::new()));
+        assert!(!description.contains("files"), "{description}");
+        // The same list, now from GitHub.
+        let news = list(vec![p], 20);
+        rt.state.hear(news);
+        rt.update(|_, _| {});
+        let (label, _, _, page) = said(&mut rt, 1);
+        assert_eq!((label.as_deref(), page.len()), (Some("Files not read"), 1));
+    }
+
+    #[test]
+    fn one_that_only_an_agent_added_says_on_its_page_alone_that_it_was_not_checked() {
+        let dir = Dir::new("delicate-added");
+        dir.add(&["--metric", "Load,900,300,ms"]).unwrap();
+        let mut rt = start_with(&dir);
+        let key = rt.state.pr().key();
+        assert!(rt.presented(&format!("zone-{key}")).is_none());
+        let t = tree(&rt);
+        let all = told(&t);
+        let line = by_key(&all, "touched-0");
+        assert_eq!(line["name"].as_str().or(line["value"].as_str()), Some(&*format!("The files could not be checked for {ALL}")));
+        assert!(!by_key(&all, &format!("pr-{key}"))["description"].as_str().unwrap().contains("files"));
+        // A sample is made up, so there is nothing to say about it.
+        rt.update(|s, _| s.open(0));
+        settle(&mut rt);
+        assert!(!rt.accessibility_json().to_string().contains("could not be checked"));
+    }
+}

@@ -778,7 +778,7 @@ fn changes(t: &Touched) -> Option<String> {
 
 /// What the row of a PR says about its files: the label, and the same for a screen reader. Nothing
 /// when all were read and none is delicate, which is not the same as being safe.
-fn mark(s: &App, i: usize) -> Option<(String, String)> {
+pub(crate) fn mark(s: &App, i: usize) -> Option<(String, String)> {
     // One that GitHub doesn't list says it on its page alone.
     s.on_github(i)?;
     let t = s.touched(i)?;
