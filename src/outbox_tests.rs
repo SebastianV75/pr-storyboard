@@ -1443,6 +1443,7 @@ fn why_it_came_back_is_still_there_after_closing() {
         send_all(&mut rt);
         let before = why(&rt, row(&rt.state, number));
         assert!(before.starts_with(said), "{before}");
+        f.set("mode", "");
         let mut rt = reopen(&f, rt, number);
         let at = rt.state.sel;
         assert_eq!(why(&rt, at), before);

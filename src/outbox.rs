@@ -3,9 +3,9 @@
 //! nothing is sent later by opening it again. Two things are kept: the words of a request, as a draft,
 //! and why a decision came back, until that is no longer true.
 
+use crate::data::Status;
 use crate::github::{Ci, Fits, Gh, Now, Pull, Review, State, Trouble, Warning};
 use crate::inbox::{self, Decision, Verdict};
-use crate::data::Status;
 use crate::{App, flow};
 use rune::Waker;
 use serde::{Deserialize, Serialize};
@@ -13,11 +13,10 @@ use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File, TryLockError};
-use std::io;
 use std::path::Path;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::thread;
 use std::time::{Duration, Instant};
+use std::{io, thread};
 
 /// How deciding works, for what could reasonably be otherwise. Change it here and nowhere else.
 #[derive(Clone, Copy, Debug)]
