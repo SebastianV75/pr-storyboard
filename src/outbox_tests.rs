@@ -1594,6 +1594,45 @@ fn what_came_back_is_only_about_its_own_pr_and_person() {
 }
 
 #[test]
+fn what_came_back_waits_for_a_pr_that_a_list_left_out() {
+    let other = |f: &Fake| {
+        let mut i = f.inbox();
+        i.login = "other".into();
+        i
+    };
+    let short = |f: &Fake, how: fn(&mut crate::github::Inbox)| {
+        let mut i = f.inbox();
+        i.pulls.retain(|p| p.number != 4);
+        how(&mut i);
+        i
+    };
+    for how in ["405", "gone"] {
+        // GitHub left some out, there are more than fit, or another account is signed in.
+        for case in ["refused", "more", "account", "account without it"] {
+            let f = refused(&format!("o-left-out-{how}-{}", case.replace(' ', "-")), how);
+            f.set("mode", "");
+            let mut s = f.app();
+            s.hear(News::Inbox(f.inbox()));
+            let at = row(&s, 4);
+            let said = s.outbox.returned[&at].clone();
+            s.hear(News::Inbox(match case {
+                "refused" => short(&f, |i| i.refused = Some("SAML".into())),
+                "more" => short(&f, |i| i.more = 1),
+                "account" => other(&f),
+                _ => short(&f, |i| i.login = "other".into()),
+            }));
+            assert!(s.outbox.returned.is_empty(), "{how} {case}: nothing is said meanwhile");
+            assert!(kept_back(&f).contains("SebastianV75/twoup#4"), "{how} {case}: it is still written down");
+            s.hear(News::Inbox(f.inbox()));
+            assert_eq!(s.outbox.returned.get(&row(&s, 4)), Some(&said), "{how} {case}: it is back with its row");
+            // A whole list without it does say that it is over.
+            s.hear(without(&f, 4));
+            assert!(s.outbox.returned.is_empty() && kept_back(&f).is_empty(), "{how} {case}");
+        }
+    }
+}
+
+#[test]
 fn a_damaged_or_strange_file_does_not_stop_the_window() {
     for text in ["", "{", "[]", "null", r#"{"SebastianV75/twoup#4":7,"x":{"at":"never"}}"#] {
         let f = Fake::new("o-damaged");

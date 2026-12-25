@@ -266,7 +266,7 @@ struct Back {
 
 impl Back {
     fn key(&self) -> String {
-        format!("{}#{}", self.repo, self.number)
+        format!("{}#{} {}", self.repo, self.number, self.login)
     }
 
     fn about(&self, g: &Pull) -> bool {
@@ -564,11 +564,19 @@ impl App {
     /// Takes in why decisions of earlier windows came back, and lets go of what is no longer true.
     fn settle_returned(&mut self) {
         let Some((login, read, whole)) = self.github.inbox.as_ref().map(|i| (i.login.clone(), i.read, i.more == 0 && i.refused.is_none())) else { return };
-        let found = self.outbox.found.take().unwrap_or_else(|| {
+        let mut found = self.outbox.found.take().unwrap_or_else(|| {
             let all = back(&self.root).into_values().filter_map(|v| serde_json::from_value::<Back>(v).ok());
             all.filter(|b| b.at >= inbox::now().saturating_sub(OLD)).collect()
         });
         let (mut wait, mut over) = (Vec::new(), Vec::new());
+        // A row that this list left out, or that is another account's now, says nothing about whether it is
+        // still true: it is looked for again, as if this window had just opened.
+        let left: Vec<usize> = self.outbox.kept.iter().filter(|(at, b)| self.outbox.of(**at).is_none() && (b.login != login || !self.outbox.returned.contains_key(at))).map(|(at, _)| *at).collect();
+        for at in left {
+            self.outbox.returned.remove(&at);
+            let Some(b) = self.outbox.kept.remove(&at) else { continue };
+            if b.login == login && self.ended(at).is_some() { over.push(b) } else { found.push(b) }
+        }
         for b in found {
             let at = (0..self.prs.len()).find(|&at| self.on_github(at).is_some_and(|g| b.about(g)));
             // The list may still be the one from before it came back.
