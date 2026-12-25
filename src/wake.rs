@@ -187,14 +187,16 @@ fn folders_in(root: &Path) -> impl Iterator<Item = PathBuf> {
 }
 
 /// An agent is reading this answer, so it needn't be told.
-pub fn heard(dir: &Path, d: &Decision) {
+pub fn heard(dir: &Path, d: &Decision, at: Option<String>) {
     if d.verdict != Verdict::Changes || has(dir, d) {
         return;
     }
-    let at = dir.parent().and_then(|root| commit(root, dir, d));
     let _ = edit(dir, |v| match v.iter_mut().find(|n| n.answer == *d) {
         Some(n) => {
-            first_got(n, at);
+            // After a send that may have arrived, nobody knows when the agent first got it.
+            if !matches!(n.state, State::Sending | State::Unsure) {
+                first_got(n, at);
+            }
             n.read = Some(true);
             // What came of telling it stays, for the person to see.
             if n.state == State::Waiting {
@@ -246,7 +248,7 @@ fn first_got(n: &mut Note, at: Option<String>) {
 
 /// The commit the list has the pull request at. Nothing if it can't tell, and on somebody else's, where
 /// the author got the request on GitHub.
-fn commit(root: &Path, dir: &Path, d: &Decision) -> Option<String> {
+pub fn commit(root: &Path, dir: &Path, d: &Decision) -> Option<String> {
     let (repo, pr) = about(dir, d)?;
     let pull = github::known(root, &whole(root, &repo, pr, d)?, pr).ok().flatten()?;
     pull.mine.then_some(pull.head_sha)

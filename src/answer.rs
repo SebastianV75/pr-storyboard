@@ -31,7 +31,7 @@ pub struct Known {
     pub ended: bool,
     pub got: Got,
     /// The commit it was at when the agent got the request, if that was seen. New commits up to then
-    /// are not its answer.
+    /// are not its answer. Only this one is kept: going back to an earlier one counts as a push.
     pub since: Option<String>,
 }
 

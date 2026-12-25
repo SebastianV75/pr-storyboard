@@ -196,10 +196,12 @@ fn quiet(done: Result<(), String>) -> i32 {
 /// Prints the answer. Only once it is out has the agent got it, and needn't be told.
 pub fn hand_over(args: &[String], root: &Path, out: &mut impl Write) -> Result<i32, String> {
     let (code, said, read) = read_reply(args, root)?;
+    // Looked up before it is out: what the agent pushes once it has it comes after.
+    let read = read.map(|(dir, d)| (wake::commit(root, &dir, &d), dir, d));
     if say(out, &said)?
-        && let Some((dir, d)) = read
+        && let Some((at, dir, d)) = read
     {
-        wake::heard(&dir, &d);
+        wake::heard(&dir, &d, at);
     }
     Ok(code)
 }

@@ -838,7 +838,8 @@ fn the_window_hears_that_a_request_was_read_without_reading_github() {
             assert_eq!(s.group(at), Some(Waiting), "{case}");
             s.news = None;
             // The commit is unknown when there is no list to read it from as the agent gets the request:
-            // the push the window has seen then answers it. With the list, that push came before.
+            // the push the window has seen then answers it. With the list, that push came before. So is it
+            // after a send that may have arrived, with the list or without it.
             if !known {
                 fs::remove_file(f.0.join("github/inbox.json")).unwrap();
             }
@@ -846,7 +847,7 @@ fn the_window_hears_that_a_request_was_read_without_reading_github() {
             let is = told(&f.0);
             assert!(was != is, "{case}: the window is only told what is new");
             s.hear_told(is);
-            let then = if known { Waiting } else { Decide };
+            let then = if known && end != State::Unsure { Waiting } else { Decide };
             assert_eq!((s.group(at), s.news.as_deref()), (Some(then), None), "{case}");
         }
     }
@@ -1038,6 +1039,41 @@ fn a_request_given_with_no_commit_in_view_is_answered_by_a_push() {
             }
         }
     }
+}
+
+/// A send that may have arrived: nobody knows when the agent got the request.
+#[test]
+fn reading_after_a_send_that_may_have_arrived_keeps_no_commit() {
+    for (n, state) in [State::Unsure, State::Sending].into_iter().enumerate() {
+        let f = Fake::new(&format!("may-have-{n}"));
+        let (mut s, mut i, at, dir) = asked_on_4(&f, false);
+        edit(&dir, |v| v[0].state = state.clone()).unwrap();
+        push_to_4(&f, &mut s, &mut i, "abc1");
+        assert_eq!(reply_4(&f), ASKED, "{state:?}");
+        assert_eq!(groups(&f, &mut s, &i, at), DECIDE, "{state:?}");
+        assert_eq!(reply_4(&f), "waiting", "{state:?}");
+    }
+}
+
+/// The list moves on while the answer is being printed: the agent has it by then.
+#[test]
+fn a_push_seen_once_the_request_is_out_answers_it() {
+    struct ThenPush<'a>(&'a Path, github::Inbox);
+    impl std::io::Write for ThenPush<'_> {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            keep(&self.0.join("github"), "inbox.json", &self.1)
+        }
+    }
+    let f = Fake::new("while-printing");
+    let (mut s, i, at, _) = asked_on_4(&f, false);
+    let mut pushed = github::Inbox { read: now(), ..i.clone() };
+    pushed.pulls.iter_mut().find(|p| p.number == 4).unwrap().head_sha = "abc1".into();
+    let args = ["--repo", "SebastianV75/twoup", "--pr", "4"].map(String::from);
+    cli::hand_over(&args, &f.0, &mut ThenPush(&f.0, pushed.clone())).unwrap();
+    assert_eq!(groups(&f, &mut s, &pushed, at), DECIDE);
 }
 
 /// The agent may have pushed for it already, so reading it later says nothing about when it got it.
