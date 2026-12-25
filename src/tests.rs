@@ -1667,6 +1667,193 @@ fn a_request_for_the_same_pr_while_add_is_saving_is_never_lost() {
 }
 
 #[test]
+fn a_request_in_other_capitals_or_short_name_while_add_is_saving_is_never_lost() {
+    for (sent, asked) in [("acme/app", "Acme/App"), ("app", "Acme/App")] {
+        // Concurrent race: either the request lands first and `add` refuses, or `add` saves first
+        // and the stale rev-0 answer is refused.
+        let dir = Dir::new("case-race");
+        let root = dir.0.clone();
+        let (thread_tx, thread_rx) = std::sync::mpsc::channel();
+        struct Clear;
+        impl Drop for Clear {
+            fn drop(&mut self) {
+                cli::BEFORE_KEEP.with(|f| f.borrow_mut().take());
+            }
+        }
+        let _clear = Clear;
+        let asked_owned = asked.to_owned();
+        cli::BEFORE_KEEP.with(|f| {
+            *f.borrow_mut() = Some(Box::new(move || {
+                let held = {
+                    let lock = std::fs::File::options().create(true).truncate(false).write(true).open(root.join("answers.lock")).unwrap();
+                    lock.try_lock().is_err()
+                };
+                let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+                let (done_tx, done_rx) = std::sync::mpsc::channel();
+                let (r, asked) = (root.clone(), asked_owned.clone());
+                let t = std::thread::spawn(move || {
+                    let at = inbox::folder(&r, &asked, 5);
+                    ready_tx.send(()).unwrap();
+                    let res = inbox::answer(&at, Some(&about_five(Some(&asked), 0, &["Bigger"])));
+                    let _ = done_tx.send(());
+                    res
+                });
+                ready_rx.recv().unwrap();
+                if !held {
+                    done_rx.recv().unwrap();
+                }
+                thread_tx.send(t).unwrap();
+            }));
+        });
+        let added = send_five(&dir, sent, "Story");
+        let answered = thread_rx.recv().unwrap().join().unwrap();
+        drop(_clear);
+        match (added, answered) {
+            (Ok(_), Err(e)) => assert!(e.to_string().contains("changed in the meantime"), "{sent}/{asked}: {e}"),
+            (Err(e), Ok(())) => {
+                assert!(e.contains("has a request you haven't read"), "{sent}/{asked}: {e}");
+                assert_eq!((read_five(&dir, sent), read_five(&dir, asked)), ("changes\nBigger".into(), "changes\nBigger".into()), "{sent}/{asked}");
+            }
+            (Ok(_), Ok(())) => panic!("{sent}/{asked}: both add and the rev-0 request succeeded"),
+            (Err(a), Err(b)) => panic!("{sent}/{asked}: both failed: add={a}, answer={b}"),
+        }
+
+        // Deterministic sequential check: `add` finished just before the window answered rev 0.
+        let dir2 = Dir::new("case-seq");
+        send_five(&dir2, sent, "Story").unwrap();
+        let err = inbox::answer(&inbox::usual(&dir2.0, asked, 5), Some(&about_five(Some(asked), 0, &["Bigger"]))).unwrap_err();
+        assert!(err.to_string().contains("changed in the meantime"), "{sent}/{asked}: {err}");
+        let folders = std::fs::read_dir(&dir2.0).unwrap().flatten().filter(|e| e.path().is_dir()).count();
+        assert_eq!(folders, 1, "{sent}/{asked}: stale answer must not create a second folder");
+    }
+
+    // When two open pull requests on GitHub share the short name, an unrelated short-name story
+    // will not attach to either and must not block answering them.
+    let dir = Dir::new("short-ambiguous");
+    send_five(&dir, "app", "Story").unwrap();
+    let pull = |repo: &str| crate::github::Pull {
+        repo: repo.into(),
+        number: 5,
+        head_sha: "abc".into(),
+        base_sha: String::new(),
+        base: "main".into(),
+        title: "T".into(),
+        body: String::new(),
+        author: "me".into(),
+        mine: true,
+        draft: false,
+        url: format!("https://github.com/{repo}/pull/5"),
+        opened: 0,
+        updated: 0,
+        additions: 0,
+        deletions: 0,
+        files: 0,
+        touched: Default::default(),
+        ci: crate::github::Ci::Pass,
+        fits: crate::github::Fits::Yes,
+        review: crate::github::Review::None,
+    };
+    let gh = dir.0.join("github");
+    std::fs::create_dir_all(&gh).unwrap();
+    inbox::keep(
+        &gh,
+        "inbox.json",
+        &crate::github::Inbox { login: "me".into(), read: 0, pulls: vec![pull("Acme/App"), pull("Beta/App")], more: 0, refused: None },
+    )
+    .unwrap();
+    inbox::answer(&inbox::folder(&dir.0, "Acme/App", 5), Some(&about_five(Some("Acme/App"), 0, &["Bigger"]))).unwrap();
+    assert_eq!(read_five(&dir, "Acme/App"), "changes\nBigger");
+}
+
+#[test]
+fn existing_folders_in_other_capitals_are_read_and_kept_apart() {
+    // 1. An existing story folder in other capitals is found by `folder`, `reply`, `add` and the window.
+    let dir = Dir::new("other-case-story");
+    send_five(&dir, "acme/shop", "First").unwrap();
+    let d = about_five(None, 1, &["Bigger"]);
+    inbox::answer(&inbox::folder(&dir.0, "acme/shop", 5), Some(&d)).unwrap();
+    std::fs::rename(inbox::usual(&dir.0, "acme/shop", 5), inbox::usual(&dir.0, "ACME/Shop", 5)).unwrap();
+    assert_eq!(inbox::folder(&dir.0, "acme/shop", 5), inbox::folder(&dir.0, "ACME/Shop", 5));
+    assert_eq!(inbox::everything(&dir.0).stories.len(), 1);
+    assert_eq!(inbox::everything(&dir.0).stories[0].1.as_ref(), Some(&d));
+    assert_eq!((read_five(&dir, "acme/shop"), read_five(&dir, "ACME/Shop")), ("changes\nBigger".into(), "changes\nBigger".into()));
+    assert!(send_five(&dir, "ACME/Shop", "Second").unwrap().contains("revision 2."));
+    assert_eq!(inbox::load_all(&dir.0).len(), 1);
+    let rt = start_with(&dir);
+    assert!(rt.state.prs.iter().any(|p| p.id == 5 && p.repo == "acme/shop" && p.title == "Second"));
+
+    // 2. An existing rev-0 request in other capitals is found by both spellings.
+    let dir2 = Dir::new("other-case-asked");
+    let asked = about_five(Some("Acme/Shop"), 0, &["Bigger"]);
+    inbox::answer(&inbox::folder(&dir2.0, "Acme/Shop", 5), Some(&asked)).unwrap();
+    assert_eq!(inbox::asked(&dir2.0, "acme/shop", 5), Some(asked.clone()));
+    assert_eq!(inbox::asked(&dir2.0, "Acme/Shop", 5), Some(asked));
+    assert_eq!((read_five(&dir2, "acme/shop"), read_five(&dir2, "Acme/Shop")), ("changes\nBigger".into(), "changes\nBigger".into()));
+
+    // 3. `Acme/My.App` and `acme/my_app` stay separate across case differences.
+    let dir3 = Dir::new("other-case-alike");
+    send_five(&dir3, "Acme/My.App", "Dot").unwrap();
+    send_five(&dir3, "acme/my_app", "Under").unwrap();
+    assert_ne!(inbox::folder(&dir3.0, "Acme/My.App", 5), inbox::folder(&dir3.0, "acme/my_app", 5));
+    assert_eq!(inbox::folder(&dir3.0, "acme/my.app", 5), inbox::folder(&dir3.0, "Acme/My.App", 5));
+    assert_eq!(inbox::folder(&dir3.0, "ACME/MY_APP", 5), inbox::folder(&dir3.0, "acme/my_app", 5));
+    assert!(send_five(&dir3, "ACME/MY_APP", "Under 2").unwrap().contains("revision 2."));
+    assert_eq!(inbox::load_all(&dir3.0).len(), 2);
+
+    // 4. A legacy shared folder in other capitals still lets the second repo read its request and move to its own folder.
+    let dir4 = Dir::new("other-case-shared");
+    send_five(&dir4, "Acme/My.App", "Dot").unwrap();
+    let shared = inbox::folder(&dir4.0, "Acme/My.App", 5);
+    inbox::keep(&shared, "decision.json", &about_five(Some("acme/my_app"), 0, &["Bigger"])).unwrap();
+    assert!(send_five(&dir4, "acme/my_app", "Under").unwrap_err().contains("has a request you haven't read"));
+    assert_eq!(read_five(&dir4, "acme/my_app"), "changes\nBigger");
+    assert!(send_five(&dir4, "acme/my_app", "Under").unwrap().contains("revision 1."));
+    assert_eq!(inbox::load_all(&dir4.0).len(), 2);
+
+    // 5. On case-sensitive disks, pre-existing split folders are still read without deleting or mixing them.
+    let probe_a = dir.0.join("case_probe_a");
+    let probe_b = dir.0.join("CASE_PROBE_A");
+    std::fs::create_dir(&probe_a).unwrap();
+    let case_sensitive = std::fs::create_dir(&probe_b).is_ok();
+    if case_sensitive {
+        // Two different alike repos that happened to have different-case usual folders.
+        let dir5 = Dir::new("legacy-two-alike");
+        let a = inbox::usual(&dir5.0, "Acme/My.App", 5);
+        let b = inbox::usual(&dir5.0, "acme/my_app", 5);
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        let story = |repo: &str| inbox::Story {
+            repo: repo.into(),
+            pr: 5,
+            title: repo.into(),
+            ask: String::new(),
+            agent: "a".into(),
+            revision: 1,
+            added: 1,
+            before: None,
+            after: None,
+            regions: Vec::new(),
+            named: false,
+            metrics: vec![inbox::Number { name: "Load".into(), before: 2.0, after: 1.0, unit: "ms".into(), up: false }],
+        };
+        inbox::keep(&a, "story.json", &story("Acme/My.App")).unwrap();
+        inbox::keep(&b, "story.json", &story("acme/my_app")).unwrap();
+        assert_eq!(inbox::folder(&dir5.0, "acme/my.app", 5), a);
+        assert_eq!(inbox::folder(&dir5.0, "ACME/MY_APP", 5), b);
+
+        // Same repo already split before this fix: neither folder is deleted, and `whole` does not error.
+        let dir6 = Dir::new("legacy-split");
+        send_five(&dir6, "acme/app", "Story").unwrap();
+        let other = inbox::usual(&dir6.0, "Acme/App", 5);
+        std::fs::create_dir_all(&other).unwrap();
+        inbox::keep(&other, "decision.json", &about_five(Some("Acme/App"), 0, &["Bigger"])).unwrap();
+        assert!(inbox::whole(&dir6.0, "Acme/App", 5).is_ok());
+        assert_eq!(read_five(&dir6, "Acme/App"), "changes\nBigger");
+        assert_eq!(read_five(&dir6, "acme/app"), "waiting");
+    }
+}
+
+#[test]
 fn add_does_not_reopen_how_another_repository_ended_in_a_shared_folder() {
     let dir = Dir::new("alike-add-ended");
     let (story, asked) = ("acme/my_app", "acme/my.app");
