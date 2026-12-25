@@ -2236,8 +2236,9 @@ fn the_page_keys_keep_what_they_mean_in_a_control() {
     assert_eq!(focused(&rt), "tab-0");
     // A request: the ends of the line, while the pages are still the PR's.
     press(&mut rt, "r");
-    rt.update(|s, _| s.note = rune::TextEdit::new("The total is wrong".to_owned()));
-    settle(&mut rt);
+    for k in ["o", "k"] {
+        press(&mut rt, k);
+    }
     key(&mut rt, Key::PageUp);
     let up = page_top(&rt);
     key(&mut rt, Key::PageDown);
@@ -2247,9 +2248,11 @@ fn the_page_keys_keep_what_they_mean_in_a_control() {
     press(&mut rt, "x");
     key(&mut rt, Key::End);
     press(&mut rt, "y");
-    assert_eq!((rt.state.note.text.as_str(), page_top(&rt)), ("xThe total is wrongy", at));
+    assert_eq!((rt.state.note.text.as_str(), page_top(&rt)), ("xoky", at));
     // One that doesn't fit in its field is what the pages move.
-    rt.update(|s, _| s.note = rune::TextEdit::new("line\n".repeat(30)));
+    for _ in 0..30 {
+        rt.key(KeyEvent::from(Key::Enter));
+    }
     settle(&mut rt);
     let (words, page) = (rect(&rt, "input")[1], page_top(&rt));
     key(&mut rt, Key::PageDown);
