@@ -2699,11 +2699,20 @@ fn a_review_of_somebody_elses_pr_comes_back_with_a_push() {
     let mut s = fake.app();
     s.hear(News::Inbox(i.clone()));
     assert_eq!((s.status[numbered(&s, p.number)], reply()), (Status::Agent, (0, "changes\nSmaller".into())));
-    // The request is on GitHub. Its author never runs `twoup reply` here.
+    // The request is on GitHub, so the person looks again. `reply` still has it if nobody read it here.
     i.pulls[at].head_sha = "abc1".into();
     list(&i);
     s.hear(News::Inbox(i));
-    assert_eq!((s.status[numbered(&s, p.number)], reply()), (Status::New, (2, "waiting".into())));
+    assert_eq!((s.status[numbered(&s, p.number)], reply()), (Status::New, (0, "changes\nSmaller".into())));
+    // An agent that works on it here doesn't cover it with new evidence either.
+    let add = || crate::cli::add(&["--repo", &p.repo, "--pr", &p.number.to_string(), "--title", "T", "--metric", "Load,2,1,ms"].map(String::from), &fake.0);
+    assert!(add().unwrap_err().contains("has a request you haven't read"));
+    let mut out = Vec::new();
+    crate::cli::hand_over(&["--repo", &p.repo, "--pr", &p.number.to_string()].map(String::from), &fake.0, &mut out).unwrap();
+    assert_eq!(String::from_utf8(out).unwrap().trim_end(), "changes\nSmaller");
+    // Once read, the push answers it.
+    assert_eq!(reply(), (2, "waiting".into()));
+    assert!(add().is_ok());
 }
 
 #[test]

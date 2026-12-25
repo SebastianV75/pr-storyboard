@@ -642,7 +642,9 @@ pub fn look(root: &Path, repo: &str, pr: u32) -> Result<Option<(Decision, Known)
     let dir = inbox::folder(root, whole, pr);
     let listed = github::known(root, whole, pr);
     let got = match &listed {
-        Ok(Some(g)) if !g.mine => Got::OnGitHub,
+        // Only its approval goes with new commits. A request that no agent read here is still given, and
+        // `add` still waits for it.
+        Ok(Some(g)) if !g.mine && d.verdict == Verdict::Approved => Got::OnGitHub,
         _ => wake::got(&dir, &d),
     };
     let known = Known {
