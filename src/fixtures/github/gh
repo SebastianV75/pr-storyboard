@@ -132,4 +132,9 @@ case "$*" in
   ;;
 esac
 printf 'HTTP/2.0 200 OK\r\nEtag: %s\r\n%s\r\n\r\n' "$etag" "$limits"
-cat "$file"
+case "$name $*" in
+inbox*changeType*) cat "$file" ;;
+# Files nobody asked for don't come.
+inbox*) sed 's/"files":/"unasked":/' "$file" ;;
+*) cat "$file" ;;
+esac
