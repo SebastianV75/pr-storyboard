@@ -1523,11 +1523,16 @@ impl App {
         self.captures().is_none_or(|s| (0..2).all(|side| kept[side].is_some() || shot(s, side).is_none()))
     }
 
-    /// Asks for what didn't fit when the open PR's captures were first asked for.
-    fn read_on(&mut self) {
-        if !self.shots_wait && !self.all_there(&self.shots) {
-            self.shots = self.fitted(self.shots.clone());
+    /// Asks for what didn't fit when the open PR's captures were first asked for. True if it asked
+    /// for any, so the page has to be drawn with it.
+    fn read_on(&mut self) -> bool {
+        if self.shots_wait || self.all_there(&self.shots) {
+            return false;
         }
+        let there = |shots: &[Option<Image>; 2]| shots.iter().flatten().count();
+        let had = there(&self.shots);
+        self.shots = self.fitted(self.shots.clone());
+        there(&self.shots) > had
     }
 
     /// Asks for a capture, unless too much is being read already. Rune holds a whole file while it
@@ -2362,7 +2367,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     if late {
         s.load_shots();
     }
-    s.read_on();
+    let asked = s.read_on();
     let grown = s.grow_shots();
     // The rows are only drawn again when something in them changes.
     let more = s.thumbs_wait.get() && s.still();
@@ -2391,7 +2396,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     let updated = update_view::poll(s, tx);
     let told = take_told(s);
     let noticed = notify::tick(s, clock, tx);
-    late || more || grown || arrived || sent || closed || aged || looked || updated || told || noticed
+    late || asked || more || grown || arrived || sent || closed || aged || looked || updated || told || noticed
 }
 
 /// What came of telling agents since the last frame.
