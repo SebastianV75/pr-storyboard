@@ -2731,6 +2731,8 @@ fn tall_window_with_more_than_32_rows_loads_every_thumbnail_and_settles() {
     s.receive(inbox::load_all(&dir.0));
     let mid = s.visible()[22];
     s.open(mid);
+    // Nothing counts as read until the empty rows are measured, however fast it is.
+    s.hold_new.set(true);
     let mut rt = Runtime::new(s, view::view, (1440.0, 3200.0), Env::new(true, 1.0));
     rt.poll = Some(poll);
 
@@ -2750,6 +2752,8 @@ fn tall_window_with_more_than_32_rows_loads_every_thumbnail_and_settles() {
     assert!(visible_thumbs.len() > 32, "expected > 32 mounted rows, got {}", visible_thumbs.len());
     // While shots are loading, thumbnails have no image layers yet (only frame, seam and border).
     let empty_instances = rt.paint_subtree_at_scale(&visible_thumbs[0], 1.0).unwrap().instances.len();
+    rt.state.hold_new.set(false);
+    rt.state.held_images.borrow_mut().clear();
 
     // Step frames until the window settles, waiting for each in-flight batch between frames.
     // Mounted rows keep `Pixels` alive in `ImageCache`, so rows evicted from `KEPT` (32) hit cache
