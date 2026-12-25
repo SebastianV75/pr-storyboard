@@ -7,10 +7,10 @@ use crate::github::{self, Missed, Trouble, Unseen};
 use crate::outbox::{Failure, Stage};
 use crate::theme::*;
 use crate::ui::*;
-use crate::{App, evidence, published, request};
+use crate::{App, Reread, evidence, published, request};
 use rune::tok::motion;
 use rune::{Align, Anim, Curve, Cx, Edge, Effect, El, FocusGroupAxis, FocusGroupMove, GrowthSpec, Key, KeyEvent, LiveRegion, ScrollSpec, Span, Spring, Transition, Tx, col, el, memo, rich, row, text};
-use rune_kit::diff::{Annotation, DiffView, LineRef, Side};
+use rune_kit::diff::{Annotation, DiffLabel, DiffView, LineRef, Side};
 use rune_kit::{Kit, TextArea};
 
 /// How wide the sidebar is, and in a small window, where the evidence needs the room more.
@@ -1481,23 +1481,57 @@ fn code_there(s: &App, t: &Theme, k: &Kit, w: f32) -> Option<El> {
     };
     let said = said.map(|w| text(w).key("code-note").role("status").live_region(LiveRegion::Polite).font(BODY).color(t.text_2).wrap());
     let said = said.into_iter().chain(retry(trouble).then(|| again(s, t, "code-again", "Try again")));
+    let new = s.reread.as_ref().filter(|_| files > 0).map(|r| new_code(t, r));
     Some(if files == 0 {
         col().key("code").w_full().h(150.0).px(16.0).gap(12.0).center().radius(9.0).fill(t.raised).border(1.0, t.line).children(said)
     } else {
-        col().w_full().gap(10.0).children(said).child(code(s, t, k, w))
+        col().w_full().gap(10.0).children(said).children(new).child(code(s, t, k, w))
     })
+}
+
+/// What is new in the code since the last look at it, and the way to see only that.
+fn new_code(t: &Theme, r: &Reread) -> El {
+    let mut v = Vec::new();
+    v.extend((r.added > 0).then(|| format!("{} added", count(r.added, "line"))));
+    v.extend((r.removed > 0).then(|| if r.added > 0 { format!("{} removed", r.removed) } else { format!("{} removed", count(r.removed, "line")) }));
+    let mut said = if v.is_empty() { "No line is new since you last looked at the code.".to_owned() } else { format!("New since you last looked at the code: {}.", v.join(", ")) };
+    if r.gone > 0 {
+        said.push_str(&format!(" {} you saw {} gone.", count(r.gone, "change"), if r.gone == 1 { "is" } else { "are" }));
+    }
+    let way = (!v.is_empty()).then(|| {
+        button(t, "code-new", if r.only { "Show all the code" } else { "Show only what's new" }, Some("L"), false).on_press(|s: &mut App| {
+            s.toggle_new_code();
+        })
+    });
+    row()
+        .w_full()
+        .flex_wrap()
+        .items_center()
+        .gaps(8.0, 14.0)
+        .child(text(said).key("code-since").role("status").live_region(LiveRegion::Polite).font(BODY).color(t.text_2).wrap().min_w(0.0).shrink())
+        .children(way)
+}
+
+fn count(n: usize, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
 
 fn code(s: &App, t: &Theme, k: &Kit, w: f32) -> El {
     let t2 = *t;
-    let there = || s.diffs[s.sel].files().iter().map(|f| f.hunks.iter().map(|h| h.lines.len() + 1).sum::<usize>() + 3).sum();
+    let there = || s.code().files().iter().map(|f| f.hunks.iter().map(|h| h.lines.len() + 1).sum::<usize>() + 3).sum();
     let lines: usize = if s.pr().github.is_some() { there() } else { s.pr().code.iter().map(|(_, a, b)| a.lines().count().max(b.lines().count()) + 5).sum() };
     let h = (lines as f32 * 21.0 + s.pr().notes.len() as f32 * 44.0).clamp(150.0, s.room.get()[1].max(460.0));
-    let diff = DiffView::new(|s: &App| &s.diffs[s.sel], |s: &mut App| {
-        let i = s.sel;
-        &mut s.diffs[i]
-    })
-    .key(format!("diff-{}", s.pr().key()))
+    let only = s.reread.as_ref().is_some_and(|r| r.only);
+    let mut diff = DiffView::new(App::code, App::code_mut).key(format!("diff-{}{}", s.pr().key(), if only { "-new" } else { "" }));
+    if only {
+        // What is folded away may well be changed, only not since the last look.
+        diff = diff.labels(|l| match l {
+            DiffLabel::UnchangedLines(n) | DiffLabel::UnmodifiedLines(n) => Some(format!("{} with nothing new", count(n as usize, "line"))),
+            DiffLabel::UnchangedLinesBefore { count: n, header } => Some(format!("{} with nothing new, then {header}", count(n as usize, "line"))),
+            _ => None,
+        });
+    }
+    let diff = diff
     .annotation(move |s: &App, a: &Annotation| {
         let i: usize = a.id.parse().unwrap_or(0);
         let f = &s.pr().findings[i];

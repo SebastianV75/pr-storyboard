@@ -220,7 +220,7 @@ Decoding a single pair of `2880×1800` PNG captures (even simple UI screenshots 
 | Peak `VmHWM` walking 20 PRs with `2880×1800` captures, `--realtime` | `< 200 MiB` | `156.0 MiB` at 1×, `192.4 MiB` at 1.6×; now `266.5 MiB` headless (`245.1 MiB` before it), `286.5 MiB` in a large window | Over |
 | Stripped release binary size | `< 38 MiB` | `34.56 MiB` | Pass |
 | `shoot::open` (`2880×1800` PNG) | `< 20 ms` | `15.94 ms` | Pass |
-| `shoot::changed` (`2880×1800`) | `< 4.0 ms` | `0.96–2.47 ms` | Pass |
+| `shoot::changed` (`2880×1800`) | `< 4.0 ms` | `0.96–2.47 ms` before it followed what moved. It now takes 2 to 3 times as long, compared on a busy machine | Not measured again on a quiet machine. Only `twoup add` calls it |
 | 5,000-line diff scroll p95 | `< 8.0 ms` | `3.37 ms` | Pass |
 | 5,000-line diff first open frame | `< 16.0 ms` | `10.48 ms` | Pass (over 8 ms 120 Hz target) |
 

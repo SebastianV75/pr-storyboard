@@ -1,10 +1,11 @@
 //! Against a stand-in for `gh` that answers with recorded JSON. Nothing here uses the network.
 
 use super::*;
-use crate::data::{PRS, Status};
+use crate::data::{Evidence, PRS, Status};
 use crate::flow::{self, Group, Step, Tone};
 use crate::{App, inbox, poll, view};
 use rune::{Env, Key, KeyEvent, Runtime};
+use rune_kit::diff::LineKind;
 use std::sync::Arc;
 
 /// A folder with a `gh` of its own, removed at the end.
@@ -1942,6 +1943,142 @@ fn a_request_of_many_short_lines_is_held_too() {
             assert!(tab(&rt) > before + 10.0, "{ask}");
         }
     }
+}
+
+/// A PR at this commit that changes these files, given by path and patch.
+fn code_of(p: &mut Pull, head: &str, files: &[(&str, &str)]) -> News {
+    (p.head_sha, p.files) = (head.into(), files.len() as u32);
+    let raw = |(name, patch): &(&str, &str)| RawFile { filename: (*name).into(), status: "modified".into(), patch: Some((*patch).into()), ..RawFile::default() };
+    let kept = Kept { head: head.into(), checked: head.into(), files: Page { etag: None, body: files.iter().map(raw).collect() }, ..Kept::default() };
+    News::Pull { pull: Box::new(p.clone()), detail: Some(kept.detail()), trouble: None }
+}
+
+#[test]
+fn the_second_time_only_the_new_code_can_be_read() {
+    let fake = Fake::new("reread");
+    let (mut s, mut i) = with(&fake, 4, |_| ());
+    s.prefs = Some(fake.0.clone());
+    let (at, mine) = (s.sel, i.pulls.iter().position(|p| p.number == 4).unwrap());
+    let a = "@@ -1,2 +1,3 @@\n one\n+seen\n two";
+    let first = code_of(&mut i.pulls[mine], "aaa1", &[("a.rs", a), ("b.rs", "@@ -1 +1 @@\n-old\n+put back later")]);
+    s.hear(News::Inbox(i.clone()));
+    s.hear(first);
+    let tab = s.pr().evidence.iter().position(|e| matches!(e, Evidence::Code)).unwrap();
+    let other = row(&s, 7);
+    let mut rt = window(s, (1440.0, 900.0));
+    rt.update(move |s, _| s.show(tab));
+    settled(&mut rt);
+    settled(&mut rt);
+    assert!(rt.state.reread.is_none(), "there is nothing to compare the first time with");
+    assert!(!rt.state.toggle_new_code());
+
+    // It is pushed to while another one is open.
+    rt.update(move |s, _| s.open(other));
+    let push = code_of(&mut i.pulls[mine], "bbb2", &[("a.rs", "@@ -1,2 +1,4 @@\n one\n+seen\n+only now\n two")]);
+    let list = i.clone();
+    rt.update(move |s, _| {
+        s.hear(News::Inbox(list.clone()));
+    });
+    rt.update(move |s, _| s.open(at));
+    rt.update(|s, _| s.show(tab));
+    let push = std::cell::RefCell::new(Some(push));
+    rt.update(move |s, _| {
+        s.hear(push.borrow_mut().take().unwrap());
+    });
+    let said = words(&mut rt);
+    assert!(said.contains("New since you last looked at the code: 1 line added. 2 changes you saw are gone."), "{said}");
+    let texts = |s: &App| s.code().files().iter().flat_map(|f| &f.hunks).flat_map(|h| &h.lines).map(|l| (l.kind, l.text.clone())).collect::<Vec<_>>();
+    assert!(texts(&rt.state).contains(&(LineKind::Added, "seen".into())), "all the code is there until it is asked for");
+    press(&mut rt, "l");
+    assert!(texts(&rt.state).contains(&(LineKind::Context, "seen".into())) && texts(&rt.state).contains(&(LineKind::Added, "only now".into())));
+    assert!(words(&mut rt).contains("Show all the code"));
+    rt.click("code-new");
+    settled(&mut rt);
+    assert!(texts(&rt.state).contains(&(LineKind::Added, "seen".into())));
+
+    // It stays while it is open, and has been seen the time after.
+    settled(&mut rt);
+    assert!(rt.state.reread.is_some());
+    rt.update(move |s, _| s.open(other));
+    rt.update(move |s, _| s.open(at));
+    assert!(rt.state.reread.is_none());
+}
+
+#[test]
+fn the_page_keys_also_read_only_the_new_code() {
+    let fake = Fake::new("reread-keys");
+    let (mut s, mut i) = with(&fake, 4, |_| ());
+    s.prefs = Some(fake.0.clone());
+    let (at, mine) = (s.sel, i.pulls.iter().position(|p| p.number == 4).unwrap());
+    let first = code_of(&mut i.pulls[mine], "aaa1", &[("a.rs", "@@ -1 +1,2 @@\n one\n+seen")]);
+    s.hear(News::Inbox(i.clone()));
+    s.hear(first);
+    let tab = s.pr().evidence.iter().position(|e| matches!(e, Evidence::Code)).unwrap();
+    let other = row(&s, 7);
+    let mut rt = window(s, (960.0, 600.0));
+    rt.update(move |s, _| s.show(tab));
+    settled(&mut rt);
+    settled(&mut rt);
+    rt.update(move |s, _| s.open(other));
+    let long = format!("@@ -1 +1,202 @@\n one\n+seen{}", "\n+only now".repeat(200));
+    let push = std::cell::RefCell::new(Some(code_of(&mut i.pulls[mine], "bbb2", &[("a.rs", &long)])));
+    rt.update(move |s, _| {
+        s.hear(News::Inbox(i.clone()));
+    });
+    rt.update(move |s, _| s.open(at));
+    rt.update(move |s, _| s.show(tab));
+    rt.update(move |s, _| {
+        s.hear(push.borrow_mut().take().unwrap());
+    });
+    settled(&mut rt);
+    let page = format!("page-{}", rt.state.pr().key());
+    let mut to = |rt: &mut Runtime<App>, k: Key| {
+        rt.key(KeyEvent::from(k));
+        settled(rt);
+        rt.presented(&page).unwrap().0[1]
+    };
+    // With L nothing has the focus, and with the button it does.
+    for from in ["l", "code-new"] {
+        if from == "l" { press(&mut rt, "l") } else { rt.click(from) }
+        settled(&mut rt);
+        if !rt.state.reread.as_ref().unwrap().only {
+            rt.click("code-new");
+            settled(&mut rt);
+        }
+        let top = to(&mut rt, Key::Home);
+        let down = to(&mut rt, Key::PageDown);
+        assert!(down < top - 100.0, "{from}: {top} {down}");
+        assert_eq!(to(&mut rt, Key::PageUp), top, "{from}");
+        assert!(to(&mut rt, Key::End) < down, "{from}");
+        assert_eq!(to(&mut rt, Key::Home), top, "{from}");
+        assert!(rt.state.sel == at && rt.state.reread.as_ref().unwrap().only, "{from}");
+    }
+}
+
+#[test]
+fn code_nobody_opened_is_not_taken_as_seen() {
+    let fake = Fake::new("unread");
+    let (mut s, mut i) = with(&fake, 4, |p| p.ci = Ci::Fail);
+    s.prefs = Some(fake.0.clone());
+    let mine = i.pulls.iter().position(|p| p.number == 4).unwrap();
+    let first = code_of(&mut i.pulls[mine], "aaa1", &[("a.rs", "@@ -1 +1 @@\n-a\n+b")]);
+    s.hear(News::Inbox(i.clone()));
+    s.hear(first);
+    let checks = s.pr().evidence.iter().position(|e| matches!(e, Evidence::Checks)).unwrap();
+    s.show(checks);
+    let p = i.pulls[mine].clone();
+    let mut rt = window(s, (1440.0, 900.0));
+    settled(&mut rt);
+    settled(&mut rt);
+    assert!(crate::reread::Code::load(&fake.0, &p).is_none());
+    let code = rt.state.pr().evidence.iter().position(|e| matches!(e, Evidence::Code)).unwrap();
+    rt.update(move |s, _| s.show(code));
+    settled(&mut rt);
+    settled(&mut rt);
+    let kept = p.file(&fake.0.join("github")).with_extension("code");
+    assert!(crate::reread::Code::load(&fake.0, &p).is_some() && kept.exists());
+    forget(&fake.0.join("github"), &Inbox::default());
+    assert!(!kept.exists());
 }
 
 #[test]
