@@ -6,6 +6,7 @@
 
 use crate::data::{Evidence, Pr};
 use crate::inbox::{self, Decision, There, Verdict, keep, now, read};
+use zones::{Reading, Touched, touched};
 use rune::Waker;
 use rune_kit::diff::{FileDiff, FileStatus, parse};
 use serde::de::DeserializeOwned;
@@ -20,6 +21,9 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
+
+#[path = "zones.rs"]
+pub mod zones;
 
 /// Apps opened from Finder or a launcher don't get the shell's `PATH`.
 const PLACES: &[&str] = &["/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/opt/local/bin/gh", "/home/linuxbrew/.linuxbrew/bin/gh", "/usr/bin/gh"];
@@ -58,9 +62,11 @@ macro_rules! fields {
     };
 }
 
-/// The list: your open pull requests, and the ones waiting for your review.
-const QUERY: &str = concat!(
-    "\
+/// The list: your open pull requests, and the ones waiting for your review. With `$more` about each.
+macro_rules! list {
+    ($more:literal) => {
+        concat!(
+            "\
 query {
   viewer { login }
   mine: search(type: ISSUE, first: 50, query: \"is:pr is:open archived:false author:@me sort:updated-desc\") { ...found }
@@ -71,12 +77,21 @@ fragment found on SearchResultItemConnection {
   nodes {
     ... on PullRequest {
 ",
-    fields!(),
-    "
+            fields!(),
+            $more,
+            "
     }
   }
 }"
-);
+        )
+    };
+}
+
+/// The paths come with the list, so they are always about the commit it names. GitHub gives no more than
+/// a hundred at once, and doesn't say here what a renamed file was called.
+const QUERY: &str = list!("\n      files(first: 100) { totalCount nodes { path changeType } }");
+/// For when that is too much for GitHub.
+const WITHOUT_FILES: &str = list!("");
 
 /// One pull request as it is right now, with what has to be known before writing to it.
 const ONE: &str = concat!(
@@ -219,6 +234,9 @@ pub struct Pull {
     pub additions: u32,
     pub deletions: u32,
     pub files: u32,
+    /// The delicate zones it touches, by the paths of its files.
+    #[serde(default)]
+    pub touched: Touched,
     pub ci: Ci,
     pub fits: Fits,
     pub review: Review,
@@ -556,9 +574,15 @@ impl Gh {
         self.get(path, None).map(|(page, until)| (page.map(|p| p.body).unwrap_or_default(), until))
     }
 
-    /// The list, and until when to leave GitHub alone.
+    /// The list, and until when to leave GitHub alone. The files are the first thing to go: if they are
+    /// too much for GitHub, the list is asked for once more without them.
     pub fn inbox(&self) -> Result<(Inbox, Option<u64>), Trouble> {
-        let a = self.api(&["graphql", "--raw-field", &format!("query={QUERY}")])?;
+        let ask = |query| self.api(&["graphql", "--raw-field", &format!("query={query}")]);
+        let start = Instant::now();
+        let a = match ask(QUERY) {
+            Err(e) if e == problems(502) || e == problems(504) || too_much(&e, start.elapsed()) => ask(WITHOUT_FILES)?,
+            a => a?,
+        };
         Ok((listed(&a.body)?, a.until))
     }
 
@@ -638,6 +662,11 @@ fn odd_name() -> Trouble {
     Trouble::Other("unexpected repository name".into())
 }
 
+/// GitHub did not manage to answer. It says so with 502 or 504 when it ran out of time.
+fn problems(status: u16) -> Trouble {
+    Trouble::Other(format!("it is having problems ({status})"))
+}
+
 /// What came of running `gh`, from its exit code and what it printed.
 fn judge(code: Option<i32>, out: &str, err: &str) -> Result<Answer, Trouble> {
     let Some(a) = answer(out) else {
@@ -662,7 +691,7 @@ fn judge(code: Option<i32>, out: &str, err: &str) -> Result<Answer, Trouble> {
         200..300 | 304 => Ok(a),
         401 => Err(Trouble::SignedOut),
         403 | 429 if a.spent || brief(&said()).to_lowercase().contains("rate limit") => Err(Trouble::Limited(a.until.unwrap_or(now() + SOON))),
-        500.. => Err(Trouble::Other(format!("it is having problems ({})", a.status))),
+        500.. => Err(problems(a.status)),
         s => Err(Trouble::Refused(s, said())),
     }
 }
@@ -708,6 +737,8 @@ fn listed(body: &str) -> Result<Inbox, Trouble> {
             e => Trouble::Other(short(e.and_then(|e| e["message"].as_str()).unwrap_or("the answer had no pull requests"), 120)),
         });
     };
+    // Files that didn't come leave no pull request out, and each one says so itself.
+    let error = v["errors"].as_array().into_iter().flatten().find(|e| !e["path"].as_array().is_some_and(|p| p.iter().any(|at| at == "files")));
     let mut i = Inbox { login: login.into(), read: now(), refused: error.map(|e| short(e["message"].as_str().unwrap_or("something was left out"), 120)), ..Inbox::default() };
     for part in ["mine", "asked"] {
         let Some(nodes) = v["data"][part]["nodes"].as_array() else {
@@ -875,6 +906,7 @@ fn pull(v: &Value, login: &str) -> Option<Pull> {
         additions: count("additions"),
         deletions: count("deletions"),
         files: count("changedFiles"),
+        touched: paths(&v["files"]).unwrap_or_default(),
         ci: match v["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"].as_str() {
             None => Ci::None,
             Some("SUCCESS") => Ci::Pass,
@@ -893,6 +925,19 @@ fn pull(v: &Value, login: &str) -> Option<Pull> {
             _ => Review::None,
         },
     })
+}
+
+/// What the files of a pull request touch. Nothing if they did not come.
+fn paths(files: &Value) -> Option<Touched> {
+    let (of, nodes) = (files["totalCount"].as_u64()? as u32, files["nodes"].as_array()?);
+    let read: Vec<&str> = nodes.iter().filter_map(|f| f["path"].as_str()).collect();
+    let reading = match read.len() as u32 {
+        0 if of > 0 => return None,
+        n if n < of => Reading::Part { read: n, of },
+        _ if nodes.iter().any(|f| f["changeType"] == "RENAMED") => Reading::Renamed,
+        _ => Reading::All,
+    };
+    Some(Touched { zones: touched(read), reading })
 }
 
 /// Why GitHub said no, whole, with each of its reasons on a line.
