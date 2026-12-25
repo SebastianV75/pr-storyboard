@@ -362,17 +362,28 @@ fn a_huge_page_has_a_limit() {
 
 #[test]
 fn a_page_made_to_be_slow_is_not() {
-    let start = Instant::now();
+    // Counts bytes scanned and frames visited instead of wall time, so a busy machine does not
+    // fail a linear parser while going over the page again for each piece still fails at once.
     for bad in ["<", "<a", "<!--", "</", "<div>", "<p>", "&", "<img src='", "<script>", "![", "![](", "<figure>Before", "<b =", "\"", "data:image/", "<script>data:image/", "</x>", "<h1>"] {
         let body = bad.repeat(400_000 / bad.len());
-        html(&body);
-        html(&page::markdown(&body));
+        let len = body.len() as u64;
+        page::work(len * 20, || {
+            html(&body);
+        });
+        // Markdown looks up to LABEL * 8 bytes ahead for `]` after each `![`, so work stays linear
+        // with a higher constant than plain HTML.
+        page::work(len * 400, || {
+            html(&page::markdown(&body));
+        });
     }
-    html(&("<i>".repeat(198) + "<img src=x>" + &"<h1>x</h1>".repeat(200_000)));
+    let headings = "<i>".repeat(198) + "<img src=x>" + &"<h1>x</h1>".repeat(200_000);
+    page::work(headings.len() as u64 * 30, || {
+        html(&headings);
+    });
     let deep = "<div>".repeat(40_000) + &"<img src='data:image/png;base64,AAAA'>".repeat(20_000) + &"</div>".repeat(40_000);
-    html(&deep);
-    // Far more than it takes, and far less than going over it again for each piece.
-    assert!(start.elapsed() < Duration::from_secs(20), "{:?}", start.elapsed());
+    page::work(deep.len() as u64 * 20, || {
+        html(&deep);
+    });
 }
 
 #[test]

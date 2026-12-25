@@ -5,6 +5,39 @@
 
 use super::label::{Say, clean, say};
 
+#[cfg(test)]
+std::thread_local! {
+    static WORK: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, u64::MAX)) };
+}
+
+#[cfg(test)]
+fn step(n: usize) {
+    WORK.with(|w| {
+        let (done, limit) = w.get();
+        let next = done.saturating_add(n as u64);
+        w.set((next, limit));
+        assert!(next <= limit, "work exceeded limit: {next} > {limit}");
+    });
+}
+
+#[cfg(not(test))]
+#[inline(always)]
+fn step(_: usize) {}
+
+#[cfg(test)]
+pub(super) fn work(limit: u64, run: impl FnOnce()) -> u64 {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            WORK.with(|w| w.set((0, u64::MAX)));
+        }
+    }
+    let _reset = Reset;
+    WORK.with(|w| w.set((0, limit)));
+    run();
+    WORK.with(|w| w.get().0)
+}
+
 /// The most pictures taken from one page, the most it can name in all, and the most elements kept
 /// open at once.
 const PICTURES: usize = 60;
@@ -80,11 +113,13 @@ fn close_of(s: &str, name: &str) -> Option<usize> {
     let mut from = 0;
     while let Some(i) = s[from..].find("</") {
         let at = from + i;
+        step(i + 2);
         if s.as_bytes().get(at + 2..at + 2 + name.len()).is_some_and(|n| n.eq_ignore_ascii_case(name.as_bytes())) {
             return Some(at);
         }
         from = at + 2;
     }
+    step(s.len() - from);
     None
 }
 
@@ -98,12 +133,16 @@ fn end_of_tag(s: &str) -> usize {
             (Some(_), _) => {}
             // Quotes only count where a value starts.
             (None, b'"' | b'\'') if value => (quote, value) = (Some(b), false),
-            (None, b'>') => return i,
+            (None, b'>') => {
+                step(i + 1);
+                return i;
+            }
             (None, b'=') => value = true,
             (None, b) if b.is_ascii_whitespace() => {}
             (None, _) => value = false,
         }
     }
+    step(s.len());
     s.len()
 }
 
@@ -124,21 +163,28 @@ impl<'a> Iterator for Pieces<'a> {
                 return None;
             }
             let Some(after) = self.rest.strip_prefix('<') else {
-                let (text, rest) = self.rest.split_at(self.rest.find('<').unwrap_or(self.rest.len()));
+                let end = self.rest.find('<').unwrap_or(self.rest.len());
+                step(end);
+                let (text, rest) = self.rest.split_at(end);
                 self.rest = rest;
                 return Some(Piece::Text(text));
             };
             if let Some(note) = after.strip_prefix("!--") {
-                self.rest = note.find("-->").map_or("", |i| &note[i + 3..]);
+                let end = note.find("-->");
+                step(end.map_or(note.len(), |i| i + 3));
+                self.rest = end.map_or("", |i| &note[i + 3..]);
                 continue;
             }
             let (closes, tag) = after.strip_prefix('/').map_or((false, after), |t| (true, t));
             if !tag.starts_with(|c: char| c.is_ascii_alphabetic()) {
                 if after.starts_with(['!', '?', '/']) {
-                    self.rest = after.find('>').map_or("", |i| &after[i + 1..]);
+                    let end = after.find('>');
+                    step(end.map_or(after.len(), |i| i + 1));
+                    self.rest = end.map_or("", |i| &after[i + 1..]);
                     continue;
                 }
                 // Only a sign.
+                step(1);
                 self.rest = after;
                 return Some(Piece::Text("<"));
             }
@@ -146,6 +192,7 @@ impl<'a> Iterator for Pieces<'a> {
             let whole = &tag[..end];
             self.rest = tag.get(end + 1..).unwrap_or("");
             let cut = whole.find(|c: char| c.is_ascii_whitespace() || c == '/').unwrap_or(whole.len());
+            step(cut);
             let (name, attrs) = whole.split_at(cut);
             if closes {
                 return Some(Piece::Close(name));
@@ -160,8 +207,10 @@ impl<'a> Iterator for Pieces<'a> {
 fn attr<'a>(attrs: &'a str, want: &str) -> Option<&'a str> {
     let mut rest = attrs;
     loop {
+        let before = rest.len();
         rest = rest.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '/');
         if rest.is_empty() {
+            step(before);
             return None;
         }
         let end = rest.bytes().skip(1).position(|b| b == b'=' || b == b'/' || b.is_ascii_whitespace()).map_or(rest.len(), |i| i + 1);
@@ -180,6 +229,7 @@ fn attr<'a>(attrs: &'a str, want: &str) -> Option<&'a str> {
             rest = after;
             ""
         };
+        step(1 + before - rest.len());
         if name.eq_ignore_ascii_case(want) {
             return Some(value);
         }
@@ -191,10 +241,13 @@ fn plain(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
     while let Some(i) = rest.find('&') {
+        step(i + 1);
         out.push_str(&rest[..i]);
         rest = &rest[i + 1..];
         // No code is longer than this.
-        let code = rest.bytes().take(10).position(|b| b == b';').map(|e| &rest[..e]);
+        let mut scanned = 0;
+        let code = rest.bytes().take(10).inspect(|_| scanned += 1).position(|b| b == b';').map(|e| &rest[..e]);
+        step(scanned);
         let sign = code.and_then(|c| match c {
             "amp" => Some('&'),
             "lt" => Some('<'),
@@ -227,6 +280,7 @@ fn plain(s: &str) -> String {
             _ => out.push('&'),
         }
     }
+    step(rest.len());
     out.push_str(rest);
     out
 }
@@ -242,10 +296,17 @@ fn start(s: &str, most: usize) -> &str {
 
 /// The start of the text of a `data:` image this app can draw, and whether `s` is a `data:` one at all.
 fn inside(s: &str) -> (Option<&str>, bool) {
+    let raw_len = s.len();
     let s = s.trim_start();
+    step(raw_len - s.len());
     let Some(d) = s.get(..5).filter(|p| p.eq_ignore_ascii_case("data:")).map(|_| &s[5..]) else { return (None, false) };
     // What kind it is comes first, and is short.
-    let Some(comma) = d.bytes().take(120).position(|b| b == b',') else { return (None, true) };
+    let mut scanned = 0;
+    let Some(comma) = d.bytes().take(120).inspect(|_| scanned += 1).position(|b| b == b',') else {
+        step(scanned);
+        return (None, true);
+    };
+    step(scanned);
     let kind = d[..comma].to_ascii_lowercase();
     let fine = ["image/png", "image/jpeg", "image/jpg", "image/webp"].iter().any(|k| kind.strip_prefix(k).is_some_and(|r| r.starts_with(';'))) && kind.ends_with(";base64");
     (fine.then(|| &d[comma + 1..]), true)
@@ -293,6 +354,7 @@ fn heads(name: &str) -> bool {
 
 impl<'a> Reader<'a> {
     fn text(&mut self, raw: &str) {
+        step(raw.len());
         if raw.trim().is_empty() {
             if let Some(f) = self.open.last_mut().filter(|f| !f.text.is_empty() && f.text.len() < LABEL * 4) {
                 f.text.push(' ');
@@ -336,7 +398,10 @@ impl<'a> Reader<'a> {
         if one_of(name, &["video", "canvas", "object", "embed", "iframe"]) {
             // Something is seen there, and it isn't known what.
             self.picture("", None);
-        } else if !one_of(name, &["body", "img"]) && attr(attrs, "style").is_some_and(|s| s.contains("url(")) {
+        } else if !one_of(name, &["body", "img"]) && attr(attrs, "style").is_some_and(|s| {
+            step(s.len());
+            s.contains("url(")
+        }) {
             // A picture too, behind whatever is in it.
             self.picture("", None);
         }
@@ -373,6 +438,7 @@ impl<'a> Reader<'a> {
         let mut over = Vec::new();
         let mut named = false;
         for f in self.open.iter_mut().rev() {
+            step(1 + f.text.len());
             f.pictures = true;
             if named {
                 // Too far to name it, but it can say what it is of.
@@ -416,9 +482,12 @@ impl<'a> Reader<'a> {
             self.line();
         }
         if let Some(i) = self.open.iter().rposition(|f| f.name.eq_ignore_ascii_case(name)) {
+            step(self.open.len() - i);
             while self.open.len() > i {
                 self.end();
             }
+        } else {
+            step(self.open.len());
         }
     }
 
@@ -431,6 +500,7 @@ impl<'a> Reader<'a> {
 
     /// Gives the pictures of an element the words over them, if that is where they are named.
     fn name(&mut self, f: &mut Frame) {
+        step(1 + f.text.len() + f.named.len());
         let sided = |s: &str| s.chars().count() <= LABEL && !matches!(say(s), Say::Nothing);
         let next = f.text.lines().map(|l| clean(l, usize::MAX)).find(|l| !l.is_empty()).unwrap_or_default();
         // A side under the last picture, or none over the first one and one over another: the words
@@ -455,6 +525,7 @@ impl<'a> Reader<'a> {
                 // It names something that isn't a picture here, like a drawing.
                 self.picture("", None);
             }
+            step(self.page.shots.len() - f.from);
             for s in &mut self.page.shots[f.from..] {
                 s.names.insert(0, caption.clone());
             }
@@ -463,6 +534,7 @@ impl<'a> Reader<'a> {
             self.heading = clean(&said, LABEL);
             self.part += 1;
             // What is over it is about what was before, and it names all that follows, not a picture.
+            step(self.open.len());
             for i in 0..self.open.len() {
                 let f = &self.open[i];
                 if !f.text.is_empty() || !f.named.is_empty() || f.bare || f.vague {
@@ -478,6 +550,7 @@ impl<'a> Reader<'a> {
         }
         let Some(over) = self.open.last_mut() else { return };
         if f.name.eq_ignore_ascii_case("figcaption") {
+            step(self.open.len());
             if let Some(fig) = self.open.iter_mut().rev().find(|f| f.name.eq_ignore_ascii_case("figure")) {
                 fig.caption = Some(clean(&said, LABEL * 2));
             }
@@ -505,6 +578,7 @@ impl<'a> Reader<'a> {
         while let Some(i) = code[from..].find(MARK) {
             let at = from + i;
             let end = code[at..].bytes().position(|b| matches!(b, b'"' | b'\'' | b'`' | b')') || b.is_ascii_whitespace()).map_or(code.len(), |e| at + e);
+            step(i + MARK.len() + (end - at) + (at - last));
             // Each object is a part of its own: a "before" of one is not that of another.
             self.part += (last == 0 || code[last..at].contains(['{', '}'])) as usize;
             let data = inside(&code[at..end]).0.filter(|_| self.room > 0);
@@ -519,6 +593,7 @@ impl<'a> Reader<'a> {
             from = end.max(at + MARK.len());
             last = from;
         }
+        step(code.len() - from);
         self.part += (last > 0) as usize;
     }
 }
@@ -571,6 +646,7 @@ pub fn markdown(body: &str) -> String {
     let mut out = String::with_capacity(body.len() + body.len() / 8);
     let mut fence = None;
     for line in body.lines() {
+        step(line.len().max(1));
         let l = line.trim_start();
         if l.is_empty() {
             continue;
@@ -594,14 +670,17 @@ pub fn markdown(body: &str) -> String {
         out.push_str(if head { "<h2>" } else { "<div>" });
         let mut rest = if head { l[level..].trim() } else { line };
         while let Some(i) = rest.find("![").filter(|_| out.len() <= most) {
+            step(i + 2);
             let after = &rest[i + 2..];
             // A description this long is not one, and looking further would take forever on a hostile line.
             let near = start(after, LABEL * 8);
             let mut deep = 1;
-            let end = near.bytes().position(|b| {
+            let mut scanned = 0;
+            let end = near.bytes().inspect(|_| scanned += 1).position(|b| {
                 deep += (b == b'[') as i32 - (b == b']') as i32;
                 deep == 0
             });
+            step(scanned);
             let Some(alt) = end else {
                 out.push_str(&rest[..i + 2]);
                 rest = after;
@@ -612,12 +691,19 @@ pub fn markdown(body: &str) -> String {
                 out.push_str(&rest[..i]);
                 out.push_str(&format!("<img alt=\"{}\" src=\"#\">", safe(&near[..alt])));
                 rest = &after[alt + 1..];
-                if let Some(end) = start(rest, LABEL * 8).find(']').filter(|_| rest.starts_with('[')) {
-                    rest = &rest[end + 1..];
+                if rest.starts_with('[') {
+                    let near_ref = start(rest, LABEL * 8);
+                    let end = near_ref.find(']');
+                    step(end.map_or(near_ref.len(), |e| e + 1));
+                    if let Some(end) = end {
+                        rest = &rest[end + 1..];
+                    }
                 }
                 continue;
             };
-            let Some(end) = src.find(')') else { break };
+            let end = src.find(')');
+            step(end.map_or(src.len(), |e| e + 1));
+            let Some(end) = end else { break };
             out.push_str(&rest[..i]);
             let link = src[..end].trim().trim_start_matches('<');
             let link = &link[..link.find([' ', '>']).unwrap_or(link.len())];
