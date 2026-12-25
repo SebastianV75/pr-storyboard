@@ -14,6 +14,9 @@ pub enum Got {
     Perhaps,
     /// It read it, or it was sent to it.
     Yes,
+    /// It is somebody else's pull request. Its author has what was said on GitHub, and may never read
+    /// it here.
+    OnGitHub,
 }
 
 /// What is known now about the pull request that was answered.
@@ -29,10 +32,18 @@ pub struct Known {
 }
 
 impl Known {
-    /// Whether a request still counts for the person: the pull request waits for its agent. Not for
-    /// approvals, nor for what was asked on somebody else's, which the window decides by itself.
+    /// Whether an answer still counts for the person, who otherwise has to look again. While a request
+    /// does, the pull request waits for its agent.
     pub fn counts(&self, d: &Decision) -> bool {
-        asks(d) && d.revision == self.revision && if d.head.is_some() { self.stands(d) } else { !self.ended }
+        let holds = match &d.head {
+            Some(_) if asks(d) => self.stands(d),
+            None if asks(d) => !self.ended,
+            // An approval outlives the pull request, and new commits on your own. One that was merged
+            // gets no more of them, so with others it is a different pull request.
+            Some(head) if d.merged || self.got == Got::OnGitHub => !matches!(&self.head, Ok(Some(now)) if now != head),
+            _ => true,
+        };
+        d.revision == self.revision && holds
     }
 
     /// Whether the agent is given this answer when it asks for it.
@@ -44,7 +55,7 @@ impl Known {
 
     /// Whether the agent still has to get this request, before it can send new evidence.
     pub fn missing(&self, d: &Decision) -> bool {
-        asks(d) && self.gives(d) && self.got != Got::Yes
+        asks(d) && self.gives(d) && !matches!(self.got, Got::Yes | Got::OnGitHub)
     }
 
     /// It is open, and no push answered this. A push only answers a request the agent may have had.
@@ -144,9 +155,41 @@ mod tests {
         for (evidence, pushed, ended, gives) in table {
             let d = Decision { verdict: Verdict::Approved, requests: Vec::new(), ..asked(evidence.into()) };
             let k = Known { ended, ..known(evidence.into(), if pushed { "abc1" } else { "abc" }, Got::No) };
-            assert_eq!(says(&k, &d), (NO, gives, NO), "evidence {evidence}, pushed {pushed}, ended {ended}");
-            // One merged from here is, whatever the list says.
-            assert_eq!(says(&k, &Decision { merged: true, ..d }), (NO, YES, NO));
+            let case = format!("evidence {evidence}, pushed {pushed}, ended {ended}");
+            // On your own it stands, whatever happens to it later.
+            assert_eq!(says(&k, &d), (YES, gives, NO), "{case}");
+            // On somebody else's, new commits have to be looked at.
+            let theirs = Known { got: Got::OnGitHub, ..k.clone() };
+            assert_eq!(says(&theirs, &d), (!pushed, gives, NO), "{case}");
+            // One merged from here is given whatever the list says, and gets no more commits: with
+            // others it is a different pull request.
+            let merged = Decision { merged: true, ..d };
+            assert_eq!(says(&k, &merged), (!pushed, YES, NO), "{case}");
+            assert_eq!(says(&theirs, &merged), (!pushed, YES, NO), "{case}");
+        }
+    }
+
+    #[test]
+    fn a_push_answers_what_was_asked_on_somebody_elses() {
+        // Evidence, pushed, for the person and for `reply`.
+        for (evidence, pushed, counts, gives) in [(NO, NO, YES, YES), (NO, YES, NO, NO), (YES, NO, YES, YES), (YES, YES, NO, YES)] {
+            let d = asked(evidence.into());
+            let k = known(evidence.into(), if pushed { "abc1" } else { "abc" }, Got::OnGitHub);
+            assert_eq!(says(&k, &d), (counts, gives, NO), "evidence {evidence}, pushed {pushed}");
+        }
+    }
+
+    #[test]
+    fn an_approval_stays_when_the_list_cannot_tell() {
+        for got in [Got::No, Got::OnGitHub] {
+            for merged in [false, true] {
+                let d = Decision { verdict: Verdict::Approved, requests: Vec::new(), merged, ..asked(1) };
+                for head in [Err(()), Ok(None)] {
+                    assert!(Known { head, ..known(1, "", got) }.counts(&d), "{got:?}, merged {merged}");
+                }
+                // Given with no commit in view: nobody can tell that there are new ones.
+                assert!(known(1, "abc1", got).counts(&Decision { head: None, ..d }), "{got:?}, merged {merged}");
+            }
         }
     }
 }

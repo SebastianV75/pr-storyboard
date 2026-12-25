@@ -355,7 +355,7 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
         .or_else(|| here::agent().map(str::to_owned))
         .unwrap_or_else(|| inbox::UNNAMED.into());
 
-    let dir = inbox::folder(root, repo, pr);
+    let dir = inbox::room(root, repo, pr);
     fs::create_dir_all(&dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
     let removed = before.is_none() && p.iter().any(|(n, _)| *n == "before");
     let had = old.as_ref().and_then(|s| s.before.as_ref()).filter(|_| before.is_none() && !removed);
@@ -465,7 +465,7 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
             let _ = fs::remove_file(dir.join(&s.file));
         }
     } else {
-        story.save(root).map_err(|e| format!("can't save the story: {e}"))?;
+        inbox::keep(&dir, "story.json", &story).map_err(|e| format!("can't save the story: {e}"))?;
         // It may have been opened again since. If not, the next look at GitHub says so.
         if let Some(t) = inbox::ended(&dir).filter(|t| t.state == State::Closed) {
             let _ = inbox::keep_there(&dir, &inbox::There { state: State::Open, ..t });
@@ -538,7 +538,8 @@ fn left_out(old: &Story, new: &Story, removed: bool) -> Option<String> {
 /// Waits until no other `add` is working on this pull request. The lock is next to its folder, which may
 /// not exist yet or be renamed, and ignores capitals, as the search for the folder does.
 fn turn(root: &Path, repo: &str, pr: u32) -> io::Result<fs::File> {
-    let folder = inbox::folder(root, repo, pr);
+    // Repositories whose names lead to the same folder share the lock, so only one of them takes it.
+    let folder = inbox::usual(root, repo, pr);
     let name = folder.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
     inbox::lock(root, &format!(".{name}.lock"))
 }
@@ -609,7 +610,7 @@ pub fn look(root: &Path, repo: &str, pr: u32) -> Result<Option<(Decision, Known)
     let known = Known {
         revision: story.as_ref().map_or(0, |s| s.revision),
         head: github::head(root, whole, pr),
-        ended: inbox::ended(&dir).is_some(),
+        ended: inbox::over(root, whole, pr).is_some(),
         got: wake::got(&dir, &d),
     };
     Ok(Some((d, known)))
@@ -650,7 +651,7 @@ fn read_reply(args: &[String], root: &Path) -> Result<Reply, String> {
             return Ok((0, said, Some((dir, d))));
         }
         // Nobody will answer it anymore.
-        if let Some(t) = inbox::ended(&inbox::folder(root, &repo, pr)) {
+        if let Some(t) = inbox::over(root, &repo, pr) {
             return Ok((0, word(&repo, if t.state == State::Merged { "merged" } else { "closed" }, None), None));
         }
         if Instant::now() >= end {
