@@ -478,6 +478,39 @@ fn a_fork_keeps_its_story_when_github_says_where_the_pull_request_is() {
 }
 
 #[test]
+fn the_address_of_a_pull_request_says_whose_a_short_name_is() {
+    let d = Desk::new("address", &[("beta", BETA)]);
+    d.story("app-5", "app", "For beta");
+    d.owned("app-5", "beta/app");
+    let which = ["--repo", "app", "--pr", "https://github.com/acme/app/pull/5"];
+    let (code, said, e) = d.run("beta", &[&["reply"][..], &which].concat());
+    assert!(code == 1 && said.is_empty() && e.contains("acme/app #5 is not in the inbox"), "{said}{e}");
+    let (_, said, e) = d.run("beta", &[&["add"][..], &which, &["--title", "New", "--metric", "Load,2,1,ms"]].concat());
+    assert!(said.contains("Added acme/app #5, revision 1."), "{said}{e}");
+    d.untouched("app-5");
+}
+
+#[test]
+fn the_pull_request_of_the_branch_says_whose_a_short_name_is() {
+    let d = Desk::new("branch", &[("beta", BETA)]);
+    d.story("app-5", "app", "For beta");
+    d.owned("app-5", "beta/app");
+    let bin = d.0.0.join("bin");
+    fs::create_dir(&bin).unwrap();
+    std::os::unix::fs::symlink(concat!(env!("CARGO_MANIFEST_DIR"), "/src/fixtures/github/gh"), bin.join("gh")).unwrap();
+    fs::write(bin.join("view.json"), r#"{"number":5,"title":"New","url":"https://github.com/acme/app/pull/5","state":"OPEN"}"#).unwrap();
+    let run = |args: &[&str]| {
+        let o = d.command("beta", args).env("TWOUP_GH", bin.join("gh")).output().unwrap();
+        (o.status.code(), String::from_utf8(o.stdout).unwrap(), String::from_utf8(o.stderr).unwrap())
+    };
+    let (code, said, e) = run(&["reply", "--repo", "app"]);
+    assert!(code == Some(1) && said.is_empty() && e.contains("acme/app #5 is not in the inbox"), "{said}{e}");
+    let (_, said, e) = run(&["add", "--repo", "app", "--metric", "Load,2,1,ms"]);
+    assert!(said.contains("Added acme/app #5, revision 1."), "{said}{e}");
+    d.untouched("app-5");
+}
+
+#[test]
 fn an_old_story_with_a_short_name_is_of_nobody_known() {
     for (from, whole) in [("acme", "acme/app"), ("beta", "beta/app")] {
         let d = Desk::new("old", &[("acme", ACME), ("beta", BETA)]);

@@ -277,7 +277,8 @@ fn given(p: &[(&str, &str)]) -> Result<(Option<String>, Option<u32>), String> {
     if let Some((r, n)) = here::link(v) {
         return match repo {
             Some(repo) if !here::same(&repo, &r) => Err(format!("--pr is in {r}, and --repo says {repo}; leave --repo out")),
-            repo => Ok((repo.or(Some(r)), Some(n))),
+            // The address has the owner that the name may lack.
+            _ => Ok((Some(r), Some(n))),
         };
     }
     let s = v.strip_prefix('#').unwrap_or(v);
@@ -302,7 +303,7 @@ fn which(p: &[(&str, &str)]) -> Result<(String, u32, Option<Found>), String> {
             let found = here::pull(at, None, None).map_err(|why| format!("--pr is missing, and {why}. Add --pr NUMBER{}", if repo.is_none() { " --repo OWNER/NAME" } else { "" }))?;
             match repo {
                 Some(repo) if !here::same(&repo, &found.repo) => Err(format!("--pr is missing, and this branch is of {}, not {repo}; add --pr NUMBER", found.repo)),
-                repo => Ok((repo.unwrap_or_else(|| found.repo.clone()), found.pr, Some(found))),
+                _ => Ok((found.repo.clone(), found.pr, Some(found))),
             }
         }
     }
