@@ -99,6 +99,11 @@ fn hand_focus(tx: &mut Tx, key: String) {
     }
 }
 
+/// Shows the row of the open PR, which may have come back far from where the list is.
+fn show_row(s: &App, tx: &mut Tx) {
+    tx.scroll_into_view_in(holder(s), open_row(s));
+}
+
 fn open_row(s: &App) -> String {
     format!("pr-{}", s.pr().key())
 }
@@ -230,6 +235,7 @@ pub fn undo(s: &mut App, tx: &mut Tx) {
         s.undo_calm = tx.clock() + crate::CALM;
         tx.announce(format!("Restored #{}", s.pr().id), LiveRegion::Polite);
         hand_focus(tx, open_row(s));
+        show_row(s, tx);
     }
 }
 
@@ -245,6 +251,7 @@ fn taken_back(s: &mut App, tx: &mut Tx) {
     s.calm = tx.clock() + crate::CALM;
     s.undo_calm = s.calm;
     hand_focus(tx, open_row(s));
+    show_row(s, tx);
 }
 
 /// Closes a card, and opens what it is about if asked to.
@@ -258,6 +265,7 @@ fn close_card(s: &mut App, id: u32, show: bool, tx: &mut Tx) {
     if show && s.group(at).is_some() {
         s.come_back(at);
         hand_focus(tx, open_row(s));
+        show_row(s, tx);
     }
 }
 
@@ -270,6 +278,7 @@ pub fn postpone(s: &mut App, tx: &mut Tx) {
     } else if s.later.len() < was {
         tx.announce(format!("#{} is back in the list", s.pr().id), LiveRegion::Polite);
         hand_focus(tx, "later".into());
+        show_row(s, tx);
     }
 }
 
@@ -301,6 +310,7 @@ fn copy_request(s: &mut App, tx: &mut Tx) {
 fn decide_again(s: &mut App, tx: &mut Tx) {
     s.decide_again();
     hand_focus(tx, open_row(s));
+    show_row(s, tx);
 }
 
 /// Closes the notice that is up. Undo stays on `z`.
@@ -999,7 +1009,7 @@ fn detail(s: &App, t: &Theme, k: &Kit, w: f32, inner: f32) -> El {
         .w(inner)
         .pt(20.0)
         .pb(if s.composing { 28.0 } else { 72.0 })
-        .child(text(p.title).role("heading").level(1).font(TITLE).color(t.text).wrap())
+        .child(text(p.title).key("page-title").role("heading").level(1).font(TITLE).color(t.text).wrap_anywhere())
         .child(headline(s, t, memo("detail-meta", (t.dark, p.uid(), age.as_str(), s.github.version), || meta(s, t))).mt(6.0))
         .children(s.outbox.returned.get(&s.sel).map(|f| came_back(t, f).mt(16.0)))
         .children(alarms(s, t).map(|e| e.mt(16.0)));

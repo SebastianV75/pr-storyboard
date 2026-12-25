@@ -30,16 +30,39 @@ describe("look", { concurrency: 4 }, () => {
   const at = (page) =>
     page.locator("#look [data-line-clip]").evaluate((e) => parseFloat(getComputedStyle(e).clipPath.split(" ").at(-1)));
   const frames = (page) => page.evaluate(() => new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok))));
+  /** Waits until the hero's opening sweep has finished, so scrolling starts from rest instead of carrying an offset. */
+  const opened = async (page, timeout = 6000) => {
+    await frames(page);
+    await page.waitForFunction(
+      () => !document.getAnimations().some((a) => a.animationName === "open" && a.playState !== "finished"),
+      { timeout },
+    );
+    await frames(page);
+  };
+  /** Waits until the section's line, switch and sample transitions have finished. */
+  const settled = async (page, timeout = 5000) => {
+    await frames(page);
+    await page.waitForFunction(
+      () =>
+        !document
+          .querySelector("#look")
+          ?.getAnimations({ subtree: true })
+          .some((a) => !a.effect?.target?.closest("h2") && a.playState !== "finished"),
+      { timeout },
+    );
+    await frames(page);
+  };
   /** Puts the top of the section at the top of the window, where the line rests, and lets it settle. */
   const show = async (page) => {
+    await opened(page);
     await page.evaluate(() => scrollTo(0, document.querySelector("#look").offsetTop + 8));
     await page.locator("#look astro-island:not([ssr])").waitFor({ state: "attached" });
-    await page.waitForTimeout(900);
+    await settled(page);
   };
   /** Puts the top of an element this far down the window, in window heights. */
   const bring = async (page, selector, to) => {
     await page.evaluate(([selector, to]) => scrollTo(0, document.querySelector(selector).getBoundingClientRect().top + scrollY - innerHeight * to), [selector, to]);
-    await page.waitForTimeout(400);
+    await settled(page);
   };
   const near = (value, expected, room = 0.6) =>
     assert.ok(Math.abs(value - expected) <= room, `${value} should be about ${expected}`);
@@ -93,14 +116,15 @@ describe("look", { concurrency: 4 }, () => {
   ])
     test(`${width} x ${height}: each sample shows its change at the line's rest, untouched`, () =>
       visit({ viewport: { width, height } }, async (page) => {
+        await opened(page);
         await bring(page, "#look [data-stage]", 0.15);
         await page.locator("#look astro-island:not([ssr])").waitFor({ state: "attached" });
-        await page.waitForTimeout(900);
+        await settled(page);
         const line = (await at(page)) * (width / 100);
         near(line, width * 0.62, 6);
         for (const name of Object.keys(sentences)) {
           await button(page, name).click();
-          await page.waitForTimeout(400);
+          await settled(page);
           const shown = await outlines(page);
           assert.ok(shown.length && shown.every(Boolean), `${name}: ${shown}`);
           if (width > 900) {
@@ -109,7 +133,7 @@ describe("look", { concurrency: 4 }, () => {
           }
         }
         await button(page, "Date picker").click();
-        await page.waitForTimeout(400);
+        await settled(page);
         // The first rectangle of each drawing is the phone.
         const phone = (side) => page.locator(`#look [data-stage] > :nth-child(${side}) [data-sample="picker"] svg:visible > rect`).first().boundingBox();
         const [was, is] = [await phone(1), await phone(2)];
@@ -126,7 +150,7 @@ describe("look", { concurrency: 4 }, () => {
       near(await at(page), 45);
       for (const [i, name] of ["Charts upgrade", "Date picker", "CSV export"].entries()) {
         await button(page, name).click();
-        await page.waitForTimeout(400);
+        await settled(page);
         assert.deepEqual(await seen(page), [["charts", "picker", "invoices"][i]]);
         assert.deepEqual(await said(page), [sentences[name]]);
         assert.equal(await page.getByRole("group", { name: "Sample" }).getByRole("button", { pressed: true }).innerText(), name);
@@ -145,11 +169,17 @@ describe("look", { concurrency: 4 }, () => {
       // Slow enough that a busy machine still finds the fade under way.
       await page.addStyleTag({ content: ":root { --time-state: 3s }" });
       await button(page, "Date picker").click();
-      await page.waitForTimeout(300);
+      await page.waitForFunction(
+        () => {
+          const o = Number(getComputedStyle(document.querySelector('#look [data-line-clip] [data-sample="picker"]')).opacity);
+          return o > 0 && o < 1;
+        },
+        { timeout: 3000 },
+      );
       const halfway = await page.locator('#look [data-line-clip] [data-sample="picker"]').evaluate((e) => Number(getComputedStyle(e).opacity));
       assert.ok(halfway > 0 && halfway < 1, `it fades: ${halfway}`);
       await button(page, "CSV export").click();
-      await page.waitForTimeout(3600);
+      await settled(page, 8000);
       assert.deepEqual(await seen(page), ["invoices"]);
       assert.deepEqual(await said(page), [sentences["CSV export"]]);
     }));
@@ -170,17 +200,17 @@ describe("look", { concurrency: 4 }, () => {
     visit({}, async (page) => {
       await show(page);
       await button(page, "CSV export").click();
-      await page.waitForTimeout(400);
+      await settled(page);
       // At its rest both changes are outlined.
       near(await at(page), 62);
       assert.deepEqual(await outlines(page), [true, true]);
       const slider = page.locator("#look [data-stage]");
       const box = await slider.boundingBox();
       await page.mouse.click(box.width * 0.95, box.y + 100);
-      await page.waitForTimeout(400);
+      await settled(page);
       assert.deepEqual(await outlines(page), [false, false]);
       await page.mouse.click(box.width * 0.3, box.y + 100);
-      await page.waitForTimeout(400);
+      await settled(page);
       assert.deepEqual(await outlines(page), [true, true]);
     }));
 
@@ -193,7 +223,7 @@ describe("look", { concurrency: 4 }, () => {
       await show(page);
       near(await at(page), 62);
       await button(page, "CSV export").click();
-      await page.waitForTimeout(400);
+      await settled(page);
       assert.deepEqual(await outlines(page), [true, true]);
       await bring(page, "#look [data-stage]", 0.85);
       assert.deepEqual(await outlines(page), [false, false]);
@@ -201,7 +231,7 @@ describe("look", { concurrency: 4 }, () => {
 
   test("the line travels from the hero's rest to 62%, and back with the scroll", () =>
     visit({}, async (page) => {
-      await page.waitForTimeout(1600);
+      await opened(page);
       // The stage is below the window for part of the way, so it is the shared line that is asked.
       const line = () => page.locator("[data-line-root] [data-line-move]").evaluate((e) => parseFloat(getComputedStyle(e).translate));
       near(await line(), 50);
@@ -221,10 +251,10 @@ describe("look", { concurrency: 4 }, () => {
       const heading = page.locator("#look h2");
       assert.equal(await heading.getAttribute("data-motion"), "waiting");
       await show(page);
-      await page.waitForTimeout(400);
+      await page.waitForFunction(() => document.querySelector("#look h2")?.getAttribute("data-motion") === "playing", { timeout: 5000 });
       assert.equal(await heading.getAttribute("data-motion"), "playing");
       await page.evaluate(() => scrollTo(0, 0));
-      await page.waitForTimeout(300);
+      await page.waitForFunction(() => document.querySelector("#look h2")?.getAttribute("data-motion") === null, { timeout: 5000 });
       await show(page);
       assert.equal(await heading.getAttribute("data-motion"), null);
       assert.equal(await heading.locator("span").first().evaluate((e) => getComputedStyle(e).clipPath), "none");
@@ -237,7 +267,7 @@ describe("look", { concurrency: 4 }, () => {
       near(await at(page), 62);
       await button(page, "Date picker").click();
       assert.equal(await page.locator("#look [data-switch-mark]").evaluate((e) => getComputedStyle(e).transitionProperty), "none");
-      await page.waitForTimeout(400);
+      await settled(page);
       assert.deepEqual(await seen(page), ["picker"]);
     }));
 
