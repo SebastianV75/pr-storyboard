@@ -41,7 +41,7 @@ use outbox::{Act, Doubt, Outbox, Yes};
 use request::Request;
 use reread::{Code, New};
 use rune::tok::motion;
-use rune::{App as RuneApp, AppSpec, Image, ImageCache, ImageId, ImageLimits, Key, KeyEvent, SurfaceFit, TextEdit, Tx, WakeKey, Waker};
+use rune::{App as RuneApp, AppSpec, Image, ImageCache, ImageLimits, Key, KeyEvent, SurfaceFit, TextEdit, Tx, WakeKey, Waker};
 use rune_kit::Kit;
 use rune_kit::diff::{Annotation, DiffMode, DiffState, FileDiff, LineRef, Side};
 use std::cell::{Cell, RefCell};
@@ -208,8 +208,14 @@ pub struct App {
     thumbs: RefCell<VecDeque<Thumbs>>,
     /// A row's pictures were left for later: there was too much being read.
     thumbs_wait: Cell<bool>,
-    /// What was asked of `images`, with the size of its file.
-    files: RefCell<Vec<(ImageId, u64)>>,
+    /// What was asked of `images` and is still being read, with the size of its file.
+    /// Holding the handle keeps Rune from silently cancelling it without waking `poll`,
+    /// and ensures a dropped capture still counts toward the limit until it finishes.
+    files: RefCell<Vec<(Image, u64)>>,
+    #[cfg(test)]
+    held_images: RefCell<HashSet<rune::ImageId>>,
+    #[cfg(test)]
+    hold_new: Cell<bool>,
     /// The open PR's captures, before and after. Letting go of one frees it.
     pub shots: [Option<Image>; 2],
     /// The same captures with all their pixels, once they are looked at up close.
@@ -358,6 +364,10 @@ impl App {
             thumbs: RefCell::default(),
             thumbs_wait: Cell::new(false),
             files: RefCell::default(),
+            #[cfg(test)]
+            held_images: RefCell::default(),
+            #[cfg(test)]
+            hold_new: Cell::new(false),
             images: ImageCache::new(Arc::new(|| {})).with_default_limits(image_limits()),
             shots: [None, None],
             sharp: [None, None],
@@ -1515,10 +1525,24 @@ impl App {
         let tall = capture::tallest(Capture::Shots(s), whole);
         for side in [1, 0] {
             if let (None, Some((path, _))) = (&kept[side], shot(s, side)) {
-                kept[side] = self.read(path, [wide, tall], self.scale.get().clamp(1.0, 4.0), &kept);
+                kept[side] = self.read(path, [wide, tall], self.scale.get().clamp(1.0, 4.0));
             }
         }
         kept
+    }
+
+    /// Whether `i` has finished decoding (unless held back by a test).
+    fn ready(&self, i: &Image) -> bool {
+        #[cfg(test)]
+        if self.held_images.borrow().contains(&i.id()) {
+            return false;
+        }
+        i.is_ready()
+    }
+
+    /// Drops finished images from `files` so superseded decodes release their pixels right away.
+    fn prune_files(&self) {
+        self.files.borrow_mut().retain(|(i, _)| !self.ready(i));
     }
 
     /// Whether `kept` has every capture of the open PR.
@@ -1541,15 +1565,11 @@ impl App {
     /// Asks for a capture, unless too much is being read already. Rune holds a whole file while it
     /// decodes it, and decodes up to four at once: with captures of 20 MB that is 80 MB, and even
     /// four light ones at once push a large window over 200 MiB.
-    /// `more` are pictures asked for that `self` doesn't hold yet.
-    fn read(&self, path: &Path, size: [f32; 2], scale: f32, more: &[Option<Image>]) -> Option<Image> {
+    fn read(&self, path: &Path, size: [f32; 2], scale: f32) -> Option<Image> {
         const AT_ONCE: u64 = 16 << 20;
         const MOST: usize = 2;
         let mut reading = self.files.borrow_mut();
-        let thumbs = self.thumbs.borrow();
-        let held = self.shots.iter().chain(self.larger.iter().flatten()).chain(more).chain(thumbs.iter().flat_map(|t| &t.shown));
-        let pending: Vec<ImageId> = held.flatten().filter(|i| !i.is_ready()).map(Image::id).collect();
-        reading.retain(|(id, _)| pending.contains(id));
+        reading.retain(|(i, _)| !self.ready(i));
         if reading.len() >= MOST {
             return None;
         }
@@ -1562,8 +1582,12 @@ impl App {
             return None;
         }
         let image = self.images.file_resized(path, size, scale, SurfaceFit::Fit);
-        if !image.is_ready() && !reading.iter().any(|(id, _)| *id == image.id()) {
-            reading.push((image.id(), bytes));
+        #[cfg(test)]
+        if self.hold_new.get() {
+            self.held_images.borrow_mut().insert(image.id());
+        }
+        if !self.ready(&image) && !reading.iter().any(|(i, _)| i.id() == image.id()) {
+            reading.push((image.clone(), bytes));
         }
         Some(image)
     }
@@ -1586,7 +1610,7 @@ impl App {
         if let Some(l) = self.larger.clone().filter(|l| !self.all_there(l)) {
             self.larger = Some(self.fitted(l));
         }
-        if !self.larger.as_ref().is_some_and(|l| self.all_there(l) && l.iter().flatten().all(Image::is_ready)) {
+        if !self.larger.as_ref().is_some_and(|l| self.all_there(l) && l.iter().flatten().all(|i| self.ready(i))) {
             return false;
         }
         let Some(ready) = self.larger.take() else { return false };
@@ -1613,10 +1637,12 @@ impl App {
 
     /// Nothing that was asked for is still being read.
     fn still(&self) -> bool {
+        self.prune_files();
         self.all_there(&self.shots)
-            && self.shots.iter().flatten().all(Image::is_ready)
+            && self.shots.iter().flatten().all(|i| self.ready(i))
             && self.larger.is_none()
-            && self.thumbs.borrow().iter().flat_map(|t| t.shown.iter().flatten()).all(Image::is_ready)
+            && self.files.borrow().is_empty()
+            && self.thumbs.borrow().iter().flat_map(|t| t.shown.iter().flatten()).all(|i| self.ready(i))
     }
 
     /// Small versions of a capture, before and after, for its row in the list. They are read in the
@@ -1644,23 +1670,18 @@ impl App {
         drop(kept);
         let mut shown = was.map_or([None, None], |k| k.shown);
         // The open PR's captures go first.
-        let busy = !self.all_there(&self.shots) || self.shots.iter().flatten().any(|i| !i.is_ready()) || self.larger.is_some();
+        let busy = !self.all_there(&self.shots) || self.shots.iter().flatten().any(|i| !self.ready(i)) || self.larger.is_some();
         for side in [1, 0] {
             if let (None, Some((path, size))) = (&shown[side], &of[side]) {
-                shown[side] = if busy { None } else { self.read(path, *size, scale, &shown) };
+                shown[side] = if busy { None } else { self.read(path, *size, scale) };
                 if shown[side].is_none() {
                     self.thumbs_wait.set(true);
                 }
             }
         }
         let mut kept = self.thumbs.borrow_mut();
-        if kept.len() == KEPT
-            && let Some(gone) = kept.pop_front()
-            && gone.shown.iter().flatten().any(|i| !i.is_ready())
-            && let Some(wake) = &self.wake
-        {
-            // Nobody hears of it when it stops being read, and it may be what the others wait for.
-            wake();
+        if kept.len() == KEPT {
+            kept.pop_front();
         }
         kept.push_back(Thumbs { of, scale, shown: shown.clone() });
         shown
@@ -2383,18 +2404,7 @@ fn setup(s: &mut App, wake: Waker) {
 
 fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     s.look(tx.window_visible(), s.github.aside);
-    let late = s.scale.get() > 0.0 && s.shots_wait;
-    if late {
-        s.load_shots();
-    }
-    let asked = s.read_on();
-    let grown = s.grow_shots();
-    // The rows are only drawn again when something in them changes.
-    let more = s.thumbs_wait.get() && s.still();
-    if more {
-        s.thumbs_wait.set(false);
-        tx.invalidate_memos_by_prefix("pr-");
-    }
+    s.prune_files();
     let was = (s.sel, s.version(), s.confirming);
     let arrived = take_arrivals(s, tx) | take_news(s, tx);
     // Also when the open PR left and the next one took its place.
@@ -2406,8 +2416,21 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     if was != (s.sel, s.version()) {
         s.calm = s.calm.max(clock + LOOK);
     }
+    let late = s.scale.get() > 0.0 && s.shots_wait;
+    if late {
+        s.load_shots();
+    }
+    let asked = s.read_on();
+    let grown = s.grow_shots();
     if s.shots_wait {
         tx.wake_after(Duration::ZERO);
+    }
+    // The rows are only drawn again when something in them changes. Checked after arrivals, news
+    // and sent orders in case they switched to a PR without captures while captures were reading.
+    let more = s.thumbs_wait.get() && s.still();
+    if more {
+        s.thumbs_wait.set(false);
+        tx.invalidate_memos_by_prefix("pr-");
     }
     let closed = close_notice(s, clock, tx);
     // Last, so a story that just came in is counted.
@@ -2640,9 +2663,11 @@ fn on_github(s: &mut App, n: usize) {
 
 fn wait_for_shots(s: &mut App) {
     loop {
-        for i in s.shots.iter().flatten() {
+        let pending: Vec<Image> = s.shots.iter().flatten().cloned().chain(s.files.borrow().iter().map(|(i, _)| i.clone())).collect();
+        for i in pending {
             let _ = i.wait();
         }
+        s.prune_files();
         if s.shots_wait || s.all_there(&s.shots) || !s.read_on() {
             return;
         }

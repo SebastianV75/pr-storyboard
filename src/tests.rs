@@ -2469,15 +2469,21 @@ fn heavy_captures_are_read_one_at_a_time_and_all_get_there() {
     s.examples(false);
     s.receive(inbox::load_all(&dir.0));
     s.open(s.visible()[0]);
+    s.hold_new.set(true);
     let mut rt = Runtime::new(s, view::view, (1440.0, 900.0), Env::new(true, 1.0));
     rt.poll = Some(poll);
-    // Everything asked for: the open captures and the ones of each row.
     let asked = |rt: &Rt| {
         let mut all: Vec<Image> = rt.state.shots.iter().flatten().cloned().collect();
         all.extend(rt.state.thumbs.borrow().iter().flat_map(|t| t.shown.iter().flatten().cloned()));
         all
     };
     let thumbs_asked = |rt: &Rt| rt.state.thumbs.borrow().iter().flat_map(|t| t.shown.iter().flatten()).count();
+    let finish_held = |rt: &Rt| {
+        for i in asked(rt) {
+            i.wait().unwrap();
+        }
+        rt.state.held_images.borrow_mut().clear();
+    };
 
     // Frame 1 learns the window's scale; nothing heavy is read yet.
     rt.frame(1.0 / 60.0);
@@ -2488,28 +2494,27 @@ fn heavy_captures_are_read_one_at_a_time_and_all_get_there() {
     rt.frame(1.0 / 60.0);
     assert!(rt.state.shots[1].is_some() && rt.state.shots[0].is_none(), "only one heavy capture at once");
     assert_eq!(thumbs_asked(&rt), 0, "open captures go before row pictures");
-    rt.state.shots[1].as_ref().unwrap().wait().unwrap();
+    finish_held(&rt);
 
     // Frame 3 asks for the open PR's before capture and redraws the view with it.
     rt.frame(1.0 / 60.0);
     assert!(rt.state.shots[0].is_some(), "the second capture is asked for once the first finishes");
-    rt.state.shots[0].as_ref().unwrap().wait().unwrap();
+    assert_eq!(thumbs_asked(&rt), 0, "row pictures still wait for the second open capture");
+    finish_held(&rt);
     let before_with_shot = rt.paint_subtree_at_scale("frame-before", 1.0).unwrap().instances.len();
     assert!(before_with_shot > before_without_shot, "the second capture is drawn in frame-before ({before_without_shot} -> {before_with_shot})");
 
-    // Each remaining frame asks for at most one heavy row picture once the previous one finished.
+    // Each remaining frame asks for exactly one heavy row picture once the previous one finished.
     let mut had = asked(&rt).len();
     for _ in 0..10 {
-        for i in asked(&rt) {
-            i.wait().unwrap();
-        }
         if had == 8 {
             break;
         }
         rt.frame(1.0 / 60.0);
         let now = asked(&rt).len();
-        assert!(now - had <= 1, "asked for {} heavy files of {} bytes in one frame", now - had, png.len());
+        assert_eq!(now - had, 1, "asked for {} heavy files of {} bytes in one frame", now - had, png.len());
         had = now;
+        finish_held(&rt);
     }
     let all = asked(&rt);
     assert_eq!(all.len(), 8, "all 2 open captures and 6 row pictures were read");
@@ -2519,7 +2524,7 @@ fn heavy_captures_are_read_one_at_a_time_and_all_get_there() {
 #[test]
 fn light_captures_are_read_at_most_two_at_a_time_and_all_get_there() {
     let dir = Dir::new("light-cap");
-    let png = rune::encode_png_rgba8(2000, 1400, &page(2000, 1400, &[[200, 100, 300, 200]]).rgba).unwrap();
+    let png = rune::encode_png_rgba8(320, 200, &page(320, 200, &[[40, 40, 80, 60]]).rgba).unwrap();
     assert!(png.len() < (1 << 20), "light capture: {} bytes", png.len());
     let at = |name: &str| dir.0.join(name).to_string_lossy().into_owned();
     std::fs::write(at("a.png"), &png).unwrap();
@@ -2532,12 +2537,21 @@ fn light_captures_are_read_at_most_two_at_a_time_and_all_get_there() {
     s.examples(false);
     s.receive(inbox::load_all(&dir.0));
     s.open(s.visible()[0]);
+    // Hold newly requested images until the test releases them, so background decode speed
+    // can never finish a file mid-frame and hide or break the concurrency cap.
+    s.hold_new.set(true);
     let mut rt = Runtime::new(s, view::view, (1440.0, 900.0), Env::new(true, 1.0));
     rt.poll = Some(poll);
     let asked = |rt: &Rt| {
         let mut all: Vec<Image> = rt.state.shots.iter().flatten().cloned().collect();
         all.extend(rt.state.thumbs.borrow().iter().flat_map(|t| t.shown.iter().flatten().cloned()));
         all
+    };
+    let finish_held = |rt: &Rt| {
+        for i in asked(rt) {
+            i.wait().unwrap();
+        }
+        rt.state.held_images.borrow_mut().clear();
     };
 
     // Frame 1 learns the window's scale.
@@ -2548,24 +2562,222 @@ fn light_captures_are_read_at_most_two_at_a_time_and_all_get_there() {
     rt.frame(1.0 / 60.0);
     assert!(rt.state.shots[0].is_some() && rt.state.shots[1].is_some(), "light open pair loads together");
     assert_eq!(rt.state.thumbs.borrow().iter().flat_map(|t| t.shown.iter().flatten()).count(), 0);
+    finish_held(&rt);
 
-    // Row pictures then arrive at most two per frame until all 8 are ready.
+    // Row pictures then arrive two per frame until all 8 are ready.
     let mut had = asked(&rt).len();
     for _ in 0..10 {
-        for i in asked(&rt) {
-            i.wait().unwrap();
-        }
         if had == 8 {
             break;
         }
         rt.frame(1.0 / 60.0);
         let now = asked(&rt).len();
-        assert!(now - had <= 2, "asked for {} light files in one frame", now - had);
+        assert_eq!(now - had, 2, "asked for {} light files in one frame", now - had);
         had = now;
+        finish_held(&rt);
     }
     let all = asked(&rt);
     assert_eq!(all.len(), 8);
     assert!(all.iter().all(|i| i.is_ready() && i.error().is_none()));
+}
+
+#[test]
+fn superseded_heavy_capture_still_counts_until_it_finishes() {
+    let dir = Dir::new("superseded");
+    let mut x = 7u32;
+    let noise: Vec<u8> = (0..2000 * 1400)
+        .flat_map(|_| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            [x as u8, (x >> 8) as u8, (x >> 16) as u8, 255]
+        })
+        .collect();
+    let png = rune::encode_png_rgba8(2000, 1400, &noise).unwrap();
+    let at = |name: &str| dir.0.join(name).to_string_lossy().into_owned();
+    std::fs::write(at("a.png"), &png).unwrap();
+    std::fs::write(at("b.png"), &png).unwrap();
+    for n in 0..3 {
+        cli::add(&strings(&["--repo", "acme/shop", "--pr", &format!("{}", 100 + n), "--title", "Move the button", "--before", &at("a.png"), "--after", &at("b.png")]), &dir.0).unwrap();
+    }
+    let mut s = App::new();
+    s.root = dir.0.clone();
+    s.examples(false);
+    s.receive(inbox::load_all(&dir.0));
+    s.open(s.visible()[0]);
+    s.hold_new.set(true);
+    let mut rt = Runtime::new(s, view::view, (1440.0, 900.0), Env::new(true, 1.0));
+    rt.on_key = Some(on_key);
+    rt.poll = Some(poll);
+
+    // Frame 1 learns scale; Frame 2 starts PR #100's after capture.
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.shots[1].is_some() && rt.state.shots[0].is_none());
+    let first_id = rt.state.shots[1].as_ref().unwrap().id();
+    assert_eq!(rt.state.files.borrow().len(), 1);
+
+    // Walk to PR #101 and #102 while PR #100's capture is still decoding: nothing new starts yet.
+    for _ in 0..2 {
+        rt.key(KeyEvent::from(Key::Text("j".into())));
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.shots[0].is_none() && rt.state.shots[1].is_none(), "superseded decode still holds the slot");
+        assert_eq!(rt.state.files.borrow().len(), 1);
+        assert_eq!(rt.state.files.borrow()[0].0.id(), first_id);
+    }
+
+    // Once PR #100's capture finishes, files drops it and PR #102's captures load one at a time.
+    let in_flight: Vec<Image> = rt.state.files.borrow().iter().map(|(i, _)| i.clone()).collect();
+    for i in in_flight {
+        i.wait().unwrap();
+    }
+    rt.state.held_images.borrow_mut().clear();
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.shots[1].is_some() && rt.state.shots[0].is_none(), "PR #102's after capture starts once the old one finishes");
+    assert_ne!(rt.state.shots[1].as_ref().unwrap().id(), first_id);
+    rt.state.shots[1].as_ref().unwrap().wait().unwrap();
+    rt.state.held_images.borrow_mut().clear();
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.shots[0].is_some(), "PR #102's before capture follows");
+    rt.state.shots[0].as_ref().unwrap().wait().unwrap();
+    rt.state.held_images.borrow_mut().clear();
+    assert!(rt.state.shots.iter().flatten().all(|i| i.is_ready() && i.error().is_none()));
+}
+
+#[test]
+fn row_pictures_load_when_an_update_switches_to_a_pr_without_captures() {
+    let dir = Dir::new("switch-no-shots");
+    let mut x = 11u32;
+    let noise: Vec<u8> = (0..2000 * 1400)
+        .flat_map(|_| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            [x as u8, (x >> 8) as u8, (x >> 16) as u8, 255]
+        })
+        .collect();
+    let heavy = rune::encode_png_rgba8(2000, 1400, &noise).unwrap();
+    let light = rune::encode_png_rgba8(320, 200, &page(320, 200, &[[40, 40, 80, 60]]).rgba).unwrap();
+    let at = |name: &str| dir.0.join(name).to_string_lossy().into_owned();
+    std::fs::write(at("ha.png"), &heavy).unwrap();
+    std::fs::write(at("hb.png"), &heavy).unwrap();
+    std::fs::write(at("la.png"), &light).unwrap();
+    std::fs::write(at("lb.png"), &light).unwrap();
+
+    // #100 has heavy captures, #101 and #102 have no captures (so when #100 leaves, #101 becomes
+    // selected and #102's divider line changes, while #103's memo key stays completely unchanged).
+    cli::add(&strings(&["--repo", "acme/shop", "--pr", "100", "--title", "Heavy open", "--before", &at("ha.png"), "--after", &at("hb.png")]), &dir.0).unwrap();
+    cli::add(&strings(&["--repo", "acme/shop", "--pr", "101", "--title", "Metric one", "--metric", "Latency,20,10,ms"]), &dir.0).unwrap();
+    cli::add(&strings(&["--repo", "acme/shop", "--pr", "102", "--title", "Metric two", "--metric", "Latency,20,10,ms"]), &dir.0).unwrap();
+    cli::add(&strings(&["--repo", "acme/shop", "--pr", "103", "--title", "Light row", "--before", &at("la.png"), "--after", &at("lb.png")]), &dir.0).unwrap();
+
+    let mut s = App::new();
+    s.root = dir.0.clone();
+    s.examples(false);
+    s.loaded = true;
+    let (tx, rx) = channel();
+    s.arrivals = Some(rx);
+    s.receive(inbox::load_all(&dir.0));
+    let pr100 = s.visible().into_iter().find(|&i| s.prs[i].id == 100).unwrap();
+    s.open(pr100);
+    s.hold_new.set(true);
+    let mut rt = Runtime::new(s, view::view, (1440.0, 900.0), Env::new(true, 1.0));
+    rt.poll = Some(poll);
+
+    // Frame 1 learns scale; Frame 2 starts #100's after capture while #103 stays memoized empty.
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.shots[1].is_some() && rt.state.shots[0].is_none());
+    assert!(rt.state.thumbs_wait.get());
+    assert_eq!(rt.state.thumbs.borrow().iter().flat_map(|t| t.shown.iter().flatten()).count(), 0);
+
+    // Finish #100's after capture without stepping another frame: #100 still misses before, and
+    // nothing is currently decoding. Then an arrival removes #100 and switches selection to #101
+    // (no captures). Row #103's memo key didn't change, so its pictures only load if poll
+    // invalidates row memos after the arrival.
+    rt.state.shots[1].as_ref().unwrap().wait().unwrap();
+    rt.state.held_images.borrow_mut().clear();
+    rt.state.hold_new.set(false);
+    let mut next = inbox::load_all(&dir.0);
+    next.retain(|st| st.pr != 100);
+    tx.send(next).unwrap();
+
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.pr().id, 101);
+    assert!(rt.state.captures().is_none());
+    let loaded: Vec<Image> = rt.state.thumbs.borrow().iter().flat_map(|t| t.shown.iter().flatten().cloned()).collect();
+    assert_eq!(loaded.len(), 2, "pending row #103 pictures must load in the arrival frame");
+    for i in &loaded {
+        i.wait().unwrap();
+    }
+    assert!(loaded.iter().all(|i| i.is_ready() && i.error().is_none()));
+}
+
+#[test]
+fn tall_window_with_more_than_32_rows_loads_every_thumbnail_and_settles() {
+    let dir = Dir::new("tall-45");
+    let png = |name: &str, x: u32| {
+        let at = dir.0.join(name);
+        std::fs::write(&at, rune::encode_png_rgba8(240, 160, &page(240, 160, &[[x, 30, 50, 40]]).rgba).unwrap()).unwrap();
+        at.to_string_lossy().into_owned()
+    };
+    let (a, b) = (png("a.png", 20), png("b.png", 150));
+    for n in 0..45 {
+        cli::add(&strings(&["--repo", "acme/shop", "--pr", &format!("{}", 100 + n), "--title", "Move the button", "--before", &a, "--after", &b]), &dir.0).unwrap();
+    }
+    let mut s = App::new();
+    s.root = dir.0.clone();
+    s.examples(false);
+    s.receive(inbox::load_all(&dir.0));
+    let mid = s.visible()[22];
+    s.open(mid);
+    let mut rt = Runtime::new(s, view::view, (1440.0, 3200.0), Env::new(true, 1.0));
+    rt.poll = Some(poll);
+
+    // Frame 1 learns scale and centers the list on PR #22 so > 32 rows around the middle are mounted.
+    rt.frame(1.0 / 60.0);
+    rt.update(|s, tx| {
+        tx.scroll_center_in_instant("list", format!("pr-{}", s.pr().key()));
+    });
+    rt.frame(1.0 / 60.0);
+    let visible_thumbs: Vec<String> = rt
+        .state
+        .visible()
+        .into_iter()
+        .map(|i| format!("thumb-{}", rt.state.prs[i].key()))
+        .filter(|k| rt.presented(k).is_some())
+        .collect();
+    assert!(visible_thumbs.len() > 32, "expected > 32 mounted rows, got {}", visible_thumbs.len());
+    // While shots are loading, thumbnails have no image layers yet (only frame, seam and border).
+    let empty_instances = rt.paint_subtree_at_scale(&visible_thumbs[0], 1.0).unwrap().instances.len();
+
+    // Step frames until the window settles, waiting for each in-flight batch between frames.
+    // Mounted rows keep `Pixels` alive in `ImageCache`, so rows evicted from `KEPT` (32) hit cache
+    // already ready on the next pass instead of looping.
+    let mut frames = 0;
+    for _ in 0..80 {
+        let pending: Vec<Image> = rt.state.files.borrow().iter().map(|(i, _)| i.clone()).collect();
+        for i in pending {
+            i.wait().unwrap();
+        }
+        rt.frame(1.0 / 60.0);
+        frames += 1;
+        if !rt.state.thumbs_wait.get() && rt.state.files.borrow().is_empty() && rt.state.still() {
+            break;
+        }
+    }
+    assert!(frames < 80, "window did not settle after {frames} frames");
+    assert!(!rt.state.thumbs_wait.get() && rt.state.files.borrow().is_empty());
+
+    // One more frame at rest must stay completely quiet.
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.thumbs_wait.get() && rt.state.files.borrow().is_empty());
+
+    // Every mounted visible row (> 32 of them) must paint both before and after thumbnails.
+    for key in &visible_thumbs {
+        let count = rt.paint_subtree_at_scale(key, 1.0).unwrap().instances.len();
+        assert!(count >= empty_instances + 2, "{key} only painted {count} instances (empty was {empty_instances})");
+    }
 }
 
 #[test]
