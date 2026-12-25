@@ -2688,13 +2688,106 @@ fn a_review_of_somebody_elses_pr_comes_back_with_a_push() {
     let mut i = fake.inbox();
     let at = i.pulls.iter().position(|p| !p.mine).unwrap();
     let p = i.pulls[at].clone();
+    let list = |i: &Inbox| {
+        std::fs::create_dir_all(fake.0.join("github")).unwrap();
+        inbox::keep(&fake.0.join("github"), "inbox.json", i).unwrap();
+    };
+    let reply = || crate::cli::reply(&["--repo", &p.repo, "--pr", &p.number.to_string()].map(String::from), &fake.0).unwrap();
     let d = Decision { revision: 0, verdict: Verdict::Changes, requests: vec!["Smaller".into()], head: Some(p.head_sha.clone()), repo: Some(p.repo.clone()), merged: false, only: Vec::new() };
     inbox::answer(&inbox::folder(&fake.0, &p.repo, p.number), Some(&d)).unwrap();
+    list(&i);
     let mut s = fake.app();
     s.hear(News::Inbox(i.clone()));
-    assert_eq!(s.status[numbered(&s, p.number)], Status::Agent);
+    assert_eq!((s.status[numbered(&s, p.number)], reply()), (Status::Agent, (0, "changes\nSmaller".into())));
     // The request is on GitHub. Its author never runs `twoup reply` here.
     i.pulls[at].head_sha = "abc1".into();
+    list(&i);
     s.hear(News::Inbox(i));
-    assert_eq!(s.status[numbered(&s, p.number)], Status::New);
+    assert_eq!((s.status[numbered(&s, p.number)], reply()), (Status::New, (2, "waiting".into())));
+}
+
+#[test]
+fn a_push_after_approving_somebody_elses_pr_clears_it_for_window_and_reply() {
+    for evidence in [false, true] {
+        let fake = Fake::new(&format!("theirs-approved-{evidence}"));
+        let mut i = fake.inbox();
+        let idx = i.pulls.iter().position(|p| !p.mine).unwrap();
+        let p = i.pulls[idx].clone();
+        let list = |i: &Inbox| {
+            std::fs::create_dir_all(fake.0.join("github")).unwrap();
+            inbox::keep(&fake.0.join("github"), "inbox.json", i).unwrap();
+        };
+        let reply = |repo: &str| crate::cli::reply(&["--repo", repo, "--pr", &p.number.to_string()].map(String::from), &fake.0).unwrap();
+
+        if evidence {
+            crate::cli::add(&["--repo", &p.repo, "--pr", &p.number.to_string(), "--title", "T", "--ask", "A", "--agent", "G", "--metric", "Load,2,1,ms"].map(String::from), &fake.0).unwrap();
+        }
+        let d = Decision {
+            revision: u32::from(evidence),
+            verdict: Verdict::Approved,
+            requests: Vec::new(),
+            head: Some(p.head_sha.clone()),
+            repo: (!evidence).then(|| p.repo.clone()),
+            merged: false,
+            only: Vec::new(),
+        };
+        inbox::answer(&inbox::folder(&fake.0, &p.repo, p.number), Some(&d)).unwrap();
+        list(&i);
+
+        let mut s = opened(&fake);
+        s.hear(News::Inbox(i.clone()));
+        let at = numbered(&s, p.number);
+        assert_eq!((s.group(at), s.status[at], reply(&p.repo)), (None, Status::Merged, (0, "approved".into())), "evidence {evidence}: before push");
+
+        // A new commit takes the approval away in both the window and `twoup reply`.
+        i.pulls[idx].head_sha = "abc1".into();
+        list(&i);
+        s.hear(News::Inbox(i.clone()));
+        assert_eq!((s.group(at), s.status[at], reply(&p.repo)), (Some(Group::Decide), Status::New, (2, "waiting".into())), "evidence {evidence}: after push");
+
+        // Without knowing the commit (no list, or an incomplete one without this PR), nothing is dropped.
+        let mut partial = i.clone();
+        partial.pulls.retain(|q| q.number != p.number);
+        partial.more = 1;
+        list(&partial);
+        assert_eq!(reply(&p.repo), (0, "approved".into()), "evidence {evidence}: incomplete list");
+        std::fs::remove_file(fake.0.join("github/inbox.json")).unwrap();
+        assert_eq!(reply(&p.repo), (0, "approved".into()), "evidence {evidence}: no list (gh off / offline)");
+        if evidence {
+            let offline = opened(&fake);
+            let off_at = numbered(&offline, p.number);
+            assert_eq!(offline.status[off_at], Status::Merged, "window offline keeps approval");
+        }
+    }
+
+    // With a short repository name, one match clears it and two matching repositories leave it alone.
+    let fake = Fake::new("theirs-approved-short");
+    let mut i = fake.inbox();
+    let idx = i.pulls.iter().position(|p| !p.mine).unwrap();
+    let p = i.pulls[idx].clone();
+    let short = p.repo.rsplit('/').next().unwrap();
+    crate::cli::add(&["--repo", short, "--pr", &p.number.to_string(), "--title", "T", "--ask", "A", "--agent", "G", "--metric", "Load,2,1,ms"].map(String::from), &fake.0).unwrap();
+    let d = Decision { revision: 1, verdict: Verdict::Approved, requests: Vec::new(), head: Some(p.head_sha.clone()), repo: None, merged: false, only: Vec::new() };
+    inbox::answer(&inbox::folder(&fake.0, short, p.number), Some(&d)).unwrap();
+    i.pulls[idx].head_sha = "abc1".into();
+    std::fs::create_dir_all(fake.0.join("github")).unwrap();
+    inbox::keep(&fake.0.join("github"), "inbox.json", &i).unwrap();
+    assert_eq!(crate::cli::reply(&["--repo", short, "--pr", &p.number.to_string()].map(String::from), &fake.0).unwrap(), (2, "waiting".into()));
+    let mut two = i.clone();
+    two.pulls.push(Pull { repo: format!("other/{short}"), ..i.pulls[idx].clone() });
+    inbox::keep(&fake.0.join("github"), "inbox.json", &two).unwrap();
+    assert_eq!(crate::cli::reply(&["--repo", short, "--pr", &p.number.to_string()].map(String::from), &fake.0).unwrap(), (0, "approved".into()));
+
+    // Your own PR keeps its approval across new commits, in both the window and `twoup reply`.
+    let fake = Fake::new("mine-approved-pushed");
+    let (mut s, mut i, at) = approved_here(&fake);
+    let list = |i: &Inbox| {
+        std::fs::create_dir_all(fake.0.join("github")).unwrap();
+        inbox::keep(&fake.0.join("github"), "inbox.json", i).unwrap();
+    };
+    i.pulls[0].head_sha = "abc1".into();
+    list(&i);
+    s.hear(News::Inbox(i));
+    let reply = crate::cli::reply(&["--repo", "twoup", "--pr", "4"].map(String::from), &fake.0).unwrap();
+    assert_eq!((s.status[at], reply), (Status::Decision, (0, "approved".into())));
 }

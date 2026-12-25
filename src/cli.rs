@@ -1,6 +1,6 @@
 //! What agents run: `add` puts a PR in the inbox with its captures, `reply` reads the answer.
 
-use crate::answer::Known;
+use crate::answer::{Got, Known};
 use crate::github::{self, State};
 use crate::here::{self, Found};
 use crate::inbox::{self, Decision, Number, Region, Shot, Story, Verdict};
@@ -61,7 +61,7 @@ reply prints \"waiting\", \"approved\", \"merged\", \"closed\", or \"changes\" f
 line. A request that takes several lines goes on with two spaces in front. \"merged\" and \"closed\" mean
 the pull request is no longer open on GitHub. The answer is about the last
 revision you sent. It also prints what was decided about a pull request on GitHub that nobody
-sent evidence for.
+sent evidence for. On somebody else's pull request, a new commit after approving clears it here too.
 ";
 
 const SETUP: &str = "\
@@ -640,11 +640,16 @@ pub fn look(root: &Path, repo: &str, pr: u32) -> Result<Option<(Decision, Known)
     // By its whole name: another repository could be called the same.
     let whole = story.as_ref().map(|s| s.repo.as_str()).or(d.repo.as_deref()).unwrap_or(repo);
     let dir = inbox::folder(root, whole, pr);
+    let listed = github::known(root, whole, pr);
+    let got = match &listed {
+        Ok(Some(g)) if !g.mine => Got::OnGitHub,
+        _ => wake::got(&dir, &d),
+    };
     let known = Known {
         revision: story.as_ref().map_or(0, |s| s.revision),
-        head: github::head(root, whole, pr),
+        head: listed.map(|g| g.map(|g| g.head_sha)),
         ended: inbox::over(root, whole, pr).is_some(),
-        got: wake::got(&dir, &d),
+        got,
     };
     Ok(Some((d, known)))
 }

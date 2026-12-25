@@ -1,7 +1,8 @@
 //! Whether an answer still counts. That is two questions: one is about the person who gave it, the
 //! other about the agent that has to get it. With evidence, a push sends a request the agent read back
-//! to the person, while `twoup reply` goes on giving it until there is new evidence. Facts only.
-//! Nothing here reads or writes.
+//! to the person, while `twoup reply` goes on giving it until there is new evidence; on somebody else's
+//! pull request, a push after approving takes the approval away for both. Facts only. Nothing here
+//! reads or writes.
 
 use crate::inbox::{Decision, Verdict};
 
@@ -48,9 +49,18 @@ impl Known {
 
     /// Whether the agent is given this answer when it asks for it.
     pub fn gives(&self, d: &Decision) -> bool {
-        // With evidence, only new evidence replaces an answer, and one that ended asks for nothing.
-        let holds = if self.revision > 0 { !self.ended || !asks(d) } else { self.stands(d) };
-        d.revision == self.revision && (d.merged || holds)
+        if d.revision != self.revision {
+            return false;
+        }
+        if d.merged {
+            return true;
+        }
+        if self.revision == 0 {
+            return self.stands(d);
+        }
+        // With evidence, a request stays until new evidence or the PR ends; an approval follows the
+        // same rule as the window, so new commits on somebody else's PR take it away here too.
+        if asks(d) { !self.ended } else { self.counts(d) }
     }
 
     /// Whether the agent still has to get this request, before it can send new evidence.
@@ -158,9 +168,9 @@ mod tests {
             let case = format!("evidence {evidence}, pushed {pushed}, ended {ended}");
             // On your own it stands, whatever happens to it later.
             assert_eq!(says(&k, &d), (YES, gives, NO), "{case}");
-            // On somebody else's, new commits have to be looked at.
+            // On somebody else's, new commits take the approval away for both the person and `reply`.
             let theirs = Known { got: Got::OnGitHub, ..k.clone() };
-            assert_eq!(says(&theirs, &d), (!pushed, gives, NO), "{case}");
+            assert_eq!(says(&theirs, &d), (!pushed, gives && !pushed, NO), "{case}");
             // One merged from here is given whatever the list says, and gets no more commits: with
             // others it is a different pull request.
             let merged = Decision { merged: true, ..d };
@@ -185,10 +195,17 @@ mod tests {
             for merged in [false, true] {
                 let d = Decision { verdict: Verdict::Approved, requests: Vec::new(), merged, ..asked(1) };
                 for head in [Err(()), Ok(None)] {
-                    assert!(Known { head, ..known(1, "", got) }.counts(&d), "{got:?}, merged {merged}");
+                    let k = Known { head, ..known(1, "", got) };
+                    assert_eq!((k.counts(&d), k.gives(&d)), (YES, YES), "{got:?}, merged {merged}");
                 }
                 // Given with no commit in view: nobody can tell that there are new ones.
-                assert!(known(1, "abc1", got).counts(&Decision { head: None, ..d }), "{got:?}, merged {merged}");
+                let bare = Decision { head: None, ..d };
+                let k = known(1, "abc1", got);
+                assert_eq!((k.counts(&bare), k.gives(&bare)), (YES, YES), "{got:?}, merged {merged}");
+                // Without evidence either, an unreadable list takes nothing away.
+                let plain = Decision { revision: 0, verdict: Verdict::Approved, requests: Vec::new(), merged, ..asked(0) };
+                let unknown = Known { head: Err(()), ..known(0, "", got) };
+                assert_eq!((unknown.counts(&plain), unknown.gives(&plain)), (YES, YES), "rev 0 {got:?}, merged {merged}");
             }
         }
     }
