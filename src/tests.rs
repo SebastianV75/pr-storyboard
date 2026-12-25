@@ -839,6 +839,62 @@ fn a_new_pr_does_not_move_a_list_scrolled_down() {
     }
 }
 
+/// Whether the row of the open PR is whole inside its list.
+fn row_in_sight(rt: &Rt) -> bool {
+    let row = rt.presented(&format!("pr-{}", rt.state.pr().key())).map(|r| r.0);
+    let list = rect(rt, "list");
+    row.is_some_and(|r| r[1] >= list[1] - 0.5 && r[1] + r[3] <= list[1] + list[3] + 0.5)
+}
+
+#[test]
+fn what_comes_back_is_shown_in_the_list() {
+    let dir = Dir::new("back-in-sight");
+    for size in [(960.0, 600.0), (1440.0, 900.0)] {
+        for n in 1..=30 {
+            cli::add(&strings(&["--repo", "acme/shop", "--pr", &n.to_string(), "--title", "Bigger button", "--metric", "Load,900,300,ms"]), &dir.0).unwrap();
+        }
+        let mut rt = start_at(size);
+        rt.state.root = dir.0.clone();
+        rt.state.receive(inbox::load_all(&dir.0));
+        settle(&mut rt);
+        let first = rt.state.visible()[0];
+        rt.update(|s, _| s.open(first));
+        settle(&mut rt);
+        let was = id(&rt);
+        for decide in ["h", "m"] {
+            rt.update(|_, tx| tx.scroll_to_y("list", 0.0));
+            settle(&mut rt);
+            press(&mut rt, decide);
+            assert_ne!(id(&rt), was, "{decide}");
+            rt.update(|_, tx| tx.scroll_to_bottom_instant("list"));
+            settle(&mut rt);
+            press(&mut rt, "z");
+            assert_eq!(id(&rt), was, "{decide}");
+            assert!(row_in_sight(&rt), "{size:?}: #{was} is back after {decide}, and its row is out of sight");
+        }
+    }
+}
+
+#[test]
+fn a_title_that_is_one_long_word_is_read_whole() {
+    let dir = Dir::new("long-word");
+    let long = "sinespacios".repeat(12);
+    cli::add(&strings(&["--repo", "acme/shop", "--pr", "7", "--title", &long, "--metric", "Load,900,300,ms"]), &dir.0).unwrap();
+    for size in [(960.0, 600.0), (1440.0, 900.0)] {
+        let mut rt = start_at(size);
+        rt.state.root = dir.0.clone();
+        rt.state.receive(inbox::load_all(&dir.0));
+        rt.update(|s, _| s.open(PRS.len()));
+        settle(&mut rt);
+        assert_eq!(rt.state.pr().title, long);
+        let (title, page) = (rect(&rt, "page-title"), rect(&rt, "page-acme/shop-7"));
+        assert!(title[3] > 42.0, "{size:?}: it takes more than one line: {title:?}");
+        assert!(title[0] + title[2] <= page[0] + page[2] + 0.5, "{size:?}: {title:?} {page:?}");
+        let cut: Vec<_> = rt.a11y_audit().into_iter().map(|f| format!("{f:?}")).filter(|f| f.contains("page-title")).collect();
+        assert!(cut.is_empty(), "{cut:#?}");
+    }
+}
+
 #[test]
 fn every_text_can_be_read_in_both_themes() {
     let light = |c: rune::Color| 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
