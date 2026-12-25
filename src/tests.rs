@@ -2238,11 +2238,10 @@ fn the_page_keys_keep_what_they_mean_in_a_control() {
     press(&mut rt, "r");
     rt.update(|s, _| s.note = rune::TextEdit::new("The total is wrong".to_owned()));
     settle(&mut rt);
-    let before = page_top(&rt);
-    key(&mut rt, Key::PageDown);
-    let after = page_top(&rt);
     key(&mut rt, Key::PageUp);
-    assert!(after < before || page_top(&rt) < before, "it can be read while writing: {before} {after}");
+    let up = page_top(&rt);
+    key(&mut rt, Key::PageDown);
+    assert!(page_top(&rt) < up, "the PR can be read while writing: {up} {}", page_top(&rt));
     let at = page_top(&rt);
     key(&mut rt, Key::Home);
     press(&mut rt, "x");
