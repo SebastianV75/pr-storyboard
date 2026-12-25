@@ -31,6 +31,7 @@ mod view;
 mod wake;
 mod wire;
 
+use answer::{Got, Known};
 use artifacts::{Gallery, Told, Want};
 use data::{Capture, Evidence, PRS, Pr, Spot, Status};
 use flow::{Group, Seen, Step, Tone};
@@ -1044,15 +1045,19 @@ impl App {
             (None, Some(g)) => inbox::asked(&self.root, &g.repo, g.number),
             _ => None,
         };
-        d.filter(|d| !stale(d, g) || self.owed(story, g, d))
+        d.filter(|d| self.counts(story, g, d))
     }
 
-    /// The agent doesn't have this request yet, so new commits didn't answer it. What was asked on
-    /// somebody else's PR is on GitHub, and its author may never read it here.
-    fn owed(&self, story: Option<&Story>, g: Option<&Pull>, d: &Decision) -> bool {
-        let Some(g) = g.filter(|g| g.mine) else { return false };
-        let (repo, pr) = story.map_or((&g.repo, g.number), |s| (&s.repo, s.pr));
-        wake::owed(&inbox::folder(&self.root, repo, pr), d)
+    /// Whether this answer still counts, by what the window knows of the PR.
+    fn counts(&self, story: Option<&Story>, g: Option<&Pull>, d: &Decision) -> bool {
+        let got = match (story, g) {
+            (_, Some(g)) if !g.mine => Got::OnGitHub,
+            (Some(s), _) => wake::got(&inbox::folder(&self.root, &s.repo, s.pr), d),
+            (None, Some(g)) => wake::got(&inbox::folder(&self.root, &g.repo, g.number), d),
+            (None, None) => Got::No,
+        };
+        // Out of the list the answer stays, until `end` hears that it was merged or closed.
+        Known { revision: story.map_or(0, |s| s.revision), head: g.map(|g| Some(g.head_sha.clone())).ok_or(()), ended: false, got }.counts(d)
     }
 
     /// The kind of evidence being read. Code or checks that opened by themselves, because there was
@@ -2088,14 +2093,6 @@ fn standing(told: bool, d: Option<&Decision>, g: Option<&Pull>) -> Status {
         (None, Some(g)) if !g.mine => Status::New,
         (None, g) => approved(g),
     }
-}
-
-/// The answer was about another commit: what was asked may be done, if the agent had it, and somebody
-/// else's work has to be looked at again.
-fn stale(d: &Decision, g: Option<&Pull>) -> bool {
-    let (Some(head), Some(g)) = (&d.head, g) else { return false };
-    // One that was merged gets no more commits, so with others it is a different pull request.
-    *head != g.head_sha && (d.merged || d.verdict == Verdict::Changes || !g.mine)
 }
 
 /// Where a PR goes after its evidence was approved. Yours is still open and has to be merged.
