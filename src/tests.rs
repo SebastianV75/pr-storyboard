@@ -2674,6 +2674,348 @@ fn every_row_shows_its_before_and_after_and_lets_go_of_what_left() {
 }
 
 #[test]
+fn heavy_captures_are_read_one_at_a_time_and_all_get_there() {
+    let dir = Dir::new("heavy");
+    // Noise doesn't compress, like a photo: about 11 MB each.
+    let mut x = 1u32;
+    let noise: Vec<u8> = (0..2000 * 1400)
+        .flat_map(|_| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            [x as u8, (x >> 8) as u8, (x >> 16) as u8, 255]
+        })
+        .collect();
+    let png = rune::encode_png_rgba8(2000, 1400, &noise).unwrap();
+    let most = 16 << 20;
+    assert!(png.len() < most && png.len() * 2 > most, "{}", png.len());
+    let at = |name: &str| dir.0.join(name).to_string_lossy().into_owned();
+    std::fs::write(at("a.png"), &png).unwrap();
+    std::fs::write(at("b.png"), &png).unwrap();
+    for n in 0..3 {
+        cli::add(&strings(&["--repo", "acme/shop", "--pr", &format!("{}", 100 + n), "--title", "Move the button", "--before", &at("a.png"), "--after", &at("b.png")]), &dir.0).unwrap();
+    }
+    let mut s = App::new();
+    s.root = dir.0.clone();
+    s.examples(false);
+    s.receive(inbox::load_all(&dir.0));
+    s.open(s.visible()[0]);
+    s.hold_new.set(true);
+    let mut rt = Runtime::new(s, view::view, (1440.0, 900.0), Env::new(true, 1.0));
+    rt.poll = Some(poll);
+    let asked = |rt: &Rt| {
+        let mut all: Vec<Image> = rt.state.shots.iter().flatten().cloned().collect();
+        all.extend(rt.state.thumbs.borrow().iter().flat_map(|t| t.shown.iter().flatten().cloned()));
+        all
+    };
+    let thumbs_asked = |rt: &Rt| rt.state.thumbs.borrow().iter().flat_map(|t| t.shown.iter().flatten()).count();
+    let finish_held = |rt: &Rt| {
+        for i in asked(rt) {
+            i.wait().unwrap();
+        }
+        rt.state.held_images.borrow_mut().clear();
+    };
+
+    // Frame 1 learns the window's scale; nothing heavy is read yet.
+    rt.frame(1.0 / 60.0);
+    assert!(asked(&rt).is_empty(), "scale was unknown before frame 1");
+    let before_without_shot = rt.paint_subtree_at_scale("frame-before", 1.0).unwrap().instances.len();
+
+    // Frame 2 asks for the open PR's after capture only: before waits, and row pictures wait too.
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.shots[1].is_some() && rt.state.shots[0].is_none(), "only one heavy capture at once");
+    assert_eq!(thumbs_asked(&rt), 0, "open captures go before row pictures");
+    finish_held(&rt);
+
+    // Frame 3 asks for the open PR's before capture and redraws the view with it.
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.shots[0].is_some(), "the second capture is asked for once the first finishes");
+    assert_eq!(thumbs_asked(&rt), 0, "row pictures still wait for the second open capture");
+    finish_held(&rt);
+    let before_with_shot = rt.paint_subtree_at_scale("frame-before", 1.0).unwrap().instances.len();
+    assert!(before_with_shot > before_without_shot, "the second capture is drawn in frame-before ({before_without_shot} -> {before_with_shot})");
+
+    // Each remaining frame asks for exactly one heavy row picture once the previous one finished.
+    let mut had = asked(&rt).len();
+    for _ in 0..10 {
+        if had == 8 {
+            break;
+        }
+        rt.frame(1.0 / 60.0);
+        let now = asked(&rt).len();
+        assert_eq!(now - had, 1, "asked for {} heavy files of {} bytes in one frame", now - had, png.len());
+        had = now;
+        finish_held(&rt);
+    }
+    let all = asked(&rt);
+    assert_eq!(all.len(), 8, "all 2 open captures and 6 row pictures were read");
+    assert!(all.iter().all(|i| i.is_ready() && i.error().is_none()));
+}
+
+#[test]
+fn light_captures_are_read_at_most_two_at_a_time_and_all_get_there() {
+    let dir = Dir::new("light-cap");
+    let png = rune::encode_png_rgba8(320, 200, &page(320, 200, &[[40, 40, 80, 60]]).rgba).unwrap();
+    assert!(png.len() < (1 << 20), "light capture: {} bytes", png.len());
+    let at = |name: &str| dir.0.join(name).to_string_lossy().into_owned();
+    std::fs::write(at("a.png"), &png).unwrap();
+    std::fs::write(at("b.png"), &png).unwrap();
+    for n in 0..3 {
+        cli::add(&strings(&["--repo", "acme/shop", "--pr", &format!("{}", 100 + n), "--title", "Move the button", "--before", &at("a.png"), "--after", &at("b.png")]), &dir.0).unwrap();
+    }
+    let mut s = App::new();
+    s.root = dir.0.clone();
+    s.examples(false);
+    s.receive(inbox::load_all(&dir.0));
+    s.open(s.visible()[0]);
+    // Hold newly requested images until the test releases them, so background decode speed
+    // can never finish a file mid-frame and hide or break the concurrency cap.
+    s.hold_new.set(true);
+    let mut rt = Runtime::new(s, view::view, (1440.0, 900.0), Env::new(true, 1.0));
+    rt.poll = Some(poll);
+    let asked = |rt: &Rt| {
+        let mut all: Vec<Image> = rt.state.shots.iter().flatten().cloned().collect();
+        all.extend(rt.state.thumbs.borrow().iter().flat_map(|t| t.shown.iter().flatten().cloned()));
+        all
+    };
+    let finish_held = |rt: &Rt| {
+        for i in asked(rt) {
+            i.wait().unwrap();
+        }
+        rt.state.held_images.borrow_mut().clear();
+    };
+
+    // Frame 1 learns the window's scale.
+    rt.frame(1.0 / 60.0);
+    assert!(asked(&rt).is_empty());
+
+    // Frame 2 asks for both open captures together (under 16 MiB, at most 2), before any row pictures.
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.shots[0].is_some() && rt.state.shots[1].is_some(), "light open pair loads together");
+    assert_eq!(rt.state.thumbs.borrow().iter().flat_map(|t| t.shown.iter().flatten()).count(), 0);
+    finish_held(&rt);
+
+    // Row pictures then arrive two per frame until all 8 are ready.
+    let mut had = asked(&rt).len();
+    for _ in 0..10 {
+        if had == 8 {
+            break;
+        }
+        rt.frame(1.0 / 60.0);
+        let now = asked(&rt).len();
+        assert_eq!(now - had, 2, "asked for {} light files in one frame", now - had);
+        had = now;
+        finish_held(&rt);
+    }
+    let all = asked(&rt);
+    assert_eq!(all.len(), 8);
+    assert!(all.iter().all(|i| i.is_ready() && i.error().is_none()));
+}
+
+#[test]
+fn superseded_heavy_capture_still_counts_until_it_finishes() {
+    let dir = Dir::new("superseded");
+    let mut x = 7u32;
+    let noise: Vec<u8> = (0..2000 * 1400)
+        .flat_map(|_| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            [x as u8, (x >> 8) as u8, (x >> 16) as u8, 255]
+        })
+        .collect();
+    let png = rune::encode_png_rgba8(2000, 1400, &noise).unwrap();
+    let at = |name: &str| dir.0.join(name).to_string_lossy().into_owned();
+    std::fs::write(at("a.png"), &png).unwrap();
+    std::fs::write(at("b.png"), &png).unwrap();
+    for n in 0..3 {
+        cli::add(&strings(&["--repo", "acme/shop", "--pr", &format!("{}", 100 + n), "--title", "Move the button", "--before", &at("a.png"), "--after", &at("b.png")]), &dir.0).unwrap();
+    }
+    let mut s = App::new();
+    s.root = dir.0.clone();
+    s.examples(false);
+    s.receive(inbox::load_all(&dir.0));
+    s.open(s.visible()[0]);
+    s.hold_new.set(true);
+    let mut rt = Runtime::new(s, view::view, (1440.0, 900.0), Env::new(true, 1.0));
+    rt.on_key = Some(on_key);
+    rt.poll = Some(poll);
+
+    // Frame 1 learns scale; Frame 2 starts PR #100's after capture.
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.shots[1].is_some() && rt.state.shots[0].is_none());
+    let first_id = rt.state.shots[1].as_ref().unwrap().id();
+    assert_eq!(rt.state.files.borrow().len(), 1);
+
+    // Walk to PR #101 and #102 while PR #100's capture is still decoding: nothing new starts yet.
+    for _ in 0..2 {
+        rt.key(KeyEvent::from(Key::Text("j".into())));
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.shots[0].is_none() && rt.state.shots[1].is_none(), "superseded decode still holds the slot");
+        assert_eq!(rt.state.files.borrow().len(), 1);
+        assert_eq!(rt.state.files.borrow()[0].0.id(), first_id);
+    }
+
+    // Once PR #100's capture finishes, files drops it and PR #102's captures load one at a time.
+    let in_flight: Vec<Image> = rt.state.files.borrow().iter().map(|(i, _)| i.clone()).collect();
+    for i in in_flight {
+        i.wait().unwrap();
+    }
+    rt.state.held_images.borrow_mut().clear();
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.shots[1].is_some() && rt.state.shots[0].is_none(), "PR #102's after capture starts once the old one finishes");
+    assert_ne!(rt.state.shots[1].as_ref().unwrap().id(), first_id);
+    rt.state.shots[1].as_ref().unwrap().wait().unwrap();
+    rt.state.held_images.borrow_mut().clear();
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.shots[0].is_some(), "PR #102's before capture follows");
+    rt.state.shots[0].as_ref().unwrap().wait().unwrap();
+    rt.state.held_images.borrow_mut().clear();
+    assert!(rt.state.shots.iter().flatten().all(|i| i.is_ready() && i.error().is_none()));
+}
+
+#[test]
+fn row_pictures_load_when_an_update_switches_to_a_pr_without_captures() {
+    let dir = Dir::new("switch-no-shots");
+    let mut x = 11u32;
+    let noise: Vec<u8> = (0..2000 * 1400)
+        .flat_map(|_| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            [x as u8, (x >> 8) as u8, (x >> 16) as u8, 255]
+        })
+        .collect();
+    let heavy = rune::encode_png_rgba8(2000, 1400, &noise).unwrap();
+    let light = rune::encode_png_rgba8(320, 200, &page(320, 200, &[[40, 40, 80, 60]]).rgba).unwrap();
+    let at = |name: &str| dir.0.join(name).to_string_lossy().into_owned();
+    std::fs::write(at("ha.png"), &heavy).unwrap();
+    std::fs::write(at("hb.png"), &heavy).unwrap();
+    std::fs::write(at("la.png"), &light).unwrap();
+    std::fs::write(at("lb.png"), &light).unwrap();
+
+    // #100 has heavy captures, #101 and #102 have no captures (so when #100 leaves, #101 becomes
+    // selected and #102's divider line changes, while #103's memo key stays completely unchanged).
+    cli::add(&strings(&["--repo", "acme/shop", "--pr", "100", "--title", "Heavy open", "--before", &at("ha.png"), "--after", &at("hb.png")]), &dir.0).unwrap();
+    cli::add(&strings(&["--repo", "acme/shop", "--pr", "101", "--title", "Metric one", "--metric", "Latency,20,10,ms"]), &dir.0).unwrap();
+    cli::add(&strings(&["--repo", "acme/shop", "--pr", "102", "--title", "Metric two", "--metric", "Latency,20,10,ms"]), &dir.0).unwrap();
+    cli::add(&strings(&["--repo", "acme/shop", "--pr", "103", "--title", "Light row", "--before", &at("la.png"), "--after", &at("lb.png")]), &dir.0).unwrap();
+
+    let mut s = App::new();
+    s.root = dir.0.clone();
+    s.examples(false);
+    s.loaded = true;
+    let (tx, rx) = channel();
+    s.arrivals = Some(rx);
+    s.receive(inbox::load_all(&dir.0));
+    let pr100 = s.visible().into_iter().find(|&i| s.prs[i].id == 100).unwrap();
+    s.open(pr100);
+    s.hold_new.set(true);
+    let mut rt = Runtime::new(s, view::view, (1440.0, 900.0), Env::new(true, 1.0));
+    rt.poll = Some(poll);
+
+    // Frame 1 learns scale; Frame 2 starts #100's after capture while #103 stays memoized empty.
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.shots[1].is_some() && rt.state.shots[0].is_none());
+    assert!(rt.state.thumbs_wait.get());
+    assert_eq!(rt.state.thumbs.borrow().iter().flat_map(|t| t.shown.iter().flatten()).count(), 0);
+
+    // Finish #100's after capture without stepping another frame: #100 still misses before, and
+    // nothing is currently decoding. Then an arrival removes #100 and switches selection to #101
+    // (no captures). Row #103's memo key didn't change, so its pictures only load if poll
+    // invalidates row memos after the arrival.
+    rt.state.shots[1].as_ref().unwrap().wait().unwrap();
+    rt.state.held_images.borrow_mut().clear();
+    rt.state.hold_new.set(false);
+    let mut next = inbox::load_all(&dir.0);
+    next.retain(|st| st.pr != 100);
+    tx.send(next).unwrap();
+
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.pr().id, 101);
+    assert!(rt.state.captures().is_none());
+    let loaded: Vec<Image> = rt.state.thumbs.borrow().iter().flat_map(|t| t.shown.iter().flatten().cloned()).collect();
+    assert_eq!(loaded.len(), 2, "pending row #103 pictures must load in the arrival frame");
+    for i in &loaded {
+        i.wait().unwrap();
+    }
+    assert!(loaded.iter().all(|i| i.is_ready() && i.error().is_none()));
+}
+
+#[test]
+fn tall_window_with_more_than_32_rows_loads_every_thumbnail_and_settles() {
+    let dir = Dir::new("tall-45");
+    let png = |name: &str, x: u32| {
+        let at = dir.0.join(name);
+        std::fs::write(&at, rune::encode_png_rgba8(240, 160, &page(240, 160, &[[x, 30, 50, 40]]).rgba).unwrap()).unwrap();
+        at.to_string_lossy().into_owned()
+    };
+    let (a, b) = (png("a.png", 20), png("b.png", 150));
+    for n in 0..45 {
+        cli::add(&strings(&["--repo", "acme/shop", "--pr", &format!("{}", 100 + n), "--title", "Move the button", "--before", &a, "--after", &b]), &dir.0).unwrap();
+    }
+    let mut s = App::new();
+    s.root = dir.0.clone();
+    s.examples(false);
+    s.receive(inbox::load_all(&dir.0));
+    let mid = s.visible()[22];
+    s.open(mid);
+    // Nothing counts as read until the empty rows are measured, however fast it is.
+    s.hold_new.set(true);
+    let mut rt = Runtime::new(s, view::view, (1440.0, 3200.0), Env::new(true, 1.0));
+    rt.poll = Some(poll);
+
+    // Frame 1 learns scale and centers the list on PR #22 so > 32 rows around the middle are mounted.
+    rt.frame(1.0 / 60.0);
+    rt.update(|s, tx| {
+        tx.scroll_center_in_instant("list", format!("pr-{}", s.pr().key()));
+    });
+    rt.frame(1.0 / 60.0);
+    let visible_thumbs: Vec<String> = rt
+        .state
+        .visible()
+        .into_iter()
+        .map(|i| format!("thumb-{}", rt.state.prs[i].key()))
+        .filter(|k| rt.presented(k).is_some())
+        .collect();
+    assert!(visible_thumbs.len() > 32, "expected > 32 mounted rows, got {}", visible_thumbs.len());
+    // While shots are loading, thumbnails have no image layers yet (only frame, seam and border).
+    let empty_instances = rt.paint_subtree_at_scale(&visible_thumbs[0], 1.0).unwrap().instances.len();
+    rt.state.hold_new.set(false);
+    rt.state.held_images.borrow_mut().clear();
+
+    // Step frames until the window settles, waiting for each in-flight batch between frames.
+    // Mounted rows keep `Pixels` alive in `ImageCache`, so rows evicted from `KEPT` (32) hit cache
+    // already ready on the next pass instead of looping.
+    let mut frames = 0;
+    for _ in 0..80 {
+        let pending: Vec<Image> = rt.state.files.borrow().iter().map(|(i, _)| i.clone()).collect();
+        for i in pending {
+            i.wait().unwrap();
+        }
+        rt.frame(1.0 / 60.0);
+        frames += 1;
+        if !rt.state.thumbs_wait.get() && rt.state.files.borrow().is_empty() && rt.state.still() {
+            break;
+        }
+    }
+    assert!(frames < 80, "window did not settle after {frames} frames");
+    assert!(!rt.state.thumbs_wait.get() && rt.state.files.borrow().is_empty());
+
+    // One more frame at rest must stay completely quiet.
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.thumbs_wait.get() && rt.state.files.borrow().is_empty());
+
+    // Every mounted visible row (> 32 of them) must paint both before and after thumbnails.
+    for key in &visible_thumbs {
+        let count = rt.paint_subtree_at_scale(key, 1.0).unwrap().instances.len();
+        assert!(count >= empty_instances + 2, "{key} only painted {count} instances (empty was {empty_instances})");
+    }
+}
+
+#[test]
 fn the_shortcuts_are_all_on_their_panel_and_none_acts_under_it() {
     let mut rt = start_at((960.0, 600.0));
     press(&mut rt, "?");
@@ -3061,5 +3403,272 @@ fn the_page_keys_keep_what_they_mean_in_a_control() {
     for k in [Key::PageDown, Key::End, Key::PageUp, Key::Home] {
         key(&mut rt, k);
         assert_eq!((page_top(&rt), rect(&rt, "list-rows")[1]), (page, list));
+    }
+}
+
+mod delicate {
+    use super::*;
+    use crate::github::zones::{self, Reading, Touched};
+    use crate::github::{Ci, Detail, Fits, Inbox, Missed, News, Pull, Review, Trouble, Unseen};
+    use rune_kit::diff::FileDiff;
+
+    fn pull(number: u32, files: u32, paths: &[&str], reading: Reading) -> Pull {
+        Pull {
+            repo: "acme/shop".into(),
+            number,
+            head_sha: "abc".into(),
+            base_sha: String::new(),
+            base: "main".into(),
+            title: format!("Change {number}"),
+            body: String::new(),
+            author: "octocat".into(),
+            mine: true,
+            draft: false,
+            url: format!("https://github.com/acme/shop/pull/{number}"),
+            opened: 0,
+            updated: 0,
+            additions: 1,
+            deletions: 1,
+            files,
+            touched: Touched { zones: zones::touched(paths.iter().copied()), reading },
+            ci: Ci::Pass,
+            fits: Fits::Yes,
+            review: Review::None,
+        }
+    }
+
+    fn list(pulls: Vec<Pull>, read: u64) -> News {
+        News::Inbox(Inbox { login: "me".into(), read, pulls, more: 0, refused: None })
+    }
+
+    fn at(s: &App, number: u32) -> usize {
+        (0..s.prs.len()).find(|&i| s.prs[i].id == number && s.on_github(i).is_some()).unwrap()
+    }
+
+    /// The window with these on GitHub, the first one open.
+    fn with(pulls: Vec<Pull>) -> Rt {
+        let number = pulls[0].number;
+        let mut rt = start();
+        rt.state.hear(list(pulls, 10));
+        rt.update(move |s, _| s.open(at(s, number)));
+        settle(&mut rt);
+        rt
+    }
+
+    /// What reading the open PR brings: its files, as new name and old name.
+    fn opened(rt: &mut Rt, p: &Pull, files: &[(&str, &str)], trouble: Option<Trouble>) {
+        let files = files
+            .iter()
+            .map(|(new, old)| {
+                let mut f = FileDiff::from_texts(*new, "a\n", "b\n");
+                f.old_path = Some((*old).into());
+                f
+            })
+            .collect();
+        let detail = Detail { head: p.head_sha.clone(), checked: p.head_sha.clone(), files, checks: Vec::new(), notes: Vec::new(), unseen: Unseen::Nothing, missed: Missed::Nothing };
+        let news = News::Pull { pull: Box::new(p.clone()), detail: Some(detail), trouble };
+        rt.state.hear(news);
+        rt.update(|_, _| {});
+        settle(rt);
+    }
+
+    /// The label of a row, the row as a screen reader hears it, and the lines of the open page.
+    fn said(rt: &mut Rt, number: u32) -> (Option<String>, String, String, Vec<String>) {
+        settle(rt);
+        let i = at(&rt.state, number);
+        let key = rt.state.prs[i].key();
+        let label = view::mark(&rt.state, i).map(|m| m.0);
+        assert_eq!(rt.presented(&format!("zone-{key}")).is_some(), label.is_some(), "{number}");
+        let t = tree(rt);
+        let all = told(&t);
+        let row = by_key(&all, &format!("pr-{key}"));
+        let page = all.iter().filter(|n| n["key"].as_str().is_some_and(|k| k.starts_with("touched-"))).map(|n| n["name"].as_str().or(n["value"].as_str()).unwrap().to_owned()).collect();
+        (label, row["name"].as_str().unwrap().to_owned(), row["description"].as_str().unwrap().to_owned(), page)
+    }
+
+    const ALL: &str = "auth, database, payments and infrastructure";
+
+    #[test]
+    fn one_zone_is_on_the_row_on_the_page_and_heard() {
+        let mut rt = with(vec![pull(1, 3, &["models/auth/oauth2.go", "modules/setting/oauth2.go", "README.md"], Reading::All)]);
+        // Under the pointer the label says where it comes from, and what its absence doesn't mean.
+        let [x, y, w, h] = rect(&rt, "zone-acme/shop-1");
+        rt.pointer_move(x + w / 2.0, y + h / 2.0);
+        for _ in 0..3 {
+            settle(&mut rt);
+        }
+        let shown = rt.help_tooltip().map(|t| t.0.to_owned());
+        assert_eq!(shown.as_deref(), Some("Found by file path. A pull request without this label can still touch auth, data, payments or infrastructure."));
+        let (label, name, description, page) = said(&mut rt, 1);
+        assert_eq!(label.as_deref(), Some("Auth"));
+        assert_eq!(name, "#1 Change 1. Checks pass. Changes oauth2.go and 1 more.");
+        assert!(description.starts_with("To decide, touches auth, acme/shop #1, "), "{description}");
+        assert_eq!(page, ["Touches auth: models/auth/oauth2.go and modules/setting/oauth2.go"]);
+    }
+
+    #[test]
+    fn several_zones_have_a_line_each_and_the_first_names_the_row() {
+        let paths = ["billing.ex", "invoice.ex", "a/billing.ex", "b/billing.ex", "c/billing.ex", "d/billing.ex", "e/billing.ex", "f/billing.ex", "db/1.sql"];
+        let mut rt = with(vec![pull(1, 9, &paths, Reading::All)]);
+        let (label, name, description, page) = said(&mut rt, 1);
+        assert_eq!(label.as_deref(), Some("Database +1"));
+        assert!(name.ends_with("Checks pass. Changes 1.sql."), "{name}");
+        assert!(description.contains("touches database and payments"), "{description}");
+        assert_eq!(page, ["Touches database: db/1.sql", "Touches payments: billing.ex, invoice.ex and 6 more"]);
+    }
+
+    #[test]
+    fn files_that_were_not_all_read_are_said_and_never_taken_for_safe() {
+        let part = pull(1, 128, &["src/code.rs"], Reading::Part { read: 100, of: 128 });
+        let marked = pull(2, 128, &["src/login.rs"], Reading::Part { read: 100, of: 128 });
+        let renamed = pull(3, 1, &["src/code.rs"], Reading::Renamed);
+        let unread = pull(4, 5, &[], Reading::Unread);
+        let mut rt = with(vec![part, marked, renamed.clone(), unread]);
+        let only = format!("Only 100 of 128 files were checked for {ALL}");
+
+        let (label, name, description, page) = said(&mut rt, 1);
+        assert_eq!((label.as_deref(), page), (Some("100 of 128 files"), vec![only.clone()]));
+        assert!(name.ends_with("Checks pass. Only code.") && description.contains("only 100 of 128 files checked"), "{name} {description}");
+
+        rt.update(|s, _| s.open(at(s, 2)));
+        let (label, _, _, page) = said(&mut rt, 2);
+        assert_eq!((label.as_deref(), page), (Some("Auth"), vec!["Touches auth: src/login.rs".into(), only]));
+
+        rt.update(|s, _| s.open(at(s, 3)));
+        let (label, _, description, page) = said(&mut rt, 3);
+        assert_eq!((label.as_deref(), page), (Some("Renames not checked"), Vec::<String>::new()));
+        assert!(description.contains("renames not checked"), "{description}");
+        // It could not be read.
+        let lost = News::Pull { pull: Box::new(renamed.clone()), detail: None, trouble: Some(Trouble::Other("no".into())) };
+        rt.state.hear(lost);
+        rt.update(|_, _| {});
+        assert_eq!(said(&mut rt, 3).3, ["The old paths of renamed files were not checked"]);
+        // Once it is, the old name counts too, and the row is drawn again.
+        opened(&mut rt, &renamed, &[("src/code.rs", "src/login.rs")], None);
+        let (label, name, _, page) = said(&mut rt, 3);
+        // The name that says so is the one it had.
+        assert_eq!((label.as_deref(), page), (Some("Auth"), vec!["Touches auth: src/login.rs".into()]));
+        assert!(name.ends_with("Changes login.rs."), "{name}");
+
+        rt.update(|s, _| s.open(at(s, 4)));
+        let (label, _, description, page) = said(&mut rt, 4);
+        assert_eq!((label.as_deref(), page), (Some("Files not read"), vec![format!("The files could not be checked for {ALL}")]));
+        assert!(description.contains("files not read"), "{description}");
+    }
+
+    #[test]
+    fn a_renamed_file_in_a_long_list_counts_for_one_zone() {
+        let p = pull(1, 128, &["db/schema.sql"], Reading::Part { read: 1, of: 128 });
+        let mut rt = with(vec![p.clone()]);
+        opened(&mut rt, &p, &[("db/schema.sql", "src/login.rs")], None);
+        let (label, _, _, page) = said(&mut rt, 1);
+        assert_eq!(label.as_deref(), Some("Auth"));
+        assert_eq!(page, ["Touches auth: src/login.rs".to_owned(), format!("Only 1 of 128 files were checked for {ALL}")]);
+    }
+
+    #[test]
+    fn what_was_read_against_another_base_is_not_used() {
+        let p = pull(1, 1, &["src/login.rs"], Reading::All);
+        let mut rt = with(vec![p.clone()]);
+        opened(&mut rt, &p, &[("src/code.rs", "src/code.rs")], None);
+        assert_eq!(said(&mut rt, 1).0, None);
+        // Aimed at another branch, with the same commit.
+        let mut moved = p;
+        moved.base = "release".into();
+        rt.state.hear(list(vec![moved], 20));
+        rt.update(|_, _| {});
+        assert_eq!(said(&mut rt, 1).0.as_deref(), Some("Auth"));
+    }
+
+    #[test]
+    fn a_pull_request_without_a_mark_says_nothing_reassuring() {
+        let p = pull(1, 1, &["src/code.rs"], Reading::All);
+        let mut rt = with(vec![p.clone()]);
+        opened(&mut rt, &p, &[("src/code.rs", "src/code.rs")], None);
+        let (label, name, description, page) = said(&mut rt, 1);
+        assert_eq!((label, page), (None, Vec::<String>::new()));
+        assert_eq!(name, "#1 Change 1. Checks pass. Only code.");
+        let all = format!("{description} {}", rt.accessibility_json()).to_lowercase();
+        for word in ["safe", "no risk", "touches", "not delicate", "✓"] {
+            assert!(!all.contains(word), "{word}");
+        }
+    }
+
+    #[test]
+    fn a_mark_changes_neither_the_order_nor_what_can_be_done_and_failing_checks_come_first() {
+        let mut plain = [pull(1, 1, &["src/code.rs"], Reading::All), pull(2, 1, &["src/code.rs"], Reading::All), pull(3, 1, &["src/code.rs"], Reading::All)];
+        plain[1].ci = Ci::Fail;
+        let mut marked = plain.clone();
+        for p in &mut marked {
+            p.touched.zones = zones::touched(["src/login.rs"]);
+        }
+        let seen = |pulls: &[Pull]| {
+            let mut rt = with(pulls.to_vec());
+            let order: Vec<u32> = rt.state.visible().into_iter().map(|i| rt.state.prs[i].id).collect();
+            let how: Vec<_> = order
+                .iter()
+                .map(|&n| {
+                    rt.update(move |s, _| s.open(at(s, n)));
+                    (rt.state.group(at(&rt.state, n)), rt.state.steps())
+                })
+                .collect();
+            let row = said(&mut rt, 2);
+            (order, format!("{how:?}"), row)
+        };
+        let (a, b) = (seen(&plain), seen(&marked));
+        assert_eq!((&a.0, &a.1), (&b.0, &b.1));
+        let (label, name, _, _) = b.2;
+        assert_eq!(label.as_deref(), Some("Auth"));
+        assert_eq!(name, "#2 Change 2. Checks fail");
+    }
+
+    #[test]
+    fn the_row_is_drawn_again_when_only_its_mark_changes() {
+        // With failing checks the line under the title stays the same, so only the mark tells.
+        let mut p = pull(1, 1, &["src/code.rs"], Reading::Renamed);
+        p.ci = Ci::Fail;
+        let mut rt = with(vec![p.clone()]);
+        let (_, before, description, _) = said(&mut rt, 1);
+        assert!(description.contains("renames not checked"), "{description}");
+        opened(&mut rt, &p, &[("src/code.rs", "src/login.rs")], None);
+        let (label, after, description, _) = said(&mut rt, 1);
+        assert_eq!((label.as_deref(), &after), (Some("Auth"), &before));
+        assert!(description.contains("touches auth"), "{description}");
+    }
+
+    #[test]
+    fn what_an_older_version_kept_says_nothing_until_the_list_is_read() {
+        let p = pull(1, 4, &[], Reading::Unread);
+        let mut rt = start();
+        rt.state.github.kept = Some(10);
+        rt.state.hear(list(vec![p.clone()], 10));
+        rt.update(|s, _| s.open(at(s, 1)));
+        let (label, _, description, page) = said(&mut rt, 1);
+        assert_eq!((label, page), (None, Vec::<String>::new()));
+        assert!(!description.contains("files"), "{description}");
+        // The same list, now from GitHub.
+        let news = list(vec![p], 20);
+        rt.state.hear(news);
+        rt.update(|_, _| {});
+        let (label, _, _, page) = said(&mut rt, 1);
+        assert_eq!((label.as_deref(), page.len()), (Some("Files not read"), 1));
+    }
+
+    #[test]
+    fn one_that_only_an_agent_added_says_on_its_page_alone_that_it_was_not_checked() {
+        let dir = Dir::new("delicate-added");
+        dir.add(&["--metric", "Load,900,300,ms"]).unwrap();
+        let mut rt = start_with(&dir);
+        let key = rt.state.pr().key();
+        assert!(rt.presented(&format!("zone-{key}")).is_none());
+        let t = tree(&rt);
+        let all = told(&t);
+        let line = by_key(&all, "touched-0");
+        assert_eq!(line["name"].as_str().or(line["value"].as_str()), Some(&*format!("The files could not be checked for {ALL}")));
+        assert!(!by_key(&all, &format!("pr-{key}"))["description"].as_str().unwrap().contains("files"));
+        // A sample is made up, so there is nothing to say about it.
+        rt.update(|s, _| s.open(0));
+        settle(&mut rt);
+        assert!(!rt.accessibility_json().to_string().contains("could not be checked"));
     }
 }

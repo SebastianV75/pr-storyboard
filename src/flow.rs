@@ -145,18 +145,22 @@ pub fn facts(p: &Pr, failed: &[&str]) -> Vec<String> {
 
 /// Why the list shows it, in a line: what is wrong with it if something is, what changed if it can
 /// be seen, or else how its checks went and what there is to look at.
-pub fn why(p: &Pr, failed: &[&str]) -> Vec<String> {
+pub fn why(p: &Pr, failed: &[&str], delicate: Option<String>) -> Vec<String> {
     let mut v = facts(p, failed);
-    let what = v.pop().unwrap_or_default();
+    let mut what = v.pop().unwrap_or_default();
     let pressing: Vec<String> = v.iter().filter(|f| !matches!(f.as_str(), "Checks pass" | "No checks")).cloned().collect();
     if !pressing.is_empty() {
         return pressing;
     }
+    // What an agent wrote down about it says more than the path of a file.
+    let delicate = delicate.filter(|_| p.note.is_none());
     if p.evidence.iter().any(|e| matches!(e, Evidence::Interface(_)) || matches!(e, Evidence::Artifacts(g) if !g.all.is_empty())) {
-        return vec![what];
+        return vec![delicate.unwrap_or(what)];
     }
-    let bare = p.note.is_none() && !p.evidence.iter().any(|e| !e.on_demand());
-    v.push(if bare { "Only code".into() } else { what });
+    if p.note.is_none() && !p.evidence.iter().any(|e| !e.on_demand()) {
+        what = "Only code".into();
+    }
+    v.push(delicate.unwrap_or(what));
     v
 }
 
