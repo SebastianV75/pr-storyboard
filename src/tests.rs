@@ -1829,6 +1829,7 @@ fn existing_folders_in_other_capitals_are_read_and_kept_apart() {
         std::fs::create_dir_all(&a).unwrap();
         std::fs::create_dir_all(&b).unwrap();
         let story = |repo: &str| inbox::Story {
+            owner: None,
             repo: repo.into(),
             pr: 5,
             title: repo.into(),
@@ -1892,9 +1893,8 @@ fn concurrent_adds_with_proof_leave_one_story_and_keep_requests() {
     // Concurrent rev-1 request vs `add` with the other name (the folder is of `acme/app`).
     for (first, second) in [("acme/app", "app"), ("app", "acme/app")] {
         let dir = Dir::new("race-proven-rev1");
-        // For `app` first, start with an existing short-name story.
         let mut err = Vec::new();
-        cli::add_from(&strings(&["--repo", first, "--pr", "5", "--title", "First", "--metric", "Load,2,1,ms"]), &dir.0, None, &mut err).unwrap();
+        cli::add_from(&strings(&["--repo", first, "--pr", "5", "--title", "First", "--metric", "Load,2,1,ms"]), &dir.0, Some("acme/app"), &mut err).unwrap();
         let root = dir.0.clone();
         let (thread_tx, thread_rx) = std::sync::mpsc::channel();
         struct Clear;

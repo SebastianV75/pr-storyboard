@@ -2828,9 +2828,7 @@ fn own_and_others_prs_work_across_full_and_short_with_proof() {
             };
 
             if with_evidence {
-                // For short-first, save without proof first so the story lives in the short folder.
-                let start_at = (!first_short).then_some(p.repo.as_str());
-                send(start_at, first, "Load,2,1,ms").unwrap();
+                send(Some(&p.repo), first, "Load,2,1,ms").unwrap();
             }
             let d = Decision {
                 revision: u32::from(with_evidence),
