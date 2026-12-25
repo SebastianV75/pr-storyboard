@@ -136,8 +136,8 @@ pub struct Reread {
 pub struct Details {
     /// The commit the code shown is from. Nothing until it is read.
     pub head: Option<String>,
-    /// What those files touch: their commit, how many came, and the zones they are in.
-    touched: Option<(String, u32, Vec<zones::Touch>)>,
+    /// What those files touch.
+    touched: Option<ReadTouches>,
     pub checks: Vec<github::Check>,
     /// The commit the checks are about.
     pub checked: String,
@@ -153,6 +153,17 @@ pub struct Details {
     pub published: Option<&'static Gallery>,
     /// Why that could not be read.
     pub unread: Option<Trouble>,
+}
+
+/// The zones of the files read on opening a PR.
+struct ReadTouches {
+    /// The commit they are from, and the branch they were compared with: on another one they are
+    /// other files.
+    head: String,
+    base: String,
+    /// How many came.
+    read: u32,
+    zones: Vec<zones::Touch>,
 }
 
 /// What the last answer or postponement was, to take it back.
@@ -526,9 +537,9 @@ impl App {
         // What the list says about the files arrives with it, and then each row is another. What an
         // open one adds, and when nothing is said yet, doesn't change the row by itself.
         mix(self.checked_yet() as u64);
-        mix(self.github.details.iter().filter_map(|(&at, d)| Some((at, d.touched.as_ref()?))).fold(0, |h, (at, (_, read, found))| {
-            let zones = found.iter().fold(0, |b, t| b | 1u64 << t.zone as u64);
-            h ^ (at as u64 + 1).wrapping_mul(0x9e3779b97f4a7c15).wrapping_add(zones | u64::from(*read) << 4)
+        mix(self.github.details.iter().filter_map(|(&at, d)| Some((at, d.touched.as_ref()?))).fold(0, |h, (at, found)| {
+            let zones = found.zones.iter().fold(0, |b, t| b | 1u64 << t.zone as u64);
+            h ^ (at as u64 + 1).wrapping_mul(0x9e3779b97f4a7c15).wrapping_add(zones | u64::from(found.read) << 4)
         }));
         for (&st, &p) in self.status.iter().zip(&self.prs) {
             mix(status_tag(st));
@@ -575,20 +586,21 @@ impl App {
             return (added && self.checked_yet()).then(Touched::default);
         };
         let mut t = g.touched.clone();
-        if let Some((_, read, found)) = self.github.details.get(&at).and_then(|d| d.touched.as_ref()).filter(|(h, ..)| *h == g.head_sha) {
-            if *read >= g.files {
-                return Some(Touched { zones: found.clone(), reading: Reading::All });
+        let found = self.github.details.get(&at).and_then(|d| d.touched.as_ref()).filter(|f| f.head == g.head_sha && f.base == g.base);
+        if let Some(found) = found {
+            if found.read >= g.files {
+                return Some(Touched { zones: found.zones.clone(), reading: Reading::All });
             }
-            for new in found {
-                match t.zones.iter_mut().find(|t| t.zone == new.zone) {
-                    Some(old) if old.count < new.count => *old = new.clone(),
-                    Some(_) => {}
-                    None => t.zones.push(new.clone()),
-                }
-            }
-            t.zones.sort_by_key(|t| t.zone);
-            if t.reading == Reading::Unread && *read > 0 {
-                t.reading = Reading::Part { read: *read, of: g.files };
+            // Both reads go through the files in the same order, so one that got as far as the
+            // list did has all of its files, with their old names too. Adding the two up would
+            // count a renamed file once for each of its names.
+            let listed = match t.reading {
+                Reading::Part { read, .. } => read,
+                _ => 0,
+            };
+            if found.read > 0 && found.read >= listed {
+                t.zones = found.zones.clone();
+                t.reading = Reading::Part { read: found.read, of: g.files };
             }
         }
         (t.reading != Reading::Unread || self.checked_yet()).then_some(t)
@@ -1276,7 +1288,7 @@ impl App {
                     (d.checks, d.checked, d.missed, d.notes, d.unseen) = (new.checks, new.checked, new.missed, new.notes, new.unseen);
                     d.head = Some(new.head).filter(|h| !h.is_empty());
                     let names = new.files.iter().map(|f| [f.new_path.as_deref(), f.old_path.as_deref()]);
-                    d.touched = d.head.clone().map(|h| (h, new.files.len() as u32, zones::touched_either(names)));
+                    d.touched = d.head.clone().map(|head| ReadTouches { head, base: pull.base.clone(), read: new.files.len() as u32, zones: zones::touched_either(names) });
                     // Setting the same code again would scroll it back to the start.
                     if self.diffs[at].files() != new.files {
                         self.diffs[at] = diff_with(new.files);

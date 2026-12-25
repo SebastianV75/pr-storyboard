@@ -3326,6 +3326,30 @@ mod delicate {
     }
 
     #[test]
+    fn a_renamed_file_in_a_long_list_counts_for_one_zone() {
+        let p = pull(1, 128, &["db/schema.sql"], Reading::Part { read: 1, of: 128 });
+        let mut rt = with(vec![p.clone()]);
+        opened(&mut rt, &p, &[("db/schema.sql", "src/login.rs")], None);
+        let (label, _, _, page) = said(&mut rt, 1);
+        assert_eq!(label.as_deref(), Some("Auth"));
+        assert_eq!(page, ["Touches auth: src/login.rs".to_owned(), format!("Only 1 of 128 files were checked for {ALL}")]);
+    }
+
+    #[test]
+    fn what_was_read_against_another_base_is_not_used() {
+        let p = pull(1, 1, &["src/login.rs"], Reading::All);
+        let mut rt = with(vec![p.clone()]);
+        opened(&mut rt, &p, &[("src/code.rs", "src/code.rs")], None);
+        assert_eq!(said(&mut rt, 1).0, None);
+        // Aimed at another branch, with the same commit.
+        let mut moved = p;
+        moved.base = "release".into();
+        rt.state.hear(list(vec![moved], 20));
+        rt.update(|_, _| {});
+        assert_eq!(said(&mut rt, 1).0.as_deref(), Some("Auth"));
+    }
+
+    #[test]
     fn a_pull_request_without_a_mark_says_nothing_reassuring() {
         let p = pull(1, 1, &["src/code.rs"], Reading::All);
         let mut rt = with(vec![p.clone()]);
@@ -3350,7 +3374,13 @@ mod delicate {
         let seen = |pulls: &[Pull]| {
             let mut rt = with(pulls.to_vec());
             let order: Vec<u32> = rt.state.visible().into_iter().map(|i| rt.state.prs[i].id).collect();
-            let how: Vec<_> = order.iter().map(|&n| (rt.state.group(at(&rt.state, n)), rt.state.steps())).collect();
+            let how: Vec<_> = order
+                .iter()
+                .map(|&n| {
+                    rt.update(move |s, _| s.open(at(s, n)));
+                    (rt.state.group(at(&rt.state, n)), rt.state.steps())
+                })
+                .collect();
             let row = said(&mut rt, 2);
             (order, format!("{how:?}"), row)
         };
