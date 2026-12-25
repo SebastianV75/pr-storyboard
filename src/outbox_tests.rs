@@ -1431,3 +1431,48 @@ fn asking_for_the_captures_again_is_not_a_draft_until_it_is_changed() {
     rt.update(|s, _| s.closing());
     assert_eq!(offered(&mut start()), "Send the captures again, in English.");
 }
+
+#[test]
+fn why_it_came_back_is_still_there_after_closing() {
+    // GitHub said no, or the connection was lost and nobody knows.
+    for (number, key, how, said) in [(4, "m", "405", "Not merged. GitHub said no"), (7, "a", "403", "Not approved. "), (4, "m", "gone", "Not confirmed. The connection"), (7, "a", "gone", "Not confirmed. The connection")] {
+        let f = Fake::new(&format!("o-back-{number}-{how}"));
+        f.set("write", how);
+        let mut rt = open(&f, number);
+        press(&mut rt, key);
+        send_all(&mut rt);
+        let before = why(&rt, row(&rt.state, number));
+        assert!(before.starts_with(said), "{before}");
+        let mut rt = reopen(&f, rt, number);
+        let at = rt.state.sel;
+        assert_eq!(why(&rt, at), before);
+        assert!(rt.presented("came-back").is_some(), "its page says why");
+        // Nothing is sent by opening it, and no other row says it.
+        wait(&mut rt);
+        assert_eq!((sent(&f).len(), rt.state.outbox.orders.len(), rt.state.outbox.returned.len()), (1, 0, 1));
+    }
+}
+
+#[test]
+fn the_notice_that_there_is_no_room_goes_once_there_is() {
+    let f = Fake::new("o-room");
+    let mut s = app(&f, 7, |_| ());
+    let mut i = f.inbox();
+    let theirs = i.pulls.iter().find(|p| p.number == 7).unwrap().clone();
+    i.pulls.extend((20..25).map(|number| Pull { number, ..theirs.clone() }));
+    s.hear(News::Inbox(i));
+    for number in 20..24 {
+        let at = row(&s, number);
+        s.open(at);
+        s.queue(Act::Approve, Vec::new(), Vec::new());
+    }
+    let last = row(&s, 24);
+    s.open(last);
+    s.queue(Act::Approve, Vec::new(), Vec::new());
+    let mut rt = window(s, (1440.0, 900.0));
+    assert!(words(&mut rt).contains("4 decisions are on their way"));
+    send_all(&mut rt);
+    settled(&mut rt);
+    assert_eq!(rt.state.sel, last);
+    assert!(!words(&mut rt).contains("decisions are on their way"));
+}
