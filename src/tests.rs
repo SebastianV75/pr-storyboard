@@ -2157,3 +2157,113 @@ fn short_name_ignores_merged_samples_and_pr_number_never_truncates() {
     let long_w = measure("harbor-company/very-long-harbor-web-storefront-repository");
     assert!((short_w - long_w).abs() < 0.5 && short_w > 30.0, "{short_w} vs {long_w}");
 }
+
+/// `count` stories in the list, the first of them long enough to scroll, and that one open.
+fn a_long_list(dir: &Dir, count: usize, size: (f32, f32)) -> Rt {
+    for n in 1..=count {
+        cli::add(&strings(&["--repo", "acme/shop", "--pr", &n.to_string(), "--title", "Bigger button", "--metric", "Load,900,300,ms"]), &dir.0).unwrap();
+    }
+    let mut rt = start_at(size);
+    rt.state.root = dir.0.clone();
+    rt.state.receive(inbox::load_all(&dir.0));
+    // The samples have the long pages.
+    rt.update(|s, _| s.open(0));
+    settle(&mut rt);
+    rt
+}
+
+fn page_top(rt: &Rt) -> f32 {
+    rect(rt, &format!("page-{}", rt.state.pr().key()))[1]
+}
+
+/// Page Down, End, Page Up and Home, each of which has to move the page and nothing else.
+fn reads_the_page(rt: &mut Rt, from: &str) {
+    let (open, finding, tab, list) = (id(rt), rt.state.focus, rt.state.tab, rect(rt, "list-rows")[1]);
+    key(rt, Key::Home);
+    let top = page_top(rt);
+    key(rt, Key::PageDown);
+    let down = page_top(rt);
+    assert!(down < top - 100.0, "{from}: Page Down reads on, {top} {down}");
+    key(rt, Key::PageUp);
+    assert_eq!(page_top(rt), top, "{from}: Page Up goes back");
+    key(rt, Key::End);
+    let end = page_top(rt);
+    assert!(end <= down, "{from}: End is the end of the page, {down} {end}");
+    key(rt, Key::Home);
+    assert_eq!(page_top(rt), top, "{from}: Home is its start");
+    assert_eq!((id(rt), rt.state.focus, rt.state.tab, rect(rt, "list-rows")[1]), (open, finding, tab, list), "{from}: nothing else moves");
+}
+
+#[test]
+fn the_page_keys_read_the_open_pr_and_not_the_list() {
+    let dir = Dir::new("page-keys");
+    for size in [(960.0, 600.0), (1440.0, 700.0)] {
+        let mut rt = a_long_list(&dir, 30, size);
+        reads_the_page(&mut rt, "nothing focused");
+        let row = rt.state.pr().key();
+        // A click on the row leaves the focus in the list, and so does getting there with Tab.
+        rt.update(|_, tx| tx.scroll_into_view_in("list", format!("pr-{row}")));
+        settle(&mut rt);
+        click(&mut rt, &format!("pr-{row}"));
+        assert_eq!(focused(&rt), format!("pr-{row}"));
+        reads_the_page(&mut rt, "the row");
+        tab_to(&mut rt, "finding-0");
+        key(&mut rt, Key::Home);
+        reads_the_page(&mut rt, "a finding");
+        tab_to(&mut rt, "repos");
+        reads_the_page(&mut rt, "a button of the sidebar");
+    }
+}
+
+#[test]
+fn the_page_keys_keep_what_they_mean_in_a_control() {
+    let dir = Dir::new("page-keys-controls");
+    let mut rt = a_long_list(&dir, 30, (960.0, 600.0));
+    let list = rect(&rt, "list-rows")[1];
+    // The comparison: from one side to the other.
+    tab_to(&mut rt, "compare");
+    key(&mut rt, Key::End);
+    assert_eq!(rt.state.split, 1.0);
+    key(&mut rt, Key::Home);
+    assert_eq!(rt.state.split, 0.0);
+    // The tabs: the first and the last.
+    let first = format!("tab-{}", rt.state.tab);
+    tab_to(&mut rt, &first);
+    key(&mut rt, Key::End);
+    let last = focused(&rt);
+    assert_ne!(last, first);
+    key(&mut rt, Key::Home);
+    assert_eq!(focused(&rt), "tab-0");
+    // A request: the ends of the line, while the pages are still the PR's.
+    press(&mut rt, "r");
+    rt.update(|s, _| s.note = rune::TextEdit::new("The total is wrong".to_owned()));
+    settle(&mut rt);
+    let before = page_top(&rt);
+    key(&mut rt, Key::PageDown);
+    let after = page_top(&rt);
+    key(&mut rt, Key::PageUp);
+    assert!(after < before || page_top(&rt) < before, "it can be read while writing: {before} {after}");
+    let at = page_top(&rt);
+    key(&mut rt, Key::Home);
+    press(&mut rt, "x");
+    key(&mut rt, Key::End);
+    press(&mut rt, "y");
+    assert_eq!((rt.state.note.text.as_str(), page_top(&rt)), ("xThe total is wrongy", at));
+    // One that doesn't fit in its field is what the pages move.
+    rt.update(|s, _| s.note = rune::TextEdit::new("line\n".repeat(30)));
+    settle(&mut rt);
+    let (words, page) = (rect(&rt, "input")[1], page_top(&rt));
+    key(&mut rt, Key::PageDown);
+    let down = rect(&rt, "input")[1];
+    key(&mut rt, Key::PageUp);
+    assert!(down != words || rect(&rt, "input")[1] != words, "{words} {down}");
+    assert_eq!(page_top(&rt), page);
+    key(&mut rt, Key::Escape);
+    // The shortcuts cover the page, so nothing under them moves.
+    let page = page_top(&rt);
+    press(&mut rt, "?");
+    for k in [Key::PageDown, Key::End, Key::PageUp, Key::Home] {
+        key(&mut rt, k);
+        assert_eq!((page_top(&rt), rect(&rt, "list-rows")[1]), (page, list));
+    }
+}

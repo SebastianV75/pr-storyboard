@@ -190,6 +190,8 @@ While you are not using the window, Twoup tells you when a pull request needs yo
 | Key | Action |
 | --- | --- |
 | `j` / `k` | Next / previous PR |
+| `PgUp` / `PgDn` | Read up / down the open PR, a page at a time |
+| `Home` / `End` | Start / end of the open PR |
 | `n` | Next finding, and the spot that shows it; without findings, the next part that changed |
 | `←` / `→` | Previous / next capture published on GitHub |
 | `b` | Flip between before and after |
