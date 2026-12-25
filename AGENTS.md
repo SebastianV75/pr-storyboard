@@ -27,6 +27,7 @@ Read [docs/DESIGN.md](docs/DESIGN.md) first; it decides over any general design 
 - Window behavior: `src/tests.rs`.
 - One module: the tests it already has, either `src/<module>_tests.rs` or `mod tests` at the end of the file. Updates (`src/update.rs`, `src/update_view.rs`) are tested in `src/update_tests.rs`, and speed in `src/perf_tests.rs`.
 - The service as a separate process: `tests/service.rs`.
+- `twoup add` as a separate process: `tests/add.rs`.
 - The Linux installer (`scripts/install.sh`): `tests/install.rs`.
 - Website: `site/tests/*.test.mjs`. Most run on the built `dist/`, so build first.
 
