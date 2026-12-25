@@ -85,6 +85,7 @@ impl End {
 
 fn story(root: &Path, repo: &str, pr: u32, revision: u32) -> Story {
     let s = Story {
+        owner: None,
         repo: repo.into(),
         pr,
         title: "A title".into(),

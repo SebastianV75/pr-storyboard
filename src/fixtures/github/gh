@@ -35,6 +35,11 @@ if [ -f "$dir/no-files" ]; then
   esac
 fi
 
+# The pull request of the branch, which only a test that has one says: `view.json`.
+case "$*" in
+"pr view "*) [ -f "$dir/view.json" ] && exec cat "$dir/view.json" ;;
+esac
+
 case "$*" in
 *"--input -"*)
   body=$(cat)

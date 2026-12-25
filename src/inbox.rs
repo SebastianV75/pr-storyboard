@@ -52,6 +52,10 @@ pub fn mid_sentence(agent: &'static str) -> &'static str {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Story {
     pub repo: String,
+    /// The whole name of the repository, if the agent left the owner out and the folder it was sent from
+    /// told it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
     pub pr: u32,
     pub title: String,
     pub ask: String,
@@ -264,6 +268,76 @@ pub fn whole(root: &Path, repo: &str, pr: u32) -> Result<String, String> {
     }
 }
 
+/// Where a command goes on with a pull request.
+#[derive(Debug, PartialEq)]
+pub struct Place {
+    /// The repository, by the name it has in the inbox.
+    pub repo: String,
+    /// The other name the same repository has there, if its evidence was sent under both.
+    pub other: Option<String>,
+    /// The name for a new story, while there is nothing to go on with.
+    pub new: Option<String>,
+}
+
+/// Where the pull request `repo` is, which may lack its owner. `here` is the whole name of the repository
+/// of the folder the command runs in. It tells what a short name means there, never whose a story that was
+/// already saved is.
+pub fn place(root: &Path, repo: &str, pr: u32, here: Option<&str>) -> Result<Place, String> {
+    let short = short(repo);
+    let story = Story::load(root, short, pr).map(|s| s.repo);
+    // By its short name, a story is of the folder it was sent from whatever GitHub said since: a fork can't
+    // tell where its pull requests go.
+    let owner = owner(root, short, pr, here.filter(|_| !repo.contains('/')));
+    // A story that nobody knows whose it is goes by its short name everywhere.
+    let here = here.filter(|h| self::short(h).eq_ignore_ascii_case(short) && (story.is_none() || owner.is_some()));
+    let Some(meant) = Some(repo).filter(|r| r.contains('/')).or(here).or(owner.as_deref()) else {
+        let new = story.is_none().then(|| repo.to_owned());
+        return Ok(Place { repo: whole(root, repo, pr)?, other: None, new });
+    };
+    let mine = story.clone().filter(|_| owner.as_deref().is_some_and(|o| o.eq_ignore_ascii_case(meant)));
+    let full = whole(root, meant, pr)?;
+    let there = names(root, pr).iter().any(|r| r.eq_ignore_ascii_case(&full));
+    Ok(match mine {
+        // Evidence goes on where it is, also if there is only a request under the whole name.
+        Some(mine) if Story::load(root, &full, pr).is_none() => Place { repo: mine, other: there.then_some(full), new: None },
+        other => {
+            // The short name would write over the story of another repository.
+            let new = if story.is_some() { meant } else { repo };
+            Place { repo: full, other, new: (!there).then(|| new.to_owned()) }
+        }
+    })
+}
+
+fn short(repo: &str) -> &str {
+    repo.rsplit('/').next().unwrap_or(repo)
+}
+
+/// The whole name of the repository of the story sent under a short one: `here` if it was sent from there,
+/// or else what GitHub said, or else what the folder it was sent from did.
+fn owner(root: &Path, short: &str, pr: u32, here: Option<&str>) -> Option<String> {
+    let story = Story::load(root, short, pr)?;
+    let whole = |r: &String| r.contains('/') && self::short(r).eq_ignore_ascii_case(short);
+    let sent = story.owner.filter(whole);
+    if sent.as_deref().zip(here).is_some_and(|(s, h)| s.eq_ignore_ascii_case(h)) {
+        return sent;
+    }
+    there(&folder(root, short, pr)).map(|t| t.repo).filter(whole).or(sent)
+}
+
+/// How to call `repo` in a command that runs in a folder of `here`, where a short name may be another one.
+pub fn callable(root: &Path, repo: &str, pr: u32, here: Option<&str>) -> String {
+    let owner = if repo.contains('/') { None } else { owner(root, repo, pr, here) };
+    owner.filter(|o| here.is_some_and(|h| !h.eq_ignore_ascii_case(o))).unwrap_or_else(|| repo.to_owned())
+}
+
+/// The names in the inbox that `repo` could be written as, or be mistaken for.
+pub fn alike(root: &Path, repo: &str, pr: u32) -> Vec<String> {
+    let mut all = names(root, pr);
+    all.retain(|r| short(r).eq_ignore_ascii_case(short(repo)));
+    all.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    all
+}
+
 /// The repositories with a pull request `pr` in the inbox, in order.
 fn names(root: &Path, pr: u32) -> Vec<String> {
     let end = format!("-{pr}");
@@ -275,8 +349,9 @@ fn names(root: &Path, pr: u32) -> Vec<String> {
 }
 
 /// What to say after "not in the inbox": the same number in other repositories, or how to send it.
-pub fn near(root: &Path, repo: &str, pr: u32) -> String {
-    let mut others: Vec<String> = names(root, pr).into_iter().filter(|r| !r.eq_ignore_ascii_case(repo)).collect();
+pub fn near(root: &Path, repo: &str, pr: u32, here: Option<&str>) -> String {
+    let mut others: Vec<String> = names(root, pr).into_iter().filter(|r| !r.eq_ignore_ascii_case(repo)).map(|r| callable(root, &r, pr, here)).collect();
+    others.sort_by_key(|r| r.to_lowercase());
     others.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
     let others: Vec<String> = others.into_iter().take(3).map(|r| format!("{r} #{pr}")).collect();
     if others.is_empty() { "; send it first with twoup add".into() } else { format!("; there is {}. Say which with --repo", others.join(", ")) }

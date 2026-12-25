@@ -662,7 +662,7 @@ fn drop_stale(root: &Path, dir: &Path, d: &Decision) {
 
 /// It still is the answer `reply` gives, and the person still waits for the agent.
 fn counts(root: &Path, repo: &str, pr: u32, d: &Decision) -> bool {
-    cli::look(root, repo, pr).is_ok_and(|now| now.is_some_and(|(is, known)| is == *d && known.gives(d) && known.counts(d)))
+    cli::look(root, repo, pr, None).is_ok_and(|now| now.is_some_and(|(is, known)| is == *d && known.gives(d) && known.counts(d)))
 }
 
 /// What came of an answer.

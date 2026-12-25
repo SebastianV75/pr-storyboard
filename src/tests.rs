@@ -1829,6 +1829,7 @@ fn existing_folders_in_other_capitals_are_read_and_kept_apart() {
         std::fs::create_dir_all(&a).unwrap();
         std::fs::create_dir_all(&b).unwrap();
         let story = |repo: &str| inbox::Story {
+            owner: None,
             repo: repo.into(),
             pr: 5,
             title: repo.into(),
@@ -1856,6 +1857,85 @@ fn existing_folders_in_other_capitals_are_read_and_kept_apart() {
         assert!(inbox::whole(&dir6.0, "Acme/App", 5).is_ok());
         assert_eq!(read_five(&dir6, "Acme/App"), "changes\nBigger");
         assert_eq!(read_five(&dir6, "acme/app"), "waiting");
+    }
+}
+
+#[test]
+fn concurrent_adds_with_proof_leave_one_story_and_keep_requests() {
+    let dir = Dir::new("concurrent-proven");
+    let count = 6;
+    let start = std::sync::Barrier::new(count);
+    let mut revs: Vec<u64> = std::thread::scope(|s| {
+        let adds: Vec<_> = (0..count as u32)
+            .map(|i| {
+                let (dir, start) = (&dir, &start);
+                s.spawn(move || {
+                    let repo = match i % 3 {
+                        0 => "acme/app",
+                        1 => "app",
+                        _ => "Acme/App",
+                    };
+                    let args = strings(&["--repo", repo, "--pr", "5", "--title", &format!("Rev {i}"), "--metric", &format!("Load,10,{i},ms"), "--json"]);
+                    start.wait();
+                    let mut err = Vec::new();
+                    let said: serde_json::Value = serde_json::from_str(&cli::add_from(&args, &dir.0, Some("acme/app"), &mut err).unwrap()).unwrap();
+                    said["revision"].as_u64().unwrap()
+                })
+            })
+            .collect();
+        adds.into_iter().map(|a| a.join().unwrap()).collect()
+    });
+    revs.sort();
+    assert_eq!(revs, (1..=count as u64).collect::<Vec<_>>());
+    let stories = inbox::load_all(&dir.0);
+    assert_eq!((stories.len(), u64::from(stories[0].revision)), (1, count as u64));
+
+    // Concurrent rev-1 request vs `add` with the other name (the folder is of `acme/app`).
+    for (first, second) in [("acme/app", "app"), ("app", "acme/app")] {
+        let dir = Dir::new("race-proven-rev1");
+        let mut err = Vec::new();
+        cli::add_from(&strings(&["--repo", first, "--pr", "5", "--title", "First", "--metric", "Load,2,1,ms"]), &dir.0, Some("acme/app"), &mut err).unwrap();
+        let root = dir.0.clone();
+        let (thread_tx, thread_rx) = std::sync::mpsc::channel();
+        struct Clear;
+        impl Drop for Clear {
+            fn drop(&mut self) {
+                cli::BEFORE_KEEP.with(|f| f.borrow_mut().take());
+            }
+        }
+        let _clear = Clear;
+        let first_owned = first.to_owned();
+        cli::BEFORE_KEEP.with(|f| {
+            *f.borrow_mut() = Some(Box::new(move || {
+                let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+                let (r, first) = (root.clone(), first_owned.clone());
+                let t = std::thread::spawn(move || {
+                    let at = inbox::folder(&r, &first, 5);
+                    ready_tx.send(()).unwrap();
+                    inbox::answer(&at, Some(&about_five(None, 1, &["Bigger"])))
+                });
+                ready_rx.recv().unwrap();
+                thread_tx.send(t).unwrap();
+            }));
+        });
+        let added = cli::add_from(&strings(&["--repo", second, "--pr", "5", "--title", "Second", "--metric", "Load,2,0.5,ms"]), &dir.0, Some("acme/app"), &mut err);
+        let answered = thread_rx.recv().unwrap().join().unwrap();
+        drop(_clear);
+        match (added, answered) {
+            (Ok(_), Err(e)) => {
+                assert!(e.to_string().contains("changed in the meantime"), "{first}/{second}: {e}");
+                assert_eq!(inbox::load_all(&dir.0).len(), 1);
+            }
+            (Err(e), Ok(())) => {
+                assert!(e.contains("has a request you haven't read"), "{first}/{second}: {e}");
+                let (mut out, mut err2) = (Vec::new(), Vec::new());
+                cli::hand_over_from(&strings(&["--repo", second, "--pr", "5"]), &dir.0, Some("acme/app"), &mut out, &mut err2).unwrap();
+                assert_eq!(String::from_utf8(out).unwrap().trim_end(), "changes\nBigger");
+                assert_eq!(inbox::load_all(&dir.0).len(), 1);
+            }
+            (Ok(_), Ok(())) => panic!("{first}/{second}: both add and rev-1 request succeeded"),
+            (Err(a), Err(b)) => panic!("{first}/{second}: both failed: add={a}, answer={b}"),
+        }
     }
 }
 

@@ -441,6 +441,7 @@ fn perf_inbox_200_stories_and_memory() {
     for i in 0..200u32 {
         let repo = ["harbor-web", "harbor-api", "harbor-mobile", "harbor-worker"][(i % 4) as usize];
         let s = Story {
+            owner: None,
             repo: repo.into(),
             pr: 3000 + i,
             title: format!("Story #{i}: improve checkout step"),
@@ -502,6 +503,7 @@ fn perf_inbox_200_stories_and_memory() {
         std::fs::write(folder.join("before-1.png"), rune::encode_png_rgba8(w, h, &b_rgba).unwrap()).unwrap();
         std::fs::write(folder.join("after-1.png"), rune::encode_png_rgba8(w, h, &a_rgba).unwrap()).unwrap();
         let s = Story {
+            owner: None,
             repo: "harbor-web".into(),
             pr: 4000 + i,
             title: format!("Large capture PR #{i}"),

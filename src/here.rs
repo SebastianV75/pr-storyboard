@@ -95,6 +95,27 @@ pub fn same(a: &str, b: &str) -> bool {
 
 /// The repository that pull requests from `at` go to, by its remotes. In a fork that is the original.
 pub fn repo(at: &Path) -> Option<String> {
+    name(&address_in(at)?)
+}
+
+/// The same, as proof of whose a short name is: nothing unless it is on GitHub.
+pub fn owner(at: &Path) -> Option<String> {
+    name(&address_in(at).filter(|url| on_github(url))?)
+}
+
+/// Whether an address is on GitHub, also by an alias for it in the SSH settings, such as `github-work`.
+fn on_github(url: &str) -> bool {
+    let (ssh, host) = match url.split_once("://") {
+        Some((scheme, rest)) => (scheme == "ssh", rest.split('/').next().unwrap_or_default()),
+        None => (true, url.split(':').next().unwrap_or_default()),
+    };
+    let host = host.rsplit('@').next().unwrap_or_default().split(':').next().unwrap_or_default().to_lowercase();
+    let alias = host.strip_prefix("github.com").or(host.strip_prefix("github")).is_some_and(|rest| rest.starts_with(['-', '_']) && !rest.contains('.'));
+    ["github.com", "www.github.com", "ssh.github.com"].contains(&host.as_str()) || ssh && alias
+}
+
+/// The address of that repository.
+fn address_in(at: &Path) -> Option<String> {
     let out = Command::new("git")
         .arg("-C")
         .arg(at)
@@ -107,20 +128,23 @@ pub fn repo(at: &Path) -> Option<String> {
     let of = |key: String| {
         said.lines()
             .find_map(|l| l.strip_prefix(&key)?.strip_prefix(' '))
+            .map(str::to_owned)
     };
+    let fine = |url: &String| name(url).is_some();
     // What was chosen in GitHub CLI, if it ever asked.
     let chosen = said
         .lines()
         .find_map(|l| l.split_once(".gh-resolved "))
         .and_then(|(remote, what)| match what {
-            "base" => name(of(format!("{remote}.url"))?),
-            other if other.matches('/').count() >= 2 => name(&format!("https://{other}")),
-            other => name(&format!("https://github.com/{other}")),
-        });
+            "base" => of(format!("{remote}.url")),
+            other if other.matches('/').count() >= 2 => Some(format!("https://{other}")),
+            other => Some(format!("https://github.com/{other}")),
+        })
+        .filter(fine);
     chosen.or_else(|| {
         ["upstream", "origin"]
             .iter()
-            .find_map(|r| name(of(format!("remote.{r}.url"))?))
+            .find_map(|r| of(format!("remote.{r}.url")).filter(fine))
     })
 }
 
@@ -272,6 +296,26 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn only_a_repository_on_github_says_whose_a_short_name_is() {
+        for url in ["https://github.com/a/b", "http://user:pass@github.com/a/b.git", "git@github.com:a/b", "ssh://git@ssh.github.com:443/a/b", "git@github-work:a/b.git", "ssh://git@github.com-work/a/b", "git@GitHub.com:a/b"] {
+            assert!(on_github(url), "{url}");
+        }
+        for url in ["https://gitlab.com/a/b", "git@gitlab.com:github.com/b", "https://github.example.com/a/b", "https://github-work/a/b", "git@github-work.example.com:a/b", "git@github.com-x.example.com:a/b", "git@work:a/b", "/srv/github.com/a/b", "git@githubs:a/b"] {
+            assert!(!on_github(url), "{url}");
+        }
+        let d = Dir::new("owner");
+        d.git(&["init", "-q"]);
+        assert_eq!(owner(&d.0), None);
+        d.git(&["remote", "add", "origin", "https://github.com/me/shop"]);
+        assert_eq!(owner(&d.0).as_deref(), Some("me/shop"));
+        // A fork of what is somewhere else isn't told from its copy on GitHub.
+        d.git(&["remote", "add", "upstream", "https://gitlab.com/acme/shop"]);
+        assert_eq!((repo(&d.0).as_deref(), owner(&d.0)), (Some("acme/shop"), None));
+        d.git(&["remote", "set-url", "upstream", "git@github-work:acme/shop.git"]);
+        assert_eq!(owner(&d.0).as_deref(), Some("acme/shop"));
     }
 
     #[test]

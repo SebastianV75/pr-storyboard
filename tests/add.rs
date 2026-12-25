@@ -216,3 +216,451 @@ echo '{{"revision":0,"verdict":"approved","requests":[],"repo":"Acme/App"}}' >'{
     assert!(dirs[0].path().join("story.json").is_file() && dirs[0].path().join("after-1.png").is_file());
     assert_eq!((home.reply("acme/app"), home.reply("Acme/App")), ("waiting".into(), "waiting".into()));
 }
+
+/// An inbox and the folders agents work in, each a checkout with its remotes.
+struct Desk(Home);
+
+impl Desk {
+    fn new(name: &str, checkouts: &[(&str, &[(&str, &str)])]) -> Desk {
+        let home = Home(std::env::temp_dir().join(format!("twoup-add-{name}-{}", std::process::id())));
+        let _ = fs::remove_dir_all(&home.0);
+        fs::create_dir_all(home.0.join("inbox")).unwrap();
+        for (folder, remotes) in checkouts {
+            let at = home.0.join(folder);
+            fs::create_dir_all(&at).unwrap();
+            let git = |args: &[&str]| assert!(Command::new("git").arg("-C").arg(&at).args(args).status().unwrap().success());
+            if !remotes.is_empty() {
+                git(&["init", "-q"]);
+            }
+            for (name, url) in *remotes {
+                git(&["remote", "add", name, url]);
+            }
+        }
+        Desk(home)
+    }
+
+    fn at(&self, folder: &str) -> PathBuf {
+        self.0.0.join("inbox").join(folder)
+    }
+
+    fn command(&self, from: &str, args: &[&str]) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_twoup"));
+        c.args(args).env("TWOUP_DIR", self.0.0.join("inbox")).env("TWOUP_GH", "off").env("TWOUP_T3", "off").env("HOME", &self.0.0).current_dir(self.0.0.join(from));
+        c
+    }
+
+    /// The exit code, the answer and what else it says.
+    fn run(&self, from: &str, args: &[&str]) -> (i32, String, String) {
+        let o = self.command(from, args).output().unwrap();
+        let text = |v| String::from_utf8(v).unwrap().trim_end().to_owned();
+        (o.status.code().unwrap(), text(o.stdout), text(o.stderr))
+    }
+
+    fn add(&self, from: &str, repo: &str) -> (i32, String, String) {
+        self.run(from, &["add", "--repo", repo, "--pr", "5", "--title", "New", "--metric", "Load,2,1,ms"])
+    }
+
+    fn reply(&self, from: &str, repo: &str) -> (i32, String, String) {
+        self.run(from, &["reply", "--repo", repo, "--pr", "5"])
+    }
+
+    /// A story that was already there, with a request about it unless it is empty.
+    fn story(&self, folder: &str, repo: &str, request: &str) {
+        fs::create_dir_all(self.at(folder)).unwrap();
+        let story = format!(r#"{{"repo":"{repo}","pr":5,"title":"Old","ask":"","agent":"a","revision":1,"added":1,"before":null,"after":null,"regions":[],"named":false,"metrics":[{{"name":"Load","before":9.0,"after":1.0,"unit":"ms"}}]}}"#);
+        fs::write(self.at(folder).join("story.json"), story).unwrap();
+        if !request.is_empty() {
+            fs::write(self.at(folder).join("decision.json"), format!(r#"{{"revision":1,"verdict":"changes","requests":["{request}"]}}"#)).unwrap();
+        }
+    }
+
+    /// A request about a pull request nobody sent evidence for.
+    fn asked(&self, folder: &str, repo: &str, request: &str) {
+        fs::create_dir_all(self.at(folder)).unwrap();
+        fs::write(self.at(folder).join("decision.json"), format!(r#"{{"revision":0,"verdict":"changes","requests":["{request}"],"repo":"{repo}"}}"#)).unwrap();
+    }
+
+    /// The story in `folder` was sent from a checkout of `repo`.
+    fn owned(&self, folder: &str, repo: &str) {
+        let file = self.at(folder).join("story.json");
+        let story = fs::read_to_string(&file).unwrap().replacen('{', &format!(r#"{{"owner":"{repo}","#), 1);
+        fs::write(file, story).unwrap();
+    }
+
+    /// GitHub said that the story in `folder` is of `repo`.
+    fn said(&self, folder: &str, repo: &str) {
+        fs::write(self.at(folder).join("there.json"), format!(r#"{{"repo":"{repo}","state":"Open","since":1}}"#)).unwrap();
+    }
+
+    /// The story in `folder` is the one from before, and nobody read its request.
+    fn untouched(&self, folder: &str) {
+        let story = fs::read_to_string(self.at(folder).join("story.json")).unwrap();
+        assert!(story.contains(r#""title":"Old""#), "{folder}: {story}");
+        assert!(!self.at(folder).join("wake.json").exists(), "{folder} was read");
+    }
+
+    /// Runs the command that a message says to run, from the same folder.
+    fn follow(&self, from: &str, message: &str) -> (i32, String, String) {
+        let command = message.split("twoup reply ").nth(1).unwrap_or_else(|| panic!("no command in {message}")).lines().next().unwrap();
+        let args: Vec<_> = std::iter::once("reply").chain(command.split(' ')).filter(|a| !["--wait", "600"].contains(a)).collect();
+        self.run(from, &args)
+    }
+}
+
+const ACME: &[(&str, &str)] = &[("origin", "git@github.com:acme/app.git")];
+const BETA: &[(&str, &str)] = &[("origin", "https://github.com/beta/app.git")];
+const FORK: &[(&str, &str)] = &[("origin", "https://github.com/me/app.git"), ("upstream", "https://github.com/acme/app.git")];
+
+#[test]
+fn the_short_and_the_whole_name_are_one_story_in_its_checkout() {
+    for (first, second, folder) in [("acme/app", "app", "acme_app-5"), ("app", "acme/app", "app-5"), ("Acme/App", "APP", "Acme_App-5")] {
+        for remotes in [ACME, FORK, &[("origin", "git@github-work:acme/app.git")]] {
+            let d = Desk::new("one", &[("co", remotes)]);
+            // Nothing is there yet, so it is saved by the name the agent gave.
+            let (code, said, _) = d.add("co", first);
+            assert!(code == 0 && said.contains(&format!("Added {first} #5, revision 1.")), "{said}");
+            fs::write(d.at(folder).join("decision.json"), r#"{"revision":1,"verdict":"changes","requests":["Bigger"]}"#).unwrap();
+            let (code, _, refused) = d.run("co", &["add", "--repo", second, "--pr", "5", "--metric", "Load,3,1,ms"]);
+            assert!(code == 1 && refused.contains("Bigger"), "{first}, {second}: {refused}");
+            assert_eq!(d.follow("co", &refused).1, "changes\nBigger");
+            assert_eq!(d.reply("co", second), (0, "changes\nBigger".into(), String::new()));
+            let (code, said, note) = d.run("co", &["add", "--repo", second, "--pr", "5", "--metric", "Load,3,1,ms"]);
+            assert!(code == 0 && note.is_empty() && said.contains(&format!("Added {first} #5, revision 2.")), "{said}{note}");
+            assert_eq!(d.follow("co", &said).1, "waiting");
+        }
+    }
+}
+
+#[test]
+fn a_folder_that_is_no_repository_proves_nothing() {
+    // Sending something of acme from the folder that has all the projects doesn't make every `app` acme's.
+    let d = Desk::new("projects", &[("work", &[])]);
+    assert_eq!(d.run("work", &["add", "--repo", "acme/app", "--pr", "9", "--title", "T", "--metric", "Load,2,1,ms"]).0, 0);
+    d.story("beta_app-5", "beta/app", "For beta");
+    assert_eq!(d.reply("work", "app").1, "changes\nFor beta");
+    d.story("acme_app-5", "acme/app", "For acme");
+    let (code, _, e) = d.reply("work", "app");
+    assert!(code == 1 && e.contains("acme/app or beta/app"), "{e}");
+    assert_eq!(d.add("work", "app").0, 1);
+    d.untouched("acme_app-5");
+    // The same when the folder has another repository by now.
+    let d = Desk::new("renamed", &[("co", ACME)]);
+    assert_eq!(d.run("co", &["add", "--repo", "acme/app", "--pr", "9", "--title", "T", "--metric", "Load,2,1,ms"]).0, 0);
+    assert!(Command::new("git").arg("-C").arg(d.0.0.join("co")).args(["remote", "set-url", "origin", "https://github.com/acme/other"]).status().unwrap().success());
+    d.story("app-5", "app", "For app");
+    let (code, _, e) = d.reply("co", "acme/app");
+    assert!(code == 1 && e.contains("note: app #5 has an unread request"), "{e}");
+    d.untouched("app-5");
+}
+
+#[test]
+fn a_fork_is_the_repository_its_pull_requests_go_to() {
+    let d = Desk::new("fork", &[("fork", FORK)]);
+    d.story("app-5", "app", "For acme");
+    let (code, _, e) = d.reply("fork", "me/app");
+    assert!(code == 1 && e.contains("me/app #5 is not in the inbox"), "{e}");
+    assert!(d.add("fork", "me/app").1.contains("Added me/app #5, revision 1."));
+    d.untouched("app-5");
+    assert_eq!(d.reply("fork", "app").1, "changes\nFor acme");
+    // The same from the folder that did send it.
+    let d = Desk::new("fork-sent", &[("fork", FORK)]);
+    assert!(d.add("fork", "app").1.contains("Added app #5, revision 1."));
+    assert!(d.add("fork", "me/app").1.contains("Added me/app #5, revision 1."));
+    // A request without evidence stops the first one.
+    let d = Desk::new("fork-asked", &[("fork", FORK)]);
+    d.asked("acme_app-5", "acme/app", "Fix the checks");
+    let (code, _, e) = d.add("fork", "app");
+    assert!(code == 1 && e.contains("Fix the checks"), "{e}");
+    assert_eq!(d.follow("fork", &e).1, "changes\nFix the checks");
+    assert!(!d.at("app-5").exists() && !d.at("me_app-5").exists());
+}
+
+#[test]
+fn a_repository_that_is_not_on_github_proves_nothing() {
+    for url in ["/srv/git/app", "https://gitlab.com/acme/app.git", "https://github.acme.com/acme/app"] {
+        let d = Desk::new("elsewhere", &[("co", &[("origin", url)])]);
+        assert!(d.add("co", "app").1.contains("Added app #5, revision 1."), "{url}");
+        d.story("acme_app-5", "acme/app", "For acme");
+        let (code, said, note) = d.reply("co", "app");
+        assert_eq!((code, said.as_str()), (2, "waiting"), "{url}");
+        assert!(note.contains("acme/app #5 has an unread request"), "{url}: {note}");
+        d.untouched("acme_app-5");
+    }
+}
+
+#[test]
+fn a_story_known_to_be_of_one_repository_is_nobody_elses() {
+    for (request, github) in [("For acme", true), ("", true), ("For acme", false), ("", false)] {
+        let d = Desk::new("said", &[("beta", BETA), ("none", &[])]);
+        d.story("app-5", "app", request);
+        if github {
+            // It counts more than the folder it was sent from, which is neither of these.
+            d.owned("app-5", "me/app");
+            d.said("app-5", "acme/app");
+        } else {
+            d.owned("app-5", "acme/app");
+        }
+        let (code, _, e) = d.reply("beta", "app");
+        assert!(code == 1 && e.contains("beta/app #5 is not in the inbox; there is acme/app #5"), "{e}");
+        // The short name would be the other one's, so this one gets its whole name.
+        let (code, said, note) = d.add("beta", "app");
+        assert!(code == 0 && said.contains("Added beta/app #5, revision 1."), "{said}");
+        assert_eq!(d.follow("beta", &said).1, "waiting");
+        d.untouched("app-5");
+        assert_eq!(note.is_empty(), request.is_empty(), "{note}");
+        if !request.is_empty() {
+            // What it says to run works from there too, and is of acme by its name.
+            assert_eq!(d.follow("beta", &note).1, "changes\nFor acme");
+        }
+        assert!(d.add("none", "acme/app").1.contains("Added app #5, revision 2."));
+    }
+}
+
+#[test]
+fn a_short_name_sent_from_one_checkout_is_not_taken_from_another() {
+    for (mine, other) in [("acme", "beta"), ("beta", "acme")] {
+        for second in ["app".to_owned(), format!("{other}/app")] {
+            let d = Desk::new("crossed", &[("acme", ACME), ("beta", BETA)]);
+            assert!(d.add(mine, "app").1.contains("Added app #5, revision 1."));
+            let request = r#"{"revision":1,"verdict":"changes","requests":["Not yours"]}"#;
+            fs::write(d.at("app-5/decision.json"), request).unwrap();
+            let before = fs::read(d.at("app-5/story.json")).unwrap();
+            let (code, said, e) = d.reply(other, &second);
+            assert!(code == 1 && said.is_empty() && e.contains(&format!("--repo {mine}/app --pr 5")), "{e}");
+            let (code, said, _) = d.add(other, &second);
+            assert!(code == 0 && said.contains(&format!("Added {other}/app #5, revision 1.")), "{said}");
+            assert_eq!(fs::read(d.at("app-5/story.json")).unwrap(), before);
+            assert!(!d.at("app-5/wake.json").exists());
+            // The one that sent it goes on under either name, and it stays its own.
+            assert_eq!(d.reply(mine, "app").1, "changes\nNot yours");
+            for (n, name) in [format!("{mine}/app"), "app".into()].iter().enumerate() {
+                let metric = format!("Load,{},1,ms", n + 3);
+                let (_, said, e) = d.run(mine, &["add", "--repo", name, "--pr", "5", "--metric", &metric]);
+                assert!(said.contains(&format!("Added app #5, revision {}.", n + 2)), "{said}{e}");
+            }
+            assert!(fs::read_to_string(d.at("app-5/story.json")).unwrap().contains(&format!(r#""owner": "{mine}/app""#)));
+        }
+    }
+}
+
+#[test]
+fn a_fork_keeps_its_story_when_github_says_where_the_pull_request_is() {
+    // Without `upstream`, nothing in the fork tells that its pull requests go to acme/app.
+    let d = Desk::new("fork-told", &[("fork", &[("origin", "https://github.com/me/app.git")]), ("acme", ACME), ("beta", BETA)]);
+    let (_, said, _) = d.add("fork", "app");
+    assert!(said.contains("Added app #5, revision 1.") && said.contains("twoup reply --repo app --pr 5"), "{said}");
+    let mut wait = d.command("fork", &["reply", "--repo", "app", "--pr", "5", "--wait", "60"]);
+    let wait = wait.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    // The window finds the pull request while the agent waits, and then the person answers.
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    d.said("app-5", "acme/app");
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    fs::write(d.at("app-5/decision.json"), r#"{"revision":1,"verdict":"changes","requests":["Bigger"]}"#).unwrap();
+    // Another repository called the same neither reads it nor writes over it.
+    let story = fs::read(d.at("app-5/story.json")).unwrap();
+    for name in ["app", "beta/app"] {
+        let (code, said, e) = d.reply("beta", name);
+        assert!(code == 1 && said.is_empty() && e.contains("--repo acme/app --pr 5"), "{e}");
+    }
+    let (_, said, _) = d.add("beta", "app");
+    assert!(said.contains("Added beta/app #5, revision 1."), "{said}");
+    assert_eq!(fs::read(d.at("app-5/story.json")).unwrap(), story);
+
+    let o = wait.wait_with_output().unwrap();
+    assert_eq!((o.status.code(), String::from_utf8_lossy(&o.stdout).as_ref()), (Some(0), "changes\nBigger\n"), "{}", String::from_utf8_lossy(&o.stderr));
+    let (_, said, e) = d.run("fork", &["add", "--repo", "app", "--pr", "5", "--metric", "Load,3,1,ms"]);
+    assert!(said.contains("Added app #5, revision 2.") && said.contains("twoup reply --repo app --pr 5"), "{said}{e}");
+    assert_eq!(d.follow("fork", &said).1, "waiting");
+    assert!(!d.at("me_app-5").exists() && !d.at("acme_app-5").exists());
+    // By the whole name, it is of the repository GitHub says.
+    assert_eq!(d.reply("acme", "acme/app").1, "waiting");
+    assert!(d.reply("fork", "me/app").2.contains("me/app #5 is not in the inbox"));
+}
+
+#[test]
+fn the_address_of_a_pull_request_says_whose_a_short_name_is() {
+    let d = Desk::new("address", &[("beta", BETA)]);
+    d.story("app-5", "app", "For beta");
+    d.owned("app-5", "beta/app");
+    let which = ["--repo", "app", "--pr", "https://github.com/acme/app/pull/5"];
+    let (code, said, e) = d.run("beta", &[&["reply"][..], &which].concat());
+    assert!(code == 1 && said.is_empty() && e.contains("acme/app #5 is not in the inbox"), "{said}{e}");
+    let (_, said, e) = d.run("beta", &[&["add"][..], &which, &["--title", "New", "--metric", "Load,2,1,ms"]].concat());
+    assert!(said.contains("Added acme/app #5, revision 1."), "{said}{e}");
+    d.untouched("app-5");
+}
+
+#[test]
+fn the_pull_request_of_the_branch_says_whose_a_short_name_is() {
+    let d = Desk::new("branch", &[("beta", BETA)]);
+    d.story("app-5", "app", "For beta");
+    d.owned("app-5", "beta/app");
+    let bin = d.0.0.join("bin");
+    fs::create_dir(&bin).unwrap();
+    std::os::unix::fs::symlink(concat!(env!("CARGO_MANIFEST_DIR"), "/src/fixtures/github/gh"), bin.join("gh")).unwrap();
+    fs::write(bin.join("view.json"), r#"{"number":5,"title":"New","url":"https://github.com/acme/app/pull/5","state":"OPEN"}"#).unwrap();
+    let run = |args: &[&str]| {
+        let o = d.command("beta", args).env("TWOUP_GH", bin.join("gh")).output().unwrap();
+        (o.status.code(), String::from_utf8(o.stdout).unwrap(), String::from_utf8(o.stderr).unwrap())
+    };
+    let (code, said, e) = run(&["reply", "--repo", "app"]);
+    assert!(code == Some(1) && said.is_empty() && e.contains("acme/app #5 is not in the inbox"), "{said}{e}");
+    let (_, said, e) = run(&["add", "--repo", "app", "--metric", "Load,2,1,ms"]);
+    assert!(said.contains("Added acme/app #5, revision 1."), "{said}{e}");
+    d.untouched("app-5");
+}
+
+#[test]
+fn an_old_story_with_a_short_name_is_of_nobody_known() {
+    for (from, whole) in [("acme", "acme/app"), ("beta", "beta/app")] {
+        let d = Desk::new("old", &[("acme", ACME), ("beta", BETA)]);
+        d.story("app-5", "app", "Whose?");
+        let (code, _, e) = d.reply(from, whole);
+        assert!(code == 1 && e.contains("note: app #5 has an unread request"), "{e}");
+        let (_, said, note) = d.add(from, whole);
+        assert!(said.contains(&format!("Added {whole} #5, revision 1.")), "{said}");
+        d.untouched("app-5");
+        // By its short name it is found as always, and sending more doesn't make it of this checkout.
+        assert_eq!(d.follow(from, &note).1, "changes\nWhose?");
+        assert!(d.add(from, "app").1.contains("Added app #5, revision 2."));
+        assert!(!fs::read_to_string(d.at("app-5/story.json")).unwrap().contains("owner"));
+    }
+}
+
+#[test]
+fn without_proof_each_name_keeps_its_own_and_a_note_tells_of_the_other() {
+    let d = Desk::new("unproven", &[("none", &[]), ("acme", ACME)]);
+    d.story("app-5", "app", "For app");
+    let (code, _, e) = d.reply("none", "acme/app");
+    assert!(code == 1 && e.contains("note: app #5 has an unread request"), "{e}");
+    let (code, said, note) = d.add("none", "acme/app");
+    assert!(code == 0 && said.contains("Added acme/app #5, revision 1."), "{said}");
+    d.untouched("app-5");
+    assert_eq!(d.follow("none", &note), (0, "changes\nFor app".into(), String::new()));
+    // The other way around.
+    let d = Desk::new("unproven-short", &[("none", &[]), ("acme", ACME)]);
+    d.story("beta_app-5", "beta/app", "For beta");
+    let (code, said, note) = d.add("none", "app");
+    assert!(code == 0 && said.contains("Added app #5, revision 1.") && note.contains("--repo beta/app"), "{said}{note}");
+    d.untouched("beta_app-5");
+    // Known to be acme's, it never gets what is of beta.
+    let d = Desk::new("of-beta", &[("acme", ACME)]);
+    d.asked("beta_app-5", "beta/app", "For beta");
+    let (code, _, e) = d.reply("acme", "app");
+    assert!(code == 1 && e.contains("note: beta/app #5 has an unread request"), "{e}");
+    let (code, said, note) = d.add("acme", "app");
+    assert!(code == 0 && said.contains("Added app #5") && note.contains("--repo beta/app"), "{said}{note}");
+    assert!(!d.at("beta_app-5/wake.json").exists());
+}
+
+#[test]
+fn a_story_that_was_split_gives_what_was_asked_of_either_part() {
+    for asked in ["app", "acme/app"] {
+        let d = Desk::new("split", &[("acme", ACME)]);
+        d.story("app-5", "app", "In the short one");
+        d.owned("app-5", "acme/app");
+        d.story("acme_app-5", "acme/app", "In the whole one");
+        let (code, _, refused) = d.add("acme", asked);
+        assert!(code == 1 && refused.contains("In the whole one"), "{refused}");
+        let (_, said, note) = d.reply("acme", asked);
+        assert_eq!(said, "changes\nIn the whole one");
+        // Read already, so it isn't what stops the next one.
+        let (code, _, refused) = d.add("acme", asked);
+        assert!(code == 1 && refused.contains("In the short one"), "{refused}");
+        assert_eq!(d.follow("acme", &note).1, "changes\nIn the short one");
+        assert!(d.add("acme", asked).1.contains("Added acme/app #5, revision 2."));
+        assert!(d.at("app-5/story.json").is_file());
+    }
+    // A request made before the window had the evidence doesn't split it.
+    let d = Desk::new("not-split", &[("acme", ACME)]);
+    d.story("app-5", "app", "");
+    d.said("app-5", "acme/app");
+    d.asked("acme_app-5", "acme/app", "Fix the checks");
+    assert!(d.add("acme", "acme/app").2.contains("Fix the checks"));
+    assert_eq!(d.reply("acme", "acme/app").1, "changes\nFix the checks");
+    assert!(d.add("acme", "acme/app").1.contains("Added app #5, revision 2."));
+}
+
+#[test]
+fn waiting_asks_git_once() {
+    let d = Desk::new("git", &[("co", ACME)]);
+    d.story("app-5", "app", "");
+    let bin = d.0.0.join("bin");
+    fs::create_dir(&bin).unwrap();
+    let path = std::env::var("PATH").unwrap();
+    fs::write(bin.join("git"), format!("#!/bin/sh\necho >>'{0}/asked'\nPATH='{path}' exec git \"$@\"\n", d.0.0.display())).unwrap();
+    fs::set_permissions(bin.join("git"), fs::Permissions::from_mode(0o755)).unwrap();
+    let o = d.command("co", &["reply", "--repo", "app", "--pr", "5", "--wait", "2"]).env("PATH", format!("{}:{path}", bin.display())).output().unwrap();
+    assert_eq!(String::from_utf8(o.stdout).unwrap(), "waiting\n");
+    assert_eq!(fs::read_to_string(d.0.0.join("asked")).unwrap().lines().count(), 1);
+}
+
+#[test]
+fn name_change_during_captures_aborts_without_losing_unread_request() {
+    let home = Home(std::env::temp_dir().join(format!("twoup-add-changed-{}", std::process::id())));
+    let inbox = home.0.join("inbox");
+    fs::create_dir_all(&inbox).unwrap();
+    fs::write(home.0.join("page.html"), "<p>Pay</p>").unwrap();
+    // Seed `app-5` proven to be `acme/app` via `there.json`.
+    let first = home.twoup(&["add", "--repo", "app", "--pr", "5", "--title", "First", "--metric", "Load,2,1,ms"]);
+    assert!(first.status.success(), "{}", String::from_utf8_lossy(&first.stderr));
+    let short_dir = inbox.join("app-5");
+    fs::write(short_dir.join("there.json"), r#"{"repo":"acme/app","state":"Open","since":1}"#).unwrap();
+    let full_dir = inbox.join("acme_app-5");
+    // While `add --repo acme/app` takes captures (started on `app-5`), an unread request lands in `app-5`
+    // AND `acme_app-5/story.json` appears so re-resolving gives a different name (`acme/app`).
+    let browser = format!(
+        r#"#!/bin/sh
+for a; do case $a in --screenshot=*) cp '{}/assets/icon/twoup.png' "${{a#--screenshot=}}" ;; esac; done
+echo '{{"revision":1,"verdict":"changes","requests":["Keep this"]}}' >'{}/decision.json'
+mkdir -p '{}'
+echo '{{"repo":"acme/app","pr":5,"title":"Other","ask":"","agent":"a","revision":1,"added":1,"before":null,"after":null,"regions":[],"named":false,"metrics":[{{"name":"Load","before":2.0,"after":1.0,"unit":"ms","up":false}}]}}' >'{}/story.json'
+"#,
+        env!("CARGO_MANIFEST_DIR"),
+        short_dir.display(),
+        full_dir.display(),
+        full_dir.display()
+    );
+    fs::write(home.0.join("browser"), browser).unwrap();
+    fs::set_permissions(home.0.join("browser"), fs::Permissions::from_mode(0o755)).unwrap();
+
+    let page = home.0.join("page.html");
+    let added = home.twoup(&["add", "--repo", "acme/app", "--pr", "5", "--title", "Second", "--after", page.to_str().unwrap()]);
+    assert!(!added.status.success(), "must abort when resolved name changes during captures");
+    assert!(!short_dir.join("after-2.png").exists(), "new capture must be cleaned up");
+    let raw = fs::read_to_string(short_dir.join("story.json")).unwrap();
+    assert!(raw.contains("\"revision\": 1"), "original story must not be overwritten: {raw}");
+    assert_eq!(home.reply("app"), "changes\nKeep this");
+}
+
+#[test]
+fn ambiguous_requests_during_captures_stop_short_name_add() {
+    let home = Home(std::env::temp_dir().join(format!("twoup-add-ambig-{}", std::process::id())));
+    let a = home.0.join("inbox/acme_app-5");
+    let b = home.0.join("inbox/other_app-5");
+    fs::create_dir_all(&home.0).unwrap();
+    fs::write(home.0.join("page.html"), "<p>Pay</p>").unwrap();
+    // While `add --repo app` captures without proof, two repos with the same short name get rev-0 requests.
+    let browser = format!(
+        r#"#!/bin/sh
+for a; do case $a in --screenshot=*) cp '{}/assets/icon/twoup.png' "${{a#--screenshot=}}" ;; esac; done
+mkdir -p '{}' '{}'
+echo '{{"revision":0,"verdict":"changes","requests":["A"],"repo":"acme/app"}}' >'{}/decision.json'
+echo '{{"revision":0,"verdict":"changes","requests":["B"],"repo":"other/app"}}' >'{}/decision.json'
+"#,
+        env!("CARGO_MANIFEST_DIR"),
+        a.display(),
+        b.display(),
+        a.display(),
+        b.display()
+    );
+    fs::write(home.0.join("browser"), browser).unwrap();
+    fs::set_permissions(home.0.join("browser"), fs::Permissions::from_mode(0o755)).unwrap();
+
+    let page = home.0.join("page.html");
+    let added = home.twoup(&["add", "--repo", "app", "--pr", "5", "--title", "T", "--after", page.to_str().unwrap()]);
+    assert!(!added.status.success(), "ambiguous add must fail");
+    let stderr = String::from_utf8_lossy(&added.stderr);
+    assert!(stderr.contains("acme/app") && stderr.contains("other/app"), "stderr: {stderr}");
+    assert!(!home.0.join("inbox/app-5").exists(), "temp short folder must be cleaned up");
+}
