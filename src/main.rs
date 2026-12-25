@@ -1128,14 +1128,17 @@ impl App {
 
     /// Whether this answer still counts, by what the window knows of the PR.
     fn counts(&self, story: Option<&Story>, g: Option<&Pull>, d: &Decision) -> bool {
-        let got = match (story, g) {
-            (_, Some(g)) if !g.mine => Got::OnGitHub,
-            (Some(s), _) => wake::got(&inbox::folder(&self.root, &s.repo, s.pr), d),
-            (None, Some(g)) => wake::got(&inbox::folder(&self.root, &g.repo, g.number), d),
-            (None, None) => Got::No,
+        let dir = match (story, g) {
+            (Some(s), _) => Some(inbox::folder(&self.root, &s.repo, s.pr)),
+            (None, g) => g.map(|g| inbox::folder(&self.root, &g.repo, g.number)),
         };
+        let got = match g {
+            Some(g) if !g.mine => Got::OnGitHub,
+            _ => dir.as_ref().map_or(Got::No, |dir| wake::got(dir, d)),
+        };
+        let since = dir.and_then(|dir| wake::got_at(&dir, d));
         // Out of the list the answer stays, until `end` hears that it was merged or closed.
-        Known { revision: story.map_or(0, |s| s.revision), head: g.map(|g| Some(g.head_sha.clone())).ok_or(()), ended: false, got }.counts(d)
+        Known { revision: story.map_or(0, |s| s.revision), head: g.map(|g| Some(g.head_sha.clone())).ok_or(()), ended: false, got, since }.counts(d)
     }
 
     /// The kind of evidence being read. Code or checks that opened by themselves, because there was

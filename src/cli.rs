@@ -652,6 +652,7 @@ pub fn look(root: &Path, repo: &str, pr: u32) -> Result<Option<(Decision, Known)
         head: listed.map(|g| g.map(|g| g.head_sha)),
         ended: inbox::over(root, whole, pr).is_some(),
         got,
+        since: wake::got_at(&dir, &d),
     };
     Ok(Some((d, known)))
 }

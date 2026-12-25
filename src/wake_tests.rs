@@ -911,3 +911,132 @@ fn undoing_a_second_request_after_a_push_does_not_bring_back_one_that_was_answer
     s.undo();
     assert_eq!((s.group(at), s.asked[at].len(), reply_4(&f).as_str()), (Some(crate::flow::Group::Decide), 0, "waiting"));
 }
+
+/// PR 4 asked for changes in the window, with evidence or without it.
+fn asked_on_4(f: &Fake, evidence: bool) -> (crate::App, github::Inbox, usize, PathBuf) {
+    if evidence {
+        add_4(f).unwrap();
+    }
+    let i = f.inbox();
+    let mut s = f.app();
+    s.receive(inbox::load_all(&f.0));
+    listed_4(f, &mut s, &i);
+    let at = crate::github::tests::row(&s, 4);
+    s.open(at);
+    ask_4(&mut s, "Change the title");
+    (s, i, at, inbox::folder(&f.0, "SebastianV75/twoup", 4))
+}
+
+fn push_to_4(f: &Fake, s: &mut crate::App, i: &mut github::Inbox, head: &str) {
+    i.pulls.iter_mut().find(|p| p.number == 4).unwrap().head_sha = head.into();
+    listed_4(f, s, i);
+}
+
+/// A `t3` whose thread "made" made PR 4.
+fn t3_for_4(f: &Fake) {
+    std::os::unix::fs::symlink(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/fixtures/t3/t3"), f.0.join("t3")).unwrap();
+    f.set("threads.json", &MADE.replace("ana/shop", "SebastianV75/twoup").replace("Ana/shop", "SebastianV75/twoup").replace("\"number\":5", "\"number\":4").replace("pull/5", "pull/4"));
+    learn(&f.0, "SebastianV75/twoup", &f.0).unwrap();
+}
+
+fn send_4(f: &Fake) {
+    later(WAIT);
+    round(&f.0, &|| Some(T3::at(f.0.join("t3"))), now());
+}
+
+/// Where the open window has PR 4, and one opened now.
+fn groups(f: &Fake, s: &mut crate::App, i: &github::Inbox, at: usize) -> [Option<crate::flow::Group>; 2] {
+    s.hear_told(told(&f.0));
+    listed_4(f, s, i);
+    let mut new = f.app();
+    new.receive(inbox::load_all(&f.0));
+    listed_4(f, &mut new, i);
+    [s.group(at), new.group(crate::github::tests::row(&new, 4))]
+}
+
+const WAITS: [Option<crate::flow::Group>; 2] = [Some(crate::flow::Group::Waiting); 2];
+const DECIDE: [Option<crate::flow::Group>; 2] = [Some(crate::flow::Group::Decide); 2];
+const ASKED: &str = "changes\nChange the title";
+
+#[test]
+fn a_push_from_before_the_agent_got_the_request_does_not_answer_it() {
+    for evidence in [false, true] {
+        for sent in [false, true] {
+            let case = format!("evidence {evidence}, sent {sent}");
+            let f = Fake::new(&format!("before-{evidence}-{sent}"));
+            t3_for_4(&f);
+            let (mut s, mut i, at, dir) = asked_on_4(&f, evidence);
+            push_to_4(&f, &mut s, &mut i, "abc1");
+            if sent {
+                send_4(&f);
+                let d: Decision = read(&dir.join("decision.json")).unwrap();
+                assert_eq!(state(&dir, &d), Some(State::Sent), "{case}");
+            } else {
+                assert_eq!(reply_4(&f), ASKED, "{case}");
+            }
+            assert_eq!(groups(&f, &mut s, &i, at), WAITS, "{case}");
+            // Also each time the agent asks again, and after copying it.
+            let d: Decision = read(&dir.join("decision.json")).unwrap();
+            copied(&dir, &d);
+            assert_eq!(reply_4(&f), ASKED, "{case}");
+            assert_eq!(groups(&f, &mut s, &i, at), WAITS, "{case}");
+
+            // The push that comes after it answers it.
+            push_to_4(&f, &mut s, &mut i, "abc2");
+            assert_eq!(groups(&f, &mut s, &i, at), DECIDE, "{case}");
+            assert_eq!(reply_4(&f), if evidence { ASKED } else { "waiting" }, "{case}");
+            // Reading it again doesn't bring it back.
+            assert_eq!(groups(&f, &mut s, &i, at), DECIDE, "{case}");
+        }
+    }
+}
+
+/// Without the commit at that moment, the next one the list shows is taken for the answer, as before.
+#[test]
+fn a_request_given_with_no_commit_in_view_is_answered_by_a_push() {
+    for (n, list) in ["none", "incomplete", "broken"].into_iter().enumerate() {
+        for evidence in [false, true] {
+            for sent in [false, true] {
+                let case = format!("{list}, evidence {evidence}, sent {sent}");
+                let f = Fake::new(&format!("unseen-{n}-{evidence}-{sent}"));
+                t3_for_4(&f);
+                let (mut s, mut i, at, _) = asked_on_4(&f, evidence);
+                push_to_4(&f, &mut s, &mut i, "abc1");
+                let file = f.0.join("github/inbox.json");
+                match list {
+                    "none" => fs::remove_file(&file).unwrap(),
+                    "broken" => fs::write(&file, "{").unwrap(),
+                    _ => keep(&f.0.join("github"), "inbox.json", &github::Inbox { read: now(), more: 1, ..Default::default() }).unwrap(),
+                }
+                if sent {
+                    send_4(&f);
+                } else {
+                    assert_eq!(reply_4(&f), ASKED, "{case}");
+                }
+                listed_4(&f, &mut s, &i);
+                assert_eq!(groups(&f, &mut s, &i, at), DECIDE, "{case}");
+            }
+        }
+    }
+}
+
+/// The agent may have pushed for it already, so reading it later says nothing about when it got it.
+#[test]
+fn reading_a_request_that_a_push_already_answered_does_not_bring_it_back() {
+    for how in ["copied", "old note"] {
+        let f = Fake::new(&format!("again-{}", how.len()));
+        let (mut s, mut i, at, dir) = asked_on_4(&f, true);
+        let d: Decision = read(&dir.join("decision.json")).unwrap();
+        if how == "copied" {
+            copied(&dir, &d);
+        } else {
+            // As a version that didn't keep the commit writes one that was read.
+            let note = serde_json::json!([{ "answer": d, "due": 1, "since": 0, "state": "read", "read": true }]);
+            fs::write(dir.join(FILE), note.to_string()).unwrap();
+        }
+        push_to_4(&f, &mut s, &mut i, "abc1");
+        assert_eq!(groups(&f, &mut s, &i, at), DECIDE, "{how}");
+        assert_eq!(reply_4(&f), ASKED, "{how}");
+        assert_eq!(groups(&f, &mut s, &i, at), DECIDE, "{how}");
+    }
+}
