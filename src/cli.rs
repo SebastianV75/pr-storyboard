@@ -334,10 +334,15 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
     }
     // Held until the end: another add of this pull request takes its revision and file names from this one.
     let _turn = turn(root, &repo, pr).map_err(|e| format!("can't wait for other adds of {repo} #{pr}: {e}"))?;
-    // Match existing case for an owner/name, but never let a short name hijack another owner's PR.
-    let repo = if repo.contains('/') { inbox::whole(root, &repo, pr)? } else { repo };
+    // Match existing case for an owner/name, or an existing short-name story, without letting a short name hijack another owner's PR.
+    let repo = if repo.contains('/') {
+        inbox::whole(root, &repo, pr)?
+    } else if let Some(s) = Story::load(root, &repo, pr) {
+        s.repo
+    } else {
+        repo
+    };
     let repo = repo.as_str();
-    inbox::settle(root, repo, pr).map_err(|e| format!("can't open the folder of {repo} #{pr}: {e}"))?;
     let old = Story::load(root, repo, pr);
     // What was said before still counts.
     let title = match (one(&p, "title"), &old, found) {
@@ -455,10 +460,11 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
         // A new revision would drop a request the agent doesn't have yet. Looked at last: the person may have
         // answered while the captures were taken.
         if let Some(d) = pending(root, repo, pr) {
-            drop(_answers);
             for s in story.before.iter().chain(&story.after) {
                 let _ = fs::remove_file(dir.join(&s.file));
             }
+            let _ = fs::remove_dir(&dir);
+            drop(_answers);
             let repo = d.repo.as_deref().unwrap_or(repo);
             let requests = d.requests.iter().map(|r| format!("\n  {}", r.replace('\n', "\n  "))).collect::<String>();
             return Err(format!("{repo} #{pr} has a request you haven't read, so nothing was sent:{requests}\nRead it with: twoup reply --repo {repo} --pr {pr}\nThen make the changes and run add again"));
@@ -468,11 +474,12 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
         if again.is_some() {
             (again, dir)
         } else {
-            // A request about another repository may have taken the folder while the captures were taken.
+            // A request about another repository, or the same one in other capitals, may have taken a folder while the captures were taken.
             let (from, dir) = (dir, inbox::room(root, repo, pr));
             if from != dir {
                 let mut shots = story.before.iter().chain(&story.after).map(|s| &s.file);
                 fs::create_dir_all(&dir).and_then(|()| shots.try_for_each(|f| fs::rename(from.join(f), dir.join(f)))).map_err(|e| format!("can't move the captures to {}: {e}", dir.display()))?;
+                let _ = fs::remove_dir(&from);
             }
             #[cfg(test)]
             BEFORE_KEEP.with(|f| if let Some(f) = f.borrow_mut().as_mut() { f(); });
@@ -664,7 +671,6 @@ fn read_reply(args: &[String], root: &Path) -> Result<Reply, String> {
     };
     loop {
         let repo = inbox::whole(root, &raw_repo, pr)?;
-        inbox::settle(root, &repo, pr).map_err(|e| format!("can't open the folder of {repo} #{pr}: {e}"))?;
         if let Some(d) = answer(root, &repo, pr)? {
             let canonical = d.repo.as_deref().unwrap_or(&repo);
             let said = match d.verdict {
