@@ -325,6 +325,8 @@ pub struct App {
     pub whole: bool,
     /// The list is scrolled to its start.
     pub list_top: Cell<bool>,
+    /// The words being written don't fit in their field, which scrolls.
+    pub note_scrolls: Cell<bool>,
     /// Came in while the window was open and hasn't been opened yet.
     pub arrived: HashSet<usize>,
     /// Last observed window scale factor, used to decode captures at display resolution. Zero
@@ -417,6 +419,7 @@ impl App {
             keys: false,
             whole: false,
             list_top: Cell::new(true),
+            note_scrolls: Cell::new(false),
             arrived: HashSet::new(),
             scale: Cell::new(0.0),
             list_cache: RefCell::new(ListCache::default()),
@@ -2165,6 +2168,9 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if s.composing && ev.key == Key::Enter && ev.mods.cmd {
         view::send_it(s, tx);
+        return true;
+    }
+    if view::turn_page(s, ev, tx) {
         return true;
     }
     if tx.text_focused() || ev.is_command_chord() || ev.mods.logo {

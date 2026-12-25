@@ -56,6 +56,27 @@ pub fn walk(s: &mut App, by: i32, tx: &mut Tx) {
     tx.scroll_into_view_in(holder(s), row);
 }
 
+/// Page Up, Page Down, Home and End move the page of the open PR, wherever the focus is. Left to
+/// the window, they would move the first thing that scrolls, which is the list.
+pub fn turn_page(s: &App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let m = &ev.mods;
+    if !s.listed() || m.ctrl || m.alt || m.cmd || m.logo {
+        return false;
+    }
+    // In what is being written, Home and End are the ends of a line, and a long text has pages.
+    let writing = tx.text_focused();
+    let page = format!("detail-{}", s.pr().key());
+    match ev.key {
+        Key::PageUp | Key::PageDown if writing && s.note_scrolls.get() => return false,
+        Key::PageUp => tx.scroll_page(page, -1),
+        Key::PageDown => tx.scroll_page(page, 1),
+        Key::Home if !writing => tx.scroll_to_y(page, 0.0),
+        Key::End if !writing => tx.scroll_to_bottom_instant(page),
+        _ => return false,
+    }
+    true
+}
+
 /// The list the open PR is in.
 fn holder(s: &App) -> &'static str {
     if s.group(s.sel) == Some(Group::Waiting) { "waiting-list" } else { "list" }
@@ -370,6 +391,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     cx.focus_ring(2.0, 2.0, t.ring);
     let list_y = cx.window_layout_with("list", |r| r[1]).unwrap_or(0.0);
     s.list_top.set(cx.window_layout_with("list-rows", move |r| r[1] >= list_y).unwrap_or(true));
+    let tall = |key| cx.layout_with(key, |r| r[3]).unwrap_or(0.0);
+    s.note_scrolls.set(s.composing && tall("note/scroll/input") > tall("note/scroll") + 0.5);
     let small = w < 1100.0;
     let side_w = match (s.sidebar, small) {
         (false, _) => 8.0,
@@ -422,14 +445,22 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
 /// Lists and tabs jump to the one whose name starts with what is typed. Here letters are the app's
 /// shortcuts, wherever the focus is.
 fn letters_are_shortcuts(list: El) -> El {
-    list.on_key_preview(|s: &mut App, ev: &KeyEvent, tx: &mut Tx| {
-        let m = &ev.mods;
-        let letter = matches!(&ev.key, Key::Text(t) if !t.trim().is_empty()) && !(m.ctrl || m.alt || m.cmd || m.logo);
-        if letter {
-            crate::on_key(s, ev, tx);
-        }
-        letter
-    })
+    list.on_key_preview(shortcut_letter)
+}
+
+/// The same for a list that decides what the page shows. A click leaves the focus in it, and then the
+/// keys that move a page would open something else instead: the arrows are what walks it.
+fn page_keys_are_the_page(list: El) -> El {
+    list.on_key_preview(|s: &mut App, ev: &KeyEvent, tx: &mut Tx| turn_page(s, ev, tx) || shortcut_letter(s, ev, tx))
+}
+
+fn shortcut_letter(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let m = &ev.mods;
+    let letter = matches!(&ev.key, Key::Text(t) if !t.trim().is_empty()) && !(m.ctrl || m.alt || m.cmd || m.logo);
+    if letter {
+        crate::on_key(s, ev, tx);
+    }
+    letter
 }
 
 /// A line of the sidebar that opens something: an icon, words, and what comes after them.
@@ -547,7 +578,7 @@ fn rows(s: &App, t: &Theme, title: &'static str, from: usize, count: usize, smal
     let (list_fp, _) = s.ensure_list_cache();
     let dark = t.dark;
     let scale = s.scale.get();
-    let mut e = letters_are_shortcuts(col()).key(if waiting { "waiting-rows" } else { "list-rows" }).role("listbox").label(title);
+    let mut e = page_keys_are_the_page(col()).key(if waiting { "waiting-rows" } else { "list-rows" }).role("listbox").label(title);
     if holder(s) == if waiting { "waiting-list" } else { "list" } {
         // F6 lands on the open PR, not on the buttons over the list.
         e = e.landmark_entry();
@@ -1210,7 +1241,7 @@ fn ask(s: &App, t: &Theme, w: f32) -> El {
 fn findings(s: &App, t: &Theme, half: bool) -> El {
     // One highlight that moves to the finding pointed at, in step with its mark on the evidence.
     let total = s.pr().findings.len();
-    let mut e = letters_are_shortcuts(col()).role("listbox").label("Findings").w_full().gap(FINDING_STEP - FINDING).focus_group().focus_group_axis(FocusGroupAxis::Vertical).on_focus_group_move(|s: &mut App, to: FocusGroupMove, tx: &mut Tx| point(s, to.index, tx)).child(
+    let mut e = page_keys_are_the_page(col()).role("listbox").label("Findings").w_full().gap(FINDING_STEP - FINDING).focus_group().focus_group_axis(FocusGroupAxis::Vertical).on_focus_group_move(|s: &mut App, to: FocusGroupMove, tx: &mut Tx| point(s, to.index, tx)).child(
         el().key("finding-focus")
             .pin(Some(0.0), Some(s.focus as f32 * FINDING_STEP), Some(0.0), None)
             .h(FINDING)
