@@ -229,9 +229,12 @@ fn only_the_list_asks_for_files() {
     assert!(QUERY.contains("files(first: 100)") && !WITHOUT_FILES.contains("files(") && !ONE.contains("files("));
     let fake = Fake::new("one-files");
     let p = fake.inbox().pulls.remove(0);
-    let now = fake.gh().now(&p, "SebastianV75").unwrap();
+    let now = |p: &Pull| fake.gh().now(p, "SebastianV75").unwrap().pull.touched;
+    // The same commit keeps what the list said of it. Another one, or another branch, was not read.
+    assert_eq!((p.touched.reading, now(&p)), (Reading::All, p.touched.clone()));
     assert!(!fake.calls().last().unwrap().contains("changeType"));
-    assert_eq!(now.pull.touched, Touched::default());
+    assert_eq!(now(&Pull { head_sha: "abc123".into(), ..p.clone() }), Touched::default());
+    assert_eq!(now(&Pull { base: "release".into(), ..p }), Touched::default());
 }
 
 #[test]

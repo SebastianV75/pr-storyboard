@@ -633,7 +633,12 @@ impl Gh {
         let vars = [format!("query={ONE}"), format!("owner={owner}"), format!("name={name}"), format!("me={me}"), format!("number={}", p.number)];
         let [query, owner, name, me, number] = &vars;
         let a = self.api(&["graphql", "--raw-field", query, "--raw-field", owner, "--raw-field", name, "--raw-field", me, "--field", number])?;
-        one(&a.body)
+        let mut now = one(&a.body)?;
+        if (&now.pull.head_sha, &now.pull.base) == (&p.head_sha, &p.base) {
+            // The files are not asked for again: the same commit into the same branch touches the same.
+            now.pull.touched.clone_from(&p.touched);
+        }
+        Ok(now)
     }
 
     /// Merges it, only if `p` is still at the commit that was seen. `hold` stays locked until it is over.
