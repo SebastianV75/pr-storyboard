@@ -446,36 +446,50 @@ pub fn add(args: &[String], root: &Path) -> Result<String, String> {
         named,
         metrics,
     };
-    // A new revision would drop a request the agent doesn't have yet. Looked at last: the person may have
-    // answered while the captures were taken.
-    if let Some(d) = pending(root, repo, pr) {
-        for s in story.before.iter().chain(&story.after) {
-            let _ = fs::remove_file(dir.join(&s.file));
-        }
-        let repo = d.repo.as_deref().unwrap_or(repo);
-        let requests = d.requests.iter().map(|r| format!("\n  {}", r.replace('\n', "\n  "))).collect::<String>();
-        return Err(format!("{repo} #{pr} has a request you haven't read, so nothing was sent:{requests}\nRead it with: twoup reply --repo {repo} --pr {pr}\nThen make the changes and run add again"));
-    }
     let left = old.as_ref().and_then(|o| left_out(o, &story, removed));
-    // Sent again because the first time seemed to fail, perhaps. The person is not asked twice.
-    let again = old.filter(|o| o.decision(root).is_none() && repeats(&dir, o, &story));
+    // Read the files before taking the answers lock, so the window never waits on disk reads of captures.
+    let same = old.as_ref().is_some_and(|o| repeats(&dir, o, &story));
+    let (again, dir) = {
+        // Same lock as the window, held only for the final check and save, never during the captures.
+        let _answers = inbox::answering(root).map_err(|e| format!("can't wait for answers: {e}"))?;
+        // A new revision would drop a request the agent doesn't have yet. Looked at last: the person may have
+        // answered while the captures were taken.
+        if let Some(d) = pending(root, repo, pr) {
+            drop(_answers);
+            for s in story.before.iter().chain(&story.after) {
+                let _ = fs::remove_file(dir.join(&s.file));
+            }
+            let repo = d.repo.as_deref().unwrap_or(repo);
+            let requests = d.requests.iter().map(|r| format!("\n  {}", r.replace('\n', "\n  "))).collect::<String>();
+            return Err(format!("{repo} #{pr} has a request you haven't read, so nothing was sent:{requests}\nRead it with: twoup reply --repo {repo} --pr {pr}\nThen make the changes and run add again"));
+        }
+        // Sent again because the first time seemed to fail, perhaps. The person is not asked twice.
+        let again = old.filter(|o| same && o.decision(root).is_none());
+        if again.is_some() {
+            (again, dir)
+        } else {
+            // A request about another repository may have taken the folder while the captures were taken.
+            let (from, dir) = (dir, inbox::room(root, repo, pr));
+            if from != dir {
+                let mut shots = story.before.iter().chain(&story.after).map(|s| &s.file);
+                fs::create_dir_all(&dir).and_then(|()| shots.try_for_each(|f| fs::rename(from.join(f), dir.join(f)))).map_err(|e| format!("can't move the captures to {}: {e}", dir.display()))?;
+            }
+            #[cfg(test)]
+            BEFORE_KEEP.with(|f| if let Some(f) = f.borrow_mut().as_mut() { f(); });
+            inbox::keep(&dir, "story.json", &story).map_err(|e| format!("can't save the story: {e}"))?;
+            // It may have been opened again since. If not, the next look at GitHub says so.
+            if let Some(t) = inbox::over(root, repo, pr).filter(|t| t.state == State::Closed) {
+                let _ = inbox::keep_there(&dir, &inbox::There { state: State::Open, ..t });
+            }
+            (None, dir)
+        }
+    };
     let revision = again.as_ref().map_or(revision, |o| o.revision);
     if again.is_some() {
         for s in story.before.iter().chain(&story.after) {
             let _ = fs::remove_file(dir.join(&s.file));
         }
     } else {
-        // A request about another repository may have taken the folder while the captures were taken.
-        let (from, dir) = (dir, inbox::room(root, repo, pr));
-        if from != dir {
-            let mut shots = story.before.iter().chain(&story.after).map(|s| &s.file);
-            fs::create_dir_all(&dir).and_then(|()| shots.try_for_each(|f| fs::rename(from.join(f), dir.join(f)))).map_err(|e| format!("can't move the captures to {}: {e}", dir.display()))?;
-        }
-        inbox::keep(&dir, "story.json", &story).map_err(|e| format!("can't save the story: {e}"))?;
-        // It may have been opened again since. If not, the next look at GitHub says so.
-        if let Some(t) = inbox::ended(&dir).filter(|t| t.state == State::Closed) {
-            let _ = inbox::keep_there(&dir, &inbox::There { state: State::Open, ..t });
-        }
         // The window may still be showing the last revision, but not the one before it.
         for side in ["before", "after"] {
             let _ = fs::remove_file(dir.join(format!("{side}-{}.png", revision.saturating_sub(2))));
@@ -548,6 +562,12 @@ fn turn(root: &Path, repo: &str, pr: u32) -> io::Result<fs::File> {
     let folder = inbox::usual(root, repo, pr);
     let name = folder.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
     inbox::lock(root, &format!(".{name}.lock"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Runs right before `add` writes `story.json`, so tests can race the window without sleeps.
+    pub static BEFORE_KEEP: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// The request for changes that `reply` would give now and the agent doesn't have.

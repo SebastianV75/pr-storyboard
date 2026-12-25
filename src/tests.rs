@@ -1507,6 +1507,130 @@ fn the_window_does_not_take_how_another_repository_ended_for_this_one() {
 }
 
 #[test]
+fn a_request_that_arrives_right_before_add_saves_stays_in_its_own_folder() {
+    let dir = Dir::new("alike-race");
+    let (story, asked) = ("acme/my_app", "acme/my.app");
+    let root = dir.0.clone();
+    let (thread_tx, thread_rx) = std::sync::mpsc::channel();
+    struct Clear;
+    impl Drop for Clear {
+        fn drop(&mut self) {
+            cli::BEFORE_KEEP.with(|f| f.borrow_mut().take());
+        }
+    }
+    let _clear = Clear;
+    cli::BEFORE_KEEP.with(|f| {
+        *f.borrow_mut() = Some(Box::new(move || {
+            let held = {
+                let lock = std::fs::File::options().create(true).truncate(false).write(true).open(root.join("answers.lock")).unwrap();
+                lock.try_lock().is_err()
+            };
+            let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            let r = root.clone();
+            let t = std::thread::spawn(move || {
+                // As the window does: chooses the folder, then writes the answer.
+                let at = inbox::folder(&r, asked, 5);
+                ready_tx.send(()).unwrap();
+                inbox::answer(&at, Some(&about_five(Some(asked), 0, &["Bigger"]))).unwrap();
+                let _ = done_tx.send(());
+            });
+            ready_rx.recv().unwrap();
+            // If `add` did not hold the lock, let the window finish before story.json is written.
+            if !held {
+                done_rx.recv().unwrap();
+            }
+            thread_tx.send(t).unwrap();
+        }));
+    });
+    send_five(&dir, story, "Story").unwrap();
+    drop(_clear);
+    thread_rx.recv().unwrap().join().unwrap();
+    assert_ne!(inbox::folder(&dir.0, story, 5), inbox::folder(&dir.0, asked, 5));
+    // Answering the first pull request must not overwrite the request about the second.
+    inbox::answer(&inbox::folder(&dir.0, story, 5), Some(&about_five(None, 1, &[]))).unwrap();
+    assert_eq!((read_five(&dir, story), read_five(&dir, asked)), ("approved".into(), "changes\nBigger".into()));
+    // Also when a review comes back late from GitHub after the folder was taken by `add`.
+    let dir2 = Dir::new("alike-race-late");
+    let stale = inbox::folder(&dir2.0, asked, 5);
+    send_five(&dir2, story, "Story").unwrap();
+    inbox::answer_late(&stale, &about_five(Some(asked), 0, &["Bigger"])).unwrap();
+    assert_ne!(inbox::folder(&dir2.0, story, 5), inbox::folder(&dir2.0, asked, 5));
+    assert_eq!(read_five(&dir2, asked), "changes\nBigger");
+}
+
+#[test]
+fn a_request_for_the_same_pr_while_add_is_saving_is_never_lost() {
+    let dir = Dir::new("same-pr-race");
+    let repo = "acme/my_app";
+    let root = dir.0.clone();
+    let (thread_tx, thread_rx) = std::sync::mpsc::channel();
+    struct Clear;
+    impl Drop for Clear {
+        fn drop(&mut self) {
+            cli::BEFORE_KEEP.with(|f| f.borrow_mut().take());
+        }
+    }
+    let _clear = Clear;
+    cli::BEFORE_KEEP.with(|f| {
+        *f.borrow_mut() = Some(Box::new(move || {
+            let held = {
+                let lock = std::fs::File::options().create(true).truncate(false).write(true).open(root.join("answers.lock")).unwrap();
+                lock.try_lock().is_err()
+            };
+            let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            let r = root.clone();
+            let t = std::thread::spawn(move || {
+                let at = inbox::folder(&r, repo, 5);
+                ready_tx.send(()).unwrap();
+                let res = inbox::answer(&at, Some(&about_five(Some(repo), 0, &["Bigger"])));
+                let _ = done_tx.send(());
+                res
+            });
+            ready_rx.recv().unwrap();
+            if !held {
+                done_rx.recv().unwrap();
+            }
+            thread_tx.send(t).unwrap();
+        }));
+    });
+    let added = send_five(&dir, repo, "Story");
+    let answered = thread_rx.recv().unwrap().join().unwrap();
+    // Either the request landed first and `add` refused, or `add` saved first and the stale answer was refused:
+    // both must never succeed together and hide a revision-0 request behind revision 1.
+    match (added, answered) {
+        (Ok(_), Err(e)) => assert!(e.to_string().contains("changed in the meantime"), "{e}"),
+        (Err(e), Ok(())) => {
+            assert!(e.contains("has a request you haven't read"), "{e}");
+            assert_eq!(read_five(&dir, repo), "changes\nBigger");
+        }
+        (Ok(_), Ok(())) => panic!("both add and the rev-0 request succeeded; reply says {:?}", read_five(&dir, repo)),
+        (Err(a), Err(b)) => panic!("both failed: add={a}, answer={b}"),
+    }
+}
+
+#[test]
+fn add_does_not_reopen_how_another_repository_ended_in_a_shared_folder() {
+    let dir = Dir::new("alike-add-ended");
+    let (story, asked) = ("acme/my_app", "acme/my.app");
+    send_five(&dir, story, "Story").unwrap();
+    // A folder that both share, as the version before left it, where the other repo was closed.
+    let at = inbox::usual(&dir.0, story, 5);
+    inbox::keep(&at, "decision.json", &about_five(Some(asked), 0, &["Bigger"])).unwrap();
+    inbox::keep_there(&at, &inbox::There { repo: asked.into(), state: crate::github::State::Closed, since: 0 }).unwrap();
+    assert_eq!(read_five(&dir, asked), "closed");
+    // A new revision for the first repo must not mark the second repo as open again.
+    assert!(send_five(&dir, story, "Story 2").unwrap().contains("revision 2."));
+    assert_eq!(inbox::there(&at).map(|t| (t.repo, t.state)), Some((asked.into(), crate::github::State::Closed)));
+    assert_eq!(read_five(&dir, asked), "closed");
+    // Its own closed ending is still reopened when new evidence arrives.
+    inbox::keep_there(&at, &inbox::There { repo: story.into(), state: crate::github::State::Closed, since: 0 }).unwrap();
+    assert!(send_five(&dir, story, "Story 3").unwrap().contains("revision 3."));
+    assert_eq!(inbox::there(&at).map(|t| (t.repo, t.state)), Some((story.into(), crate::github::State::Open)));
+}
+
+#[test]
 fn a_repository_nobody_clashes_with_keeps_the_name_of_its_folder() {
     let dir = Dir::new("alone");
     for (repo, name) in [("acme/my.app", "acme_my_app-5"), ("acme/shop", "acme_shop-5"), ("shop", "shop-5"), ("Acme/Web-x_y", "Acme_Web-x_y-5")] {
