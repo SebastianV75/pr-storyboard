@@ -74,6 +74,24 @@ fn send_all(rt: &mut Rt) {
     arrive(rt);
 }
 
+/// Waits until the stand-in has the request and is holding the answer back.
+fn held(f: &Fake) {
+    let end = Instant::now() + Duration::from_secs(20);
+    while sent(f).is_empty() {
+        assert!(Instant::now() < end, "the request never reached the stand-in");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Waits until the stand-in has answered, as GitHub would.
+fn answered(f: &Fake) {
+    let end = Instant::now() + Duration::from_secs(20);
+    while !f.0.join("review").exists() {
+        assert!(Instant::now() < end, "the stand-in never answered");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
 fn write_and_send(rt: &mut Rt, words: &str) {
     press(rt, "r");
     let words = words.to_owned();
@@ -1187,10 +1205,14 @@ fn a_request_that_was_made_does_not_come_back_as_a_draft() {
     }
     // It was being sent when it closed: it arrives, and the agent can read it.
     let f = Fake::new("o-keep-leaving");
-    f.set("slow", "0.5");
+    f.set("slow", "gate");
     let mut rt = open(&f, 7);
     write_and_send(&mut rt, "Say why");
     leave(&mut rt);
+    assert_eq!(rt.state.outbox.orders[0].stage, Stage::Sending);
+    held(&f);
+    f.set("go", "1");
+    answered(&f);
     assert_eq!(rt.state.outbox.orders[0].stage, Stage::Sending);
     rt.update(|s, _| s.closing());
     assert_eq!(sent(&f).len(), 1);
@@ -1198,11 +1220,14 @@ fn a_request_that_was_made_does_not_come_back_as_a_draft() {
     assert_eq!(reply(&f, "acme/shop", "7"), "changes\nSay why");
     // It arrived about the commit before the one that is here.
     let f = Fake::new("o-keep-late");
-    f.set("slow", "0.5");
+    f.set("slow", "gate");
     let mut rt = open(&f, 7);
     write_and_send(&mut rt, "Say why");
     leave(&mut rt);
+    held(&f);
     push(&mut rt, &f, 7);
+    f.set("go", "1");
+    answered(&f);
     rt.update(|s, _| s.closing());
     assert!(sent(&f).len() == 1 && !f.0.join("drafts.json").exists());
 }
