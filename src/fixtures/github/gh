@@ -50,7 +50,7 @@ case "$*" in
   # `slow` holds the answer back for a while, or says `gate` to wait until the test writes `go`.
   slow=$(cat "$dir/slow" 2>/dev/null || echo 0)
   if [ "$slow" = gate ]; then
-    while [ ! -f "$dir/go" ]; do sleep 0.05; done
+    while [ -d "$dir" ] && [ ! -f "$dir/go" ]; do sleep 0.05; done
   else
     sleep "$slow"
   fi
