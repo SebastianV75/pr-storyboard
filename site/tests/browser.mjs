@@ -47,7 +47,7 @@ export async function compile(url, routes) {
 
 export async function open(options, command) {
   if (!chrome) throw new Error("No Chrome or Chromium found. Set CHROME to its path.");
-  // The whole run shares one development server, started and compiled by tests/dev-server.mjs.
+  // The whole run shares one development server, started and compiled by tests/run.mjs.
   // Without it (one file run by hand), this opens its own.
   const shared = command === "dev" ? process.env.TWOUP_DEV_URL : undefined;
   const server = shared ? { url: shared, stop: () => {} } : await serve(command);
