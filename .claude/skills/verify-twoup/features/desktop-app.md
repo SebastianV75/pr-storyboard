@@ -45,9 +45,14 @@ $E/bin/twoup
 
 The script makes `$SCENE`, links `gh` to the stand-in there and copies the recorded `inbox.json`
 and `files.json` into it. Edit those two files to change the list. With the window open, it reads
-the list again by its own timer: one minute after the previous look while nothing is new, and the
-wait doubles after each look that brings nothing new, up to 15 minutes (1, 2, 4, 8 and 15 minutes).
-`calls` shows when it asked.
+the list again by its own timer: with the window in front and nothing new, 1 minute after the
+previous look, doubling after each look that brings nothing new up to 15 minutes (1, 2, 4, 8 and 15
+minutes). While another window is in use it waits at least 5 minutes, with checks running on a pull
+request in the list at most 2 minutes, and after a failed look at most 5 minutes; hidden, it doesn't
+ask. Opening the window again shows the saved list and doesn't ask at once. `calls` shows when it
+asked. To see an edited `inbox.json` in a scene right away, run the scene with an empty `TWOUP_DIR`:
+the scene draws the saved list, and with none saved it reads the stand-in at once. Or copy the
+scene's `inbox.json` into `$TWOUP_DIR/github/inbox.json` before running the scene.
 
 ## Also
 
