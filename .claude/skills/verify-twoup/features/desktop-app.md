@@ -28,6 +28,32 @@ Scenes don't show typing, clicking, motion or focus. For those, run `$E/bin/twou
 session with the same three variables, in the background, work it with `cua-driver` or by hand, and
 close it. A shell with no `DISPLAY` or `WAYLAND_DISPLAY` can't: say that it was not checked.
 
+## GitHub list with the stand-in gh
+
+The stand-in in `src/fixtures/github/gh` answers like `gh`. It reads `inbox.json` (the list) and
+`files.json` (changed files) from the folder where the link to it lives, and falls back to the
+recorded files next to the script for anything else. It logs every call in `calls` in that folder,
+and `mode` with `signed-out` or `offline` makes it fail the way GitHub does.
+
+```bash
+E=~/.cache/agent-scratch/twoup-verify-${VERIFY_TASK:-$(basename "$PWD")}
+SCENE=$E/gh-scene
+TWOUP_GH=$(./.claude/skills/verify-twoup/github-scene.sh "$SCENE")
+export TWOUP_DIR=$E/inbox TWOUP_GH TWOUP_T3=off
+$E/bin/twoup
+```
+
+The script makes `$SCENE`, links `gh` to the stand-in there and copies the recorded `inbox.json`
+and `files.json` into it. Edit those two files to change the list. With the window open, it reads
+the list again by its own timer: with the window in front and nothing new, 1 minute after the
+previous look, doubling after each look that brings nothing new up to 15 minutes (1, 2, 4, 8 and 15
+minutes). While another window is in use it waits at least 5 minutes, with checks running on a pull
+request in the list at most 2 minutes, and after a failed look at most 5 minutes; hidden, it doesn't
+ask. Opening the window again shows the saved list and doesn't ask at once. `calls` shows when it
+asked. To see an edited `inbox.json` in a scene right away, run the scene with an empty `TWOUP_DIR`:
+the scene draws the saved list, and with none saved it reads the stand-in at once. Or copy the
+scene's `inbox.json` into `$TWOUP_DIR/github/inbox.json` before running the scene.
+
 ## Also
 
 - With the three variables set and an empty folder as `TWOUP_DIR`, `$E/bin/twoup` shows the samples,
